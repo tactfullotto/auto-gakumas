@@ -355,7 +355,7 @@ class GakumasActionCodec:
 class GakumasFeatureEncoder:
     """Strictly information-set-safe state encoder (invariant to draw_pile order)."""
 
-    SCALAR_DIMS = 17 + 22 + 29 + 8 + 7
+    SCALAR_DIMS = 17 + 22 + 29 + 8 + 7 + 7 + 5 + 5 + 3 + 3
 
     def __init__(self, codec: GakumasActionCodec):
         self.codec = codec
@@ -647,6 +647,161 @@ class GakumasFeatureEncoder:
         obs[idx + 5] = min(5.0, float(c854_ttl)) / 5.0
         obs[idx + 6] = min(3.0, float(getattr(sim, "pinned_top_deck_count", 0) or 0)) / 3.0
         idx += 7
+
+        # 3d. Direct Motivation Engine & #141 葛城リーリヤ (#445/#446 強い意志の輝き, #819/#820 わたしを支える言葉) (7 dims)
+        mot_item_rem = 0
+        mot_item_cnt = 0
+        mot_item_n = 5
+        for it in (sim.config.p_items or ()):
+            tr_n = int(getattr(it, "trigger_every_n_direct_mot", 0) or 0)
+            if it.mode == "stage" and tr_n > 0:
+                lim = it.max_triggers if it.max_triggers is not None else 2
+                rem_tr = max(0, lim - int(sim.p_item_trigger_counts.get(it.item_id, 0) or 0))
+                if rem_tr > 0 and mot_item_rem == 0:
+                    mot_item_rem = rem_tr
+                    mot_item_n = tr_n
+                    mot_item_cnt = int(sim.p_item_mot_counters.get(it.item_id, 0) or 0)
+                elif rem_tr > 0:
+                    mot_item_rem += rem_tr
+        c819_in_exhaust = 0.0
+        c819_uid: Optional[int] = None
+        for c in sim.exhaust_pile:
+            if c.cfg.base_id == 819:
+                c819_in_exhaust = 1.0
+                c819_uid = c.uid
+                break
+        c819_eff_mod = (
+            float(sim.card_effect_counters.get(c819_uid, 0) % 5) / 4.0
+            if c819_uid is not None
+            else 0.0
+        )
+        c819_recasts_left = 0.0
+        for tr in sim.triggers:
+            if tr.limit is not None and tr.triggers_count >= tr.limit:
+                continue
+            if tr.ttl is not None and tr.ttl < 0:
+                continue
+            owner = all_inst.get(tr.owner_uid)
+            if owner is None:
+                continue
+            if owner.cfg.base_id == 819 and tr.phase == "motivationIncreased" and tr.limit is not None:
+                c819_recasts_left = max(c819_recasts_left, float(tr.limit - tr.triggers_count))
+
+        obs[idx] = min(4.0, float(sim.total_mot_addition_buff())) / 4.0
+        obs[idx + 1] = float(mot_item_cnt % mot_item_n) / float(max(1, mot_item_n - 1)) if mot_item_rem > 0 else 0.0
+        obs[idx + 2] = 1.0 if (mot_item_rem > 0 and (mot_item_cnt % mot_item_n) == (mot_item_n - 1)) else 0.0
+        obs[idx + 3] = min(2.0, float(mot_item_rem)) / 2.0
+        obs[idx + 4] = c819_in_exhaust
+        obs[idx + 5] = c819_eff_mod
+        obs[idx + 6] = min(2.0, float(c819_recasts_left)) / 2.0
+        idx += 7
+
+        # 3e. #138 月村手毬 (#422/#423 太陽を超える輝き, #807/#808 クールすぎるアイドル, #809/#810 燃え盛る青い炎) (5 dims)
+        temari_item_rem = 0.0
+        for it in (sim.config.p_items or ()):
+            if it.mode == "stage" and int(getattr(it, "trigger_start_of_turn_rem_eq", 0) or 0) > 0:
+                lim = it.max_triggers if it.max_triggers is not None else 1
+                if int(sim.p_item_trigger_counts.get(it.item_id, 0) or 0) < lim:
+                    temari_item_rem = 1.0
+                    break
+        c807_in_exhaust = 0.0
+        c807_uid: Optional[int] = None
+        for c in sim.exhaust_pile:
+            if c.cfg.base_id == 807:
+                c807_in_exhaust = 1.0
+                c807_uid = c.uid
+                break
+        c807_turn_used = (
+            1.0 if (c807_uid is not None and int(sim.card_effect_counters.get(c807_uid, 0) or 0) > 0) else 0.0
+        )
+        c807_recasts_left = 0.0
+        c809_eot_stacks = 0.0
+        for tr in sim.triggers:
+            if tr.limit is not None and tr.triggers_count >= tr.limit:
+                continue
+            if tr.ttl is not None and tr.ttl < 0:
+                continue
+            owner = all_inst.get(tr.owner_uid)
+            if owner is None:
+                continue
+            bid = owner.cfg.base_id
+            if bid == 807 and tr.phase == "afterCardUsed" and tr.limit is not None:
+                c807_recasts_left = max(c807_recasts_left, float(tr.limit - tr.triggers_count))
+            elif bid == 809 and tr.phase == "endOfTurn":
+                c809_eot_stacks += 1.0
+
+        obs[idx] = temari_item_rem
+        obs[idx + 1] = c807_in_exhaust
+        obs[idx + 2] = min(2.0, float(c807_recasts_left)) / 2.0
+        obs[idx + 3] = c807_turn_used
+        obs[idx + 4] = min(4.0, float(c809_eot_stacks)) / 4.0
+        idx += 5
+
+        # 3f. ConsumedGoodImpression & #155 十王星南 (#485/#486 頂点の輝き, #871/#872 光り輝く道しるべ) (5 dims)
+        extra_turn_rem = 0
+        for it in (sim.config.p_items or ()):
+            if it.mode == "stage" and int(getattr(it, "grant_extra_turns", 0) or 0) > 0:
+                lim = it.max_triggers if it.max_triggers is not None else 2
+                extra_turn_rem += max(0, lim - int(sim.p_item_trigger_counts.get(it.item_id, 0) or 0))
+        c871_in_exhaust = 1.0 if any(c.cfg.base_id == 871 for c in sim.exhaust_pile) else 0.0
+        c871_recasts_left = 0.0
+        for tr in sim.triggers:
+            if tr.limit is not None and tr.triggers_count >= tr.limit:
+                continue
+            if tr.ttl is not None and tr.ttl < 0:
+                continue
+            owner = all_inst.get(tr.owner_uid)
+            if owner is not None and owner.cfg.base_id == 871 and tr.phase == "startOfTurn" and tr.limit is not None:
+                c871_recasts_left = max(c871_recasts_left, float(tr.limit - tr.triggers_count))
+
+        obs[idx] = float(getattr(sim, "consumed_good_impression_turns", 0) or 0) / 50.0
+        obs[idx + 1] = min(2.0, float(extra_turn_rem)) / 2.0
+        obs[idx + 2] = c871_in_exhaust
+        obs[idx + 3] = min(3.0, float(c871_recasts_left)) / 3.0
+        obs[idx + 4] = min(2.0, float(getattr(sim, "extra_turns_granted", 0) or 0)) / 2.0
+        idx += 5
+
+        # 3g. #146 花海佑芽 (#459/#460 アイドル博士の必需品, #845/#846 これぞアイドル！) (3 dims)
+        ume146_item_rem = 0
+        ume146_active_parity = 0.0
+        active_gi_counters = getattr(sim, "p_item_active_gi_counters", None) or {}
+        for it in (sim.config.p_items or ()):
+            n_act = int(getattr(it, "trigger_every_n_active_cards", 0) or 0)
+            if it.mode == "stage" and n_act > 0:
+                lim = it.max_triggers if it.max_triggers is not None else 2
+                rem_u = max(0, lim - int(sim.p_item_trigger_counts.get(it.item_id, 0) or 0))
+                ume146_item_rem += rem_u
+                if rem_u > 0 and (int(active_gi_counters.get(it.item_id, 0) or 0) % n_act) == (n_act - 1):
+                    ume146_active_parity = 1.0
+        c845_pending_bursts = 0.0
+        for tr in sim.triggers:
+            if tr.limit is not None and tr.triggers_count >= tr.limit:
+                continue
+            if tr.ttl is not None and tr.ttl < 0:
+                continue
+            owner = all_inst.get(tr.owner_uid)
+            if owner is not None and owner.cfg.base_id == 845 and tr.phase == "turn":
+                c845_pending_bursts += 1.0
+
+        obs[idx] = min(3.0, float(ume146_item_rem)) / 3.0
+        obs[idx + 1] = ume146_active_parity
+        obs[idx + 2] = min(4.0, float(c845_pending_bursts)) / 4.0
+        idx += 3
+
+        # 3h. #125 篠澤広 (#386/#387 みちなるシグナル, #741/#742 心が跳ねるままに) (3 dims)
+        buff_cost_procs = sum(
+            int(sim.p_item_trigger_counts.get(it.item_id, 0) or 0)
+            for it in (sim.config.p_items or ())
+            if it.mode == "stage" and bool(getattr(it, "trigger_on_buff_cost_consumed", False))
+        )
+        obs[idx] = 1.0 if sim.stamina >= max_stam else 0.0
+        obs[idx + 1] = (
+            1.0
+            if float(sim.stamina) >= float(max_stam) * 0.8
+            else (0.5 if float(sim.stamina) >= float(max_stam) * 0.5 else 0.0)
+        )
+        obs[idx + 2] = min(10.0, float(buff_cost_procs)) / 10.0
+        idx += 3
 
         # 4. Drink counts
         for dr in sim.available_drinks:

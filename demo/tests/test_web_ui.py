@@ -536,6 +536,121 @@ def test_full_library_card_pool_and_card_customizations_roundtrip(web_server):
     assert sw_res["state"]["p_items"][0]["canonical_name"] == "夢を創るステッキ+"
     assert sw_res["state"]["p_items"][0].get("upgraded") is True
 
+    # 6. Selecting #141 [ガラクタロード] 葛城リーリヤ seeds Vo > Da > Vi stats, #820 & #822 signature cards,
+    #    and un-upgraded 強い意志の輝き (445) paired with 強い意志の輝き+ (446) in catalog for manual toggle
+    assert 445 in p_items_cat and 446 in p_items_cat
+    assert p_items_cat[445]["upgrade_pair_id"] == 446 and p_items_cat[445]["upgraded"] is False
+    assert p_items_cat[446]["upgrade_pair_id"] == 445 and p_items_cat[446]["upgraded"] is True
+
+    lil_st, lil_res = _post_json(f"{base_url}/api/hif/select-idol", {"p_idol_id": 141, "auto_seed_signature": True})
+    assert lil_st == 200
+    l_stats = lil_res["state"]["idol_stats"]
+    assert l_stats["vocal"] > l_stats["dance"] > l_stats["visual"]
+    l_deck = set(int(c) for c in lil_res["state"]["deck_ids"])
+    assert {820, 822}.issubset(l_deck)
+    l_items = lil_res["state"]["p_items"]
+    assert len(l_items) >= 1 and int(l_items[0]["item_id"]) == 445
+    assert l_items[0]["canonical_name"] == "強い意志の輝き"
+    assert l_items[0].get("upgrade_pair_id") == 446
+
+    l_sw_st, l_sw_res = _post_json(f"{base_url}/api/hif/loadout", {"p_items": [p_items_cat[446]]})
+    assert l_sw_st == 200
+    assert int(l_sw_res["state"]["p_items"][0]["item_id"]) == 446
+    assert l_sw_res["state"]["p_items"][0]["canonical_name"] == "強い意志の輝き+"
+    assert l_sw_res["state"]["p_items"][0].get("upgraded") is True
+
+    # 7. Selecting #138 [ガラクタロード] 月村手毬 seeds Vo > Vi > Da stats, #808 & #810 signature cards,
+    #    and un-upgraded 太陽を超える輝き (422) paired with 太陽を超える輝き+ (423) in catalog for manual toggle
+    assert 422 in p_items_cat and 423 in p_items_cat
+    assert p_items_cat[422]["upgrade_pair_id"] == 423 and p_items_cat[422]["upgraded"] is False
+    assert p_items_cat[423]["upgrade_pair_id"] == 422 and p_items_cat[423]["upgraded"] is True
+
+    tem_st, tem_res = _post_json(f"{base_url}/api/hif/select-idol", {"p_idol_id": 138, "auto_seed_signature": True})
+    assert tem_st == 200
+    t_stats = tem_res["state"]["idol_stats"]
+    assert t_stats["vocal"] > t_stats["visual"] > t_stats["dance"]
+    t_deck = set(int(c) for c in tem_res["state"]["deck_ids"])
+    assert {808, 810}.issubset(t_deck)
+    t_items = tem_res["state"]["p_items"]
+    assert len(t_items) >= 1 and int(t_items[0]["item_id"]) == 422
+    assert t_items[0]["canonical_name"] == "太陽を超える輝き"
+    assert t_items[0].get("upgrade_pair_id") == 423
+
+    t_sw_st, t_sw_res = _post_json(f"{base_url}/api/hif/loadout", {"p_items": [p_items_cat[423]]})
+    assert t_sw_st == 200
+    assert int(t_sw_res["state"]["p_items"][0]["item_id"]) == 423
+    assert t_sw_res["state"]["p_items"][0]["canonical_name"] == "太陽を超える輝き+"
+    assert t_sw_res["state"]["p_items"][0].get("upgraded") is True
+
+    # 8. Selecting #155 [ガラクタロード] 十王星南 seeds Vo > Vi > Da stats, #872 & #874 signature cards,
+    #    and un-upgraded 頂点の輝き (485) paired with 頂点の輝き+ (486) in catalog for manual toggle
+    assert 485 in p_items_cat and 486 in p_items_cat
+    assert p_items_cat[485]["upgrade_pair_id"] == 486 and p_items_cat[485]["upgraded"] is False
+    assert p_items_cat[486]["upgrade_pair_id"] == 485 and p_items_cat[486]["upgraded"] is True
+
+    sena2_st, sena2_res = _post_json(f"{base_url}/api/hif/select-idol", {"p_idol_id": 155, "auto_seed_signature": True})
+    assert sena2_st == 200
+    s2_stats = sena2_res["state"]["idol_stats"]
+    assert s2_stats["vocal"] > s2_stats["visual"] > s2_stats["dance"]
+    s2_deck = set(int(c) for c in sena2_res["state"]["deck_ids"])
+    assert {872, 874}.issubset(s2_deck)
+    s2_items = sena2_res["state"]["p_items"]
+    assert len(s2_items) >= 1 and int(s2_items[0]["item_id"]) == 485
+    assert s2_items[0]["canonical_name"] == "頂点の輝き"
+    assert s2_items[0].get("upgrade_pair_id") == 486
+
+    s2_sw_st, s2_sw_res = _post_json(f"{base_url}/api/hif/loadout", {"p_items": [p_items_cat[486]]})
+    assert s2_sw_st == 200
+    assert int(s2_sw_res["state"]["p_items"][0]["item_id"]) == 486
+    assert s2_sw_res["state"]["p_items"][0]["canonical_name"] == "頂点の輝き+"
+    assert s2_sw_res["state"]["p_items"][0].get("upgraded") is True
+
+    # 9. Selecting #146 [GO MY WAY!!] 花海佑芽 seeds Da > Vo > Vi stats, #846 signature card,
+    #    and un-upgraded アイドル博士の必需品 (459) paired with アイドル博士の必需品+ (460) in catalog for manual toggle
+    assert 459 in p_items_cat and 460 in p_items_cat
+    assert p_items_cat[459]["upgrade_pair_id"] == 460 and p_items_cat[459]["upgraded"] is False
+    assert p_items_cat[460]["upgrade_pair_id"] == 459 and p_items_cat[460]["upgraded"] is True
+
+    ume2_st, ume2_res = _post_json(f"{base_url}/api/hif/select-idol", {"p_idol_id": 146, "auto_seed_signature": True})
+    assert ume2_st == 200
+    u2_stats = ume2_res["state"]["idol_stats"]
+    assert u2_stats["dance"] > u2_stats["vocal"] > u2_stats["visual"]
+    u2_deck = set(int(c) for c in ume2_res["state"]["deck_ids"])
+    assert 846 in u2_deck
+    u2_items = ume2_res["state"]["p_items"]
+    assert len(u2_items) >= 1 and int(u2_items[0]["item_id"]) == 459
+    assert u2_items[0]["canonical_name"] == "アイドル博士の必需品"
+    assert u2_items[0].get("upgrade_pair_id") == 460
+
+    u2_sw_st, u2_sw_res = _post_json(f"{base_url}/api/hif/loadout", {"p_items": [p_items_cat[460]]})
+    assert u2_sw_st == 200
+    assert int(u2_sw_res["state"]["p_items"][0]["item_id"]) == 460
+    assert u2_sw_res["state"]["p_items"][0]["canonical_name"] == "アイドル博士の必需品+"
+    assert u2_sw_res["state"]["p_items"][0].get("upgraded") is True
+
+    # 10. Selecting #125 [みちなるひろがる] 篠澤広 seeds Vo > Da > Vi stats, #742 signature card,
+    #     and un-upgraded みちなるシグナル (386) paired with みちなるシグナル+ (387) in catalog for manual toggle
+    assert 386 in p_items_cat and 387 in p_items_cat
+    assert p_items_cat[386]["upgrade_pair_id"] == 387 and p_items_cat[386]["upgraded"] is False
+    assert p_items_cat[387]["upgrade_pair_id"] == 386 and p_items_cat[387]["upgraded"] is True
+
+    hiro_st, hiro_res = _post_json(f"{base_url}/api/hif/select-idol", {"p_idol_id": 125, "auto_seed_signature": True})
+    assert hiro_st == 200
+    h_stats = hiro_res["state"]["idol_stats"]
+    assert h_stats["vocal"] > h_stats["dance"] > h_stats["visual"]
+    h_deck = set(int(c) for c in hiro_res["state"]["deck_ids"])
+    assert 742 in h_deck
+    h_items = hiro_res["state"]["p_items"]
+    assert len(h_items) >= 1 and int(h_items[0]["item_id"]) == 386
+    assert h_items[0]["canonical_name"] == "みちなるシグナル"
+    assert h_items[0].get("upgrade_pair_id") == 387
+
+    h_sw_st, h_sw_res = _post_json(f"{base_url}/api/hif/loadout", {"p_items": [p_items_cat[387]]})
+    assert h_sw_st == 200
+    assert int(h_sw_res["state"]["p_items"][0]["item_id"]) == 387
+    assert h_sw_res["state"]["p_items"][0]["canonical_name"] == "みちなるシグナル+"
+    assert h_sw_res["state"]["p_items"][0].get("upgraded") is True
+
 
 def test_unlimited_preferences_and_pref_search_filters(web_server):
     """Preferences must support >15 cards (e.g. 40+ avoid cards) without cap, and index.html exposes multi-filters."""

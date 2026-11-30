@@ -347,6 +347,22 @@ def format_card_conditions_zh(
     eff_s = dsl_effects or ""
     if "useRandomCardFree[baseId(919)]" in eff_s or ("baseId(919)" in eff_s and "removed" in eff_s):
         parts.append("触发机制(再演): 本卡打出进【除外】后，后续每次直接增加好印象每满3次自动免费再使用(每T限1·共2次)")
+    elif "useRandomCardFree[baseId(819)]" in eff_s or ("baseId(819)" in eff_s and "removed" in eff_s):
+        parts.append("触发机制(再演): 本卡打出进【除外】后，后续每次直接增加干劲每满5次自动免费再使用(每T限1·共2次)")
+    elif "useRandomCardFree[baseId(807)]" in eff_s or ("baseId(807)" in eff_s and "removed" in eff_s):
+        parts.append("触发机制(再演): 本卡打出进【除外】后，后续每次使用《燃え盛る青い炎(+)》自动免费再使用并再次将其置顶牌库(每T限1·共2次)")
+    elif "useRandomCardFree[baseId(871)]" in eff_s or ("baseId(871)" in eff_s and "removed" in eff_s):
+        parts.append("触发机制(再演): 本卡打出进【除外】后，最终回合开始自动免费再演(共3次)，每次依旧触发+1使用数与加好印象/干劲")
+    elif "movedCardBaseId==821" in eff_s or "cardMovedToHand" in eff_s and "821" in eff_s:
+        parts.append("移动时效果: 本卡进入手牌时直接干劲+3(可直接计数并吃干劲追加+1加成)")
+    elif "at:endOfTurn" in act_s and "turnsRemaining==1" in act_s and "genki*1.5" in act_s:
+        parts.append("终局爆发: 最终回合结束时追加造成【当前元気×150%】参数得分")
+    elif "consumedGoodImpressionTurns*0.85" in act_s:
+        parts.append("消耗好印象返还: 按【本场累计消耗好印象×85%】增加好印象后立即按好印象倍率爆发")
+    elif "if:goodImpressionTurns>=10" in act_s and "delay:1" in act_s and "score+=goodImpressionTurns*" in act_s:
+        parts.append("预约双段爆发: 好印象≥10时下回合触发好印象倍率爆发，好印象≥15时2回合后再触发高倍好印象爆发(理想打点为剩余3回合配合2倍效果)")
+    elif "stamina==maxStamina" in act_s and "drawCard(2)" in act_s:
+        parts.append("高血量阶梯爆发: 消耗2干劲(触发#386/#387强化状态消耗回20%血+10%好印象强化)，下回合抽2；体力≥50%/≥80%额外+1/+2好印象，满血(100%)追加好印象×220%(320%)可重复爆发")
     elif "addCardToTopOfDeck(757)" in act_s or ("cardHasEffect(genki)" in act_s and "at:cardUsed" in act_s):
         parts.append("触发机制: 本场后续每打出2张带元气(盾)效果的卡(第1、3、5…张)，自动在【牌堆】顶生成《私を超えて(翔)》")
     elif "at:goodImpressionTurnsIncreased" in act_s:

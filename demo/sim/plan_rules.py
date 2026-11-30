@@ -469,9 +469,13 @@ class LogicBattleRules(BasePlanBattleRules):
 
     @staticmethod
     def _has_consumed_genki_engine(sim: "HeadlessBattleSimulator") -> bool:
-        if getattr(sim.config, "p_idol_id", None) == 136:
+        if getattr(sim.config, "p_idol_id", None) in (136, 138):
             return True
-        if any(getattr(it, "trigger_every_n_turns_eot", 0) > 0 for it in (sim.config.p_items or ())):
+        if any(
+            getattr(it, "trigger_every_n_turns_eot", 0) > 0
+            or getattr(it, "grant_genki_pct_of_consumed", 0.0) > 0
+            for it in (sim.config.p_items or ())
+        ):
             return True
         for z in (sim.hand, sim.draw_pile, sim.discard_pile):
             if any(c.cfg.base_id in (799, 782) for c in z):
@@ -570,7 +574,7 @@ class LogicBattleRules(BasePlanBattleRules):
     ) -> bool:
         if (
             not self.is_active_retrigger_drink(drink)
-            or sim.turns_remaining > self.KIMEGAO_PLAY_MAX_TURNS_REMAINING
+            or sim.effective_turns_remaining() > self.KIMEGAO_PLAY_MAX_TURNS_REMAINING
             or sim.double_card_effect_cards != 0
         ):
             return False
@@ -592,10 +596,11 @@ class LogicBattleRules(BasePlanBattleRules):
         senobi_inst: Optional["CardInstance"] = None,
     ) -> bool:
         """Return True when #25 can immediately combo with an affordable `#771/#772` inside its delay:3 landing window (rem 5..6)."""
+        eff_rem = sim.effective_turns_remaining()
         if (
             not self.is_active_retrigger_drink(drink)
-            or sim.turns_remaining < self.SENOBI_PLAY_MIN_TURNS_REMAINING
-            or sim.turns_remaining > self.SENOBI_PLAY_MAX_TURNS_REMAINING
+            or eff_rem < self.SENOBI_PLAY_MIN_TURNS_REMAINING
+            or eff_rem > self.SENOBI_PLAY_MAX_TURNS_REMAINING
             or sim.double_card_effect_cards != 0
         ):
             return False
@@ -619,7 +624,7 @@ class LogicBattleRules(BasePlanBattleRules):
         """Prioritize `#777/#778` (rem<=5) and `#771/#772` (5<=rem<=6), and drop dead `#771/#772` at rem<=4."""
         if not active_ids:
             return active_ids
-        rem = int(sim.turns_remaining)
+        rem = sim.effective_turns_remaining()
         if rem < self.SENOBI_PLAY_MIN_TURNS_REMAINING:
             non_dead = {a for a in active_ids if not self.is_senobi_delayed_burst_card(get_cfg(a))}
             if non_dead:
@@ -647,13 +652,14 @@ class LogicBattleRules(BasePlanBattleRules):
         has_kimegao: Optional[bool] = None,
         has_senobi: Optional[bool] = None,
     ) -> bool:
+        eff_rem = sim.effective_turns_remaining()
         # Hold Logic zeroing finisher (#152/#153) until final turn (turns_remaining == 1),
         # UNLESS the active deck/idol runs a consumedGenki engine (#136 / #799/#800 / #9136 / #782)
         # where mid-battle genki=0 intentionally feeds 80% genki rebound.
         if (
             card_cfg is not None
             and self.is_resource_zeroing_finisher(card_cfg)
-            and sim.turns_remaining > 1
+            and eff_rem > 1
             and not self._has_consumed_genki_engine(sim)
         ):
             return True
@@ -661,14 +667,14 @@ class LogicBattleRules(BasePlanBattleRules):
         if (
             card_cfg is not None
             and self.is_kimegao_burst_card(card_cfg)
-            and sim.turns_remaining > self.KIMEGAO_PLAY_MAX_TURNS_REMAINING
+            and eff_rem > self.KIMEGAO_PLAY_MAX_TURNS_REMAINING
         ):
             return True
         # Hold #771/#772 せのびの魔法(+) (delay:3) until rem <= 6 so its big genki burst lands on final 2 turns.
         if (
             card_cfg is not None
             and self.is_senobi_delayed_burst_card(card_cfg)
-            and sim.turns_remaining > self.SENOBI_PLAY_MAX_TURNS_REMAINING
+            and eff_rem > self.SENOBI_PLAY_MAX_TURNS_REMAINING
         ):
             return True
         has_zfin = has_zeroing if has_zeroing is not None else sim.has_unexhausted_zeroing_finisher()
@@ -677,20 +683,20 @@ class LogicBattleRules(BasePlanBattleRules):
                 has_km = has_kimegao if has_kimegao is not None else self.has_unexhausted_kimegao_card(sim)
                 has_sn = has_senobi if has_senobi is not None else self.has_unexhausted_senobi_card(sim)
                 if has_sn:
-                    if sim.turns_remaining > self.SENOBI_PLAY_MAX_TURNS_REMAINING:
+                    if eff_rem > self.SENOBI_PLAY_MAX_TURNS_REMAINING:
                         return True
                     if (
-                        sim.turns_remaining == self.SENOBI_PLAY_MAX_TURNS_REMAINING
+                        eff_rem == self.SENOBI_PLAY_MAX_TURNS_REMAINING
                         and sim.count_active_retrigger_drinks() <= 1
                         and not any(self.is_senobi_delayed_burst_card(c.cfg) for c in sim.hand)
                     ):
                         return True
                 if has_km:
-                    if sim.turns_remaining > self.KIMEGAO_PLAY_MAX_TURNS_REMAINING:
+                    if eff_rem > self.KIMEGAO_PLAY_MAX_TURNS_REMAINING:
                         if not self.can_drink25_combo_senobi_now(sim, drink_cfg):
                             return True
                     elif (
-                        sim.turns_remaining >= 3
+                        eff_rem >= 3
                         and sim.count_active_retrigger_drinks() <= 1
                         and not any(self.is_kimegao_burst_card(c.cfg) for c in sim.hand)
                         and not self.can_drink25_combo_senobi_now(sim, drink_cfg)
@@ -698,7 +704,7 @@ class LogicBattleRules(BasePlanBattleRules):
                         return True
             if fin_window > 0 and has_zfin and self.is_score_buff_drink(drink_cfg):
                 dur = self.score_buff_drink_duration(drink_cfg)
-                if dur > 0 and sim.turns_remaining > dur:
+                if dur > 0 and eff_rem > dur:
                     return True
         return False
 
@@ -736,7 +742,7 @@ class LogicBattleRules(BasePlanBattleRules):
                 )
 
         if (
-            sim.turns_remaining <= max(self.KIMEGAO_PLAY_MAX_TURNS_REMAINING, self.SENOBI_PLAY_MAX_TURNS_REMAINING)
+            sim.effective_turns_remaining() <= max(self.KIMEGAO_PLAY_MAX_TURNS_REMAINING, self.SENOBI_PLAY_MAX_TURNS_REMAINING)
             and sim.double_card_effect_cards == 0
             and not sim.has_armed_active_retrigger(same_turn_only=True)
         ):
@@ -821,7 +827,7 @@ class LogicBattleRules(BasePlanBattleRules):
                     return pruned, True
 
         if (
-            sim.turns_remaining <= max(self.KIMEGAO_PLAY_MAX_TURNS_REMAINING, self.SENOBI_PLAY_MAX_TURNS_REMAINING)
+            sim.effective_turns_remaining() <= max(self.KIMEGAO_PLAY_MAX_TURNS_REMAINING, self.SENOBI_PLAY_MAX_TURNS_REMAINING)
             and sim.double_card_effect_cards == 0
             and not sim.has_armed_active_retrigger(same_turn_only=True)
         ):
@@ -855,7 +861,7 @@ class LogicBattleRules(BasePlanBattleRules):
                 }
                 if naked_burst and len(naked_burst) < len(updated):
                     updated = [a for a in updated if a not in naked_burst]
-                if sim.turns_remaining >= 2:
+                if sim.effective_turns_remaining() >= 2:
                     combo_pool = [
                         a
                         for a in updated
@@ -883,11 +889,12 @@ class LogicBattleRules(BasePlanBattleRules):
         priors: Any,
         cfg: Any,
     ) -> bool:
+        eff_rem = sim.effective_turns_remaining()
         armed_same_turn = sim.has_armed_active_retrigger(same_turn_only=True)
-        armed_kimegao_window = armed_same_turn and sim.turns_remaining <= self.KIMEGAO_PLAY_MAX_TURNS_REMAINING
+        armed_kimegao_window = armed_same_turn and eff_rem <= self.KIMEGAO_PLAY_MAX_TURNS_REMAINING
         armed_senobi_window = (
             armed_same_turn
-            and self.SENOBI_PLAY_MIN_TURNS_REMAINING <= sim.turns_remaining <= self.SENOBI_PLAY_MAX_TURNS_REMAINING
+            and self.SENOBI_PLAY_MIN_TURNS_REMAINING <= eff_rem <= self.SENOBI_PLAY_MAX_TURNS_REMAINING
         )
         km_floor = float(getattr(cfg, "kimegao_combo_prior_floor", 0.45))
         modified = False

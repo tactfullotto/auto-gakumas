@@ -27,8 +27,13 @@ from demo.sim.battle_simulator import (
     PItemConfig,
     TurnMultiplierSpec,
     _build_hif_p_items,
+    _build_hiro_125_hif_p_items,
+    _build_lilja_141_hif_p_items,
+    _build_sena_155_hif_p_items,
     _build_sense_hif_p_items,
+    _build_temari_138_hif_p_items,
     _build_ume_136_hif_p_items,
+    _build_ume_146_hif_p_items,
     _make_card_config,
     _make_drink_config,
     generate_stage_turn_schedule,
@@ -43,7 +48,12 @@ _KNOWN_STAGE_P_ITEMS: Dict[int, PItemConfig] = {
     for it in (
         _build_hif_p_items(include_cheering_stick=True)
         + _build_sense_hif_p_items()
+        + _build_hiro_125_hif_p_items(include_upgraded=True)
         + _build_ume_136_hif_p_items(include_upgraded=True)
+        + _build_lilja_141_hif_p_items(include_upgraded=True)
+        + _build_temari_138_hif_p_items(include_upgraded=True)
+        + _build_sena_155_hif_p_items(include_upgraded=True)
+        + _build_ume_146_hif_p_items(include_upgraded=True)
     )
 }
 _BANNED_DRINK_IDS = frozenset({19})  # #19 初星スペシャル青汁 (banned)
@@ -133,8 +143,33 @@ def build_p_items_from_loadout(
     plan_l = (plan or "logic").lower()
     if not equipped_p_items:
         if scenario_id in ("hif_honsen", "hif"):
+            if p_idol_id is not None and int(p_idol_id) == 125:
+                res = [_KNOWN_STAGE_P_ITEMS[386]]
+                if is_r2:
+                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                return res
             if p_idol_id is not None and int(p_idol_id) == 136:
                 res = [_KNOWN_STAGE_P_ITEMS[9136]]
+                if is_r2:
+                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                return res
+            if p_idol_id is not None and int(p_idol_id) == 141:
+                res = [_KNOWN_STAGE_P_ITEMS[445]]
+                if is_r2:
+                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                return res
+            if p_idol_id is not None and int(p_idol_id) == 138:
+                res = [_KNOWN_STAGE_P_ITEMS[422]]
+                if is_r2:
+                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                return res
+            if p_idol_id is not None and int(p_idol_id) == 146:
+                res = [_KNOWN_STAGE_P_ITEMS[459]]
+                if is_r2:
+                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                return res
+            if p_idol_id is not None and int(p_idol_id) == 155:
+                res = [_KNOWN_STAGE_P_ITEMS[485]]
                 if is_r2:
                     res.append(_KNOWN_STAGE_P_ITEMS[429])
                 return res
@@ -303,6 +338,7 @@ def build_live_battle_config(
     scenario_id: str = "hif_honsen",
     initial_genki: int = 0,
     live_top_multiplier: Optional[float] = None,
+    skip_start_of_stage_stat_items: bool = False,
 ) -> BattleConfig:
     """Construct a BattleConfig aligned to current produce deck, P-items, stats, and live turn count."""
     from demo.core.idol_guides import get_default_idol_stats
@@ -340,8 +376,18 @@ def build_live_battle_config(
     plan_l = (plan or "logic").lower()
     if not deck_cfgs:
         # Fallback starter deck if scan wasn't available
-        if p_idol_id is not None and int(p_idol_id) == 136:
+        if p_idol_id is not None and int(p_idol_id) == 125:
+            fallback_ids = (742, 159, 137, 139, 97, 23)
+        elif p_idol_id is not None and int(p_idol_id) == 136:
             fallback_ids = (799, 854, 159, 137, 23)
+        elif p_idol_id is not None and int(p_idol_id) == 141:
+            fallback_ids = (820, 822, 159, 137, 23)
+        elif p_idol_id is not None and int(p_idol_id) == 138:
+            fallback_ids = (808, 810, 159, 137, 23)
+        elif p_idol_id is not None and int(p_idol_id) == 146:
+            fallback_ids = (846, 159, 137, 129, 23)
+        elif p_idol_id is not None and int(p_idol_id) == 155:
+            fallback_ids = (872, 874, 159, 137, 23)
         else:
             fallback_ids = (812, 814, 159, 105, 113, 75, 23) if plan_l == "sense" else (920, 922, 159, 129, 127, 137, 23)
         for fallback_cid in fallback_ids:
@@ -500,10 +546,11 @@ def build_live_battle_config(
             plan=plan_l,
             p_idol_id=p_idol_id,
         ),
+        skip_start_of_stage_stat_items=bool(skip_start_of_stage_stat_items),
     )
 
 
-_POLICY_DISK_CACHE_VERSION = "v5"
+_POLICY_DISK_CACHE_VERSION = "v10"
 _MAX_POLICY_DISK_CACHE_FILES = 64
 
 
@@ -706,6 +753,7 @@ class LiveBattlePlanner:
             scenario_id=obs.scenario_id,
             initial_genki=obs.genki,
             live_top_multiplier=live_top_mult,
+            skip_start_of_stage_stat_items=True,
         )
 
         finisher_window = (
@@ -1013,12 +1061,15 @@ class LiveBattlePlanner:
                         rem_after_play.pop(played_b, None)
 
             if fb.get("sim_advanced_turn"):
+                granted_extra_now = int(getattr(sim, "extra_turns_granted", 0) or 0) > int(
+                    fb.get("pre_extra_turns", 0) or 0
+                )
                 if fb.get("action_type") == "end_turn":
-                    real_turn_advanced = bool((not obs_card_bases) or (cur_bases != pre_bases))
+                    real_turn_advanced = bool((not obs_card_bases) or (cur_bases != pre_bases) or granted_extra_now)
                 else:
                     unplayed_discarded = bool(rem_after_play - cur_bases)
                     fresh_drawn_without_draw_eff = bool((not fb.get("has_draw")) and (cur_bases - rem_after_play))
-                    real_turn_advanced = bool(unplayed_discarded or fresh_drawn_without_draw_eff)
+                    real_turn_advanced = bool(unplayed_discarded or fresh_drawn_without_draw_eff or granted_extra_now)
 
                 if not real_turn_advanced and raw_obs_rem >= int(fb.get("pre_rem", raw_obs_rem)):
                     # Real game is still on the previous turn (e.g. unmodeled +1 card use); restore pre-turn counter
@@ -1033,9 +1084,16 @@ class LiveBattlePlanner:
                     obs.turns_remaining = live_rem
             else:
                 if raw_obs_rem > max(1, sim.turns_remaining):
-                    # Within an active battle without extra-turn cards, turns_remaining can never increase
-                    live_rem = max(1, sim.turns_remaining)
-                    obs.turns_remaining = live_rem
+                    has_pending_extra_turn_item = any(
+                        it.mode == "stage"
+                        and int(getattr(it, "grant_extra_turns", 0) or 0) > 0
+                        and (it.max_triggers is None or sim.p_item_trigger_counts.get(it.item_id, 0) < it.max_triggers)
+                        for it in (sim.config.p_items or ())
+                    )
+                    if not (has_pending_extra_turn_item and sim.turns_remaining == 1 and raw_obs_rem <= 2):
+                        # Within an active battle without extra-turn cards, turns_remaining can never increase
+                        live_rem = max(1, sim.turns_remaining)
+                        obs.turns_remaining = live_rem
                 elif (
                     fb.get("action_type") == "play_card"
                     and raw_obs_rem == sim.turns_remaining
@@ -1056,7 +1114,8 @@ class LiveBattlePlanner:
         if live_rem > self._battle_initial_turns:
             self._battle_initial_turns = live_rem
 
-        actual_turn = max(1, self._battle_initial_turns - live_rem + 1)
+        eff_total_turns = self._battle_initial_turns + int(getattr(sim, "extra_turns_granted", 0) or 0)
+        actual_turn = max(1, eff_total_turns - live_rem + 1)
         obs.turn = actual_turn
         is_new_turn = actual_turn != sim.turn
         if is_new_turn:
@@ -1071,6 +1130,7 @@ class LiveBattlePlanner:
                     sim.timed_gc_addition_buffs = sim._step_timed_buffs(sim.timed_gc_addition_buffs)
                     sim.timed_conc_gain_buffs = sim._step_timed_buffs(sim.timed_conc_gain_buffs)
                     sim.timed_mot_addition_buffs = sim._step_timed_buffs(sim.timed_mot_addition_buffs)
+                    sim.timed_mot_gain_buffs = sim._step_timed_buffs(sim.timed_mot_gain_buffs)
             sim.turn_cards_used = 0
             sim.fresh_turn_stat_buffs.clear()
         sim.in_unfresh_phase = False
@@ -1111,7 +1171,14 @@ class LiveBattlePlanner:
         else:
             sim.card_uses_remaining = max(1, sim.card_uses_remaining, int(obs.card_uses_remaining or 1))
         live_mult_pair = _parse_live_turn_multiplier(obs)
-        if live_mult_pair is not None and 0 <= (sim.turn - 1) < len(sim.turn_schedule):
+        if live_mult_pair is not None and sim.turn >= 1:
+            while len(sim.turn_schedule) < sim.turn:
+                tail_spec = (
+                    sim.turn_schedule[-1]
+                    if sim.turn_schedule
+                    else TurnMultiplierSpec(live_mult_pair[0], live_mult_pair[1])
+                )
+                sim.turn_schedule.append(TurnMultiplierSpec(tail_spec.attribute, tail_spec.multiplier))
             sim.turn_schedule[sim.turn - 1] = TurnMultiplierSpec(live_mult_pair[0], live_mult_pair[1])
         self._last_turns_remaining = live_rem
 
@@ -1204,6 +1271,18 @@ class LiveBattlePlanner:
                 if 1 <= rem_cnt <= n_req:
                     cur_c = int(sim.p_item_sense_gc_counters.get(stage_gc_item.item_id, 0) or 0)
                     sim.p_item_sense_gc_counters[stage_gc_item.item_id] = (cur_c // n_req) * n_req + (n_req - rem_cnt)
+            stage_mot_item = next(
+                (
+                    it for it in (sim.config.p_items or ())
+                    if it.mode == "stage" and int(getattr(it, "trigger_every_n_direct_mot", 0) or 0) > 0
+                ),
+                None,
+            )
+            if stage_mot_item is not None:
+                n_req_m = int(stage_mot_item.trigger_every_n_direct_mot)
+                if 1 <= rem_cnt <= n_req_m:
+                    cur_m = int(sim.p_item_mot_counters.get(stage_mot_item.item_id, 0) or 0)
+                    sim.p_item_mot_counters[stage_mot_item.item_id] = (cur_m // n_req_m) * n_req_m + (n_req_m - rem_cnt)
 
         # Strictly conserve existing CardInstances while matching live hand to obs.cards
         if obs.cards:
@@ -1583,7 +1662,14 @@ class LiveBattlePlanner:
         ).strip().lower()
         is_sense_plan = active_plan == "sense"
         is_logic_plan = active_plan == "logic"
-        live_rem_turns = max(1, int(self._sim.turns_remaining or obs.turns_remaining or 1))
+        live_rem_turns = max(
+            1,
+            int(
+                self._sim.effective_turns_remaining()
+                if self._sim is not None and self._sim.turns_remaining > 0
+                else (obs.turns_remaining or 1)
+            ),
+        )
         has_unexhausted_813 = is_sense_plan and (
             self._sim.has_unexhausted_card_family(813)
             or any(
@@ -2926,6 +3012,7 @@ class LiveBattlePlanner:
             pre_double = sim.double_card_effect_cards
             pre_cards_used = sim.cards_used
             pre_active_used = sim.active_cards_used
+            pre_extra_turns = int(getattr(sim, "extra_turns_granted", 0) or 0)
             pre_hand_bases = [c.cfg.base_id for c in sim.hand]
 
             if action.action_type == "play_card":
@@ -2977,6 +3064,7 @@ class LiveBattlePlanner:
                         "pre_double": pre_double,
                         "pre_cards_used": pre_cards_used,
                         "pre_active_used": pre_active_used,
+                        "pre_extra_turns": pre_extra_turns,
                         "pre_hand_bases": pre_hand_bases,
                         "sim_advanced_turn": bool(sim.turn > pre_turn),
                     }
@@ -2990,6 +3078,7 @@ class LiveBattlePlanner:
                         "is_extra_turn": False,
                         "pre_turn": pre_turn,
                         "pre_rem": pre_rem,
+                        "pre_extra_turns": pre_extra_turns,
                         "pre_hand_bases": pre_hand_bases,
                         "sim_advanced_turn": False,
                     }
@@ -3000,6 +3089,7 @@ class LiveBattlePlanner:
                     "is_extra_turn": False,
                     "pre_turn": pre_turn,
                     "pre_rem": pre_rem,
+                    "pre_extra_turns": pre_extra_turns,
                     "pre_hand_bases": pre_hand_bases,
                     "sim_advanced_turn": bool(sim.turn > pre_turn),
                 }

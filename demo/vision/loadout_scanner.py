@@ -153,6 +153,126 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
         "upgrade_pair_id": 9136,
         "description": "3ターンごとのターン終了時、元気の130%分パラメータ上昇・元気を0にする・次のターン、スキルカードを引く（レッスン内3回）",
     },
+    {
+        "item_id": 445,
+        "name": "強い意志の輝き",
+        "aliases": ("強い意志の輝き",),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 141,
+        "upgraded": False,
+        "upgrade_pair_id": 446,
+        "description": "直接効果でやる気が5回増加時、元気+10（やる気効果を2倍適用）・固定体力消費1（レッスン内2回）",
+    },
+    {
+        "item_id": 446,
+        "name": "強い意志の輝き+",
+        "aliases": ("強い意志の輝き+", "強い意志の輝き＋"),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 141,
+        "upgraded": True,
+        "upgrade_pair_id": 445,
+        "description": "直接効果でやる気が5回増加時、元気+15（やる気効果を2倍適用）（レッスン内2回・体力消費なし）",
+    },
+    {
+        "item_id": 422,
+        "name": "太陽を超える輝き",
+        "aliases": ("太陽を超える輝き",),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 138,
+        "upgraded": False,
+        "upgrade_pair_id": 423,
+        "description": "最終ターンのターン開始時、ステージ中に消費した元気の75%分元気増加・スキルカードを2枚引く・固定体力消費3（レッスン内1回）",
+    },
+    {
+        "item_id": 423,
+        "name": "太陽を超える輝き+",
+        "aliases": ("太陽を超える輝き+", "太陽を超える輝き＋"),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 138,
+        "upgraded": True,
+        "upgrade_pair_id": 422,
+        "description": "最終ターンのターン開始時、ステージ中に消費した元気の75%分元気増加・スキルカードを2枚引く・固定体力消費1（レッスン内1回）",
+    },
+    {
+        "item_id": 485,
+        "name": "頂点の輝き",
+        "aliases": ("頂点の輝き",),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 155,
+        "upgraded": False,
+        "upgrade_pair_id": 486,
+        "description": "最終ターンのターン開始時、好印象+5・ターン追加+1・好印象-6（レッスン内2回）",
+    },
+    {
+        "item_id": 486,
+        "name": "頂点の輝き+",
+        "aliases": ("頂点の輝き+", "頂点の輝き＋"),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 155,
+        "upgraded": True,
+        "upgrade_pair_id": 485,
+        "description": "最終ターンのターン開始時、好印象+5・ターン追加+1・固定体力回復1・好印象-6（レッスン内2回）",
+    },
+    {
+        "item_id": 459,
+        "name": "アイドル博士の必需品",
+        "aliases": ("アイドル博士の必需品",),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 146,
+        "upgraded": False,
+        "upgrade_pair_id": 460,
+        "description": "好印象が10以上の場合、アクティブスキルカードを2回使用するごとに、好印象+6・次のターン、スキルカードを引く（レッスン内2回）",
+    },
+    {
+        "item_id": 460,
+        "name": "アイドル博士の必需品+",
+        "aliases": ("アイドル博士の必需品+", "アイドル博士の必需品＋"),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 146,
+        "upgraded": True,
+        "upgrade_pair_id": 459,
+        "description": "好印象が10以上の場合、アクティブスキルカードを2回使用するごとに、好印象+6・次のターン、スキルカードを引く（レッスン内3回）",
+    },
+    {
+        "item_id": 386,
+        "name": "みちなるシグナル",
+        "aliases": ("みちなるシグナル",),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 125,
+        "upgraded": False,
+        "upgrade_pair_id": 387,
+        "description": "レッスン開始時、元気+7・やる気+4・最大体力の80%分体力消費；以降、スキルカードコストで強化状態を消費するたびに最大体力の20%分体力回復・好印象強化+10%",
+    },
+    {
+        "item_id": 387,
+        "name": "みちなるシグナル+",
+        "aliases": ("みちなるシグナル+", "みちなるシグナル＋"),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 125,
+        "upgraded": True,
+        "upgrade_pair_id": 386,
+        "description": "レッスン開始時、元気+8・やる気+5・最大体力の80%分体力消費；以降、スキルカードコストで強化状態を消費するたびに最大体力の20%分体力回復・好印象強化+10%",
+    },
 ]
 
 
@@ -171,16 +291,21 @@ def match_p_item_by_text(title: str, body: str = "") -> Dict[str, Any]:
     norm_t = clean_t.replace("（", "(").replace("）", ")").replace("＋", "+")
     t_has_plus = norm_t.endswith("+")
 
-    def _to_meta(item_def: Dict[str, Any]) -> Dict[str, Any]:
-        return {
+    def _to_meta(item_def: Dict[str, Any], *, use_canonical_name: bool = False) -> Dict[str, Any]:
+        meta: Dict[str, Any] = {
             "item_id": item_def["item_id"],
-            "name": clean_t or item_def["name"],
+            "name": item_def["name"] if use_canonical_name else (clean_t or item_def["name"]),
             "canonical_name": item_def["name"],
             "mode": item_def["mode"],
             "source_type": item_def["source_type"],
             "rarity": item_def["rarity"],
             "description": body or item_def["description"],
         }
+        if "upgraded" in item_def:
+            meta["upgraded"] = bool(item_def["upgraded"])
+        if item_def.get("upgrade_pair_id") is not None:
+            meta["upgrade_pair_id"] = int(item_def["upgrade_pair_id"])
+        return meta
 
     # Pass 1: exact alias match (preserves + vs unupgraded distinction e.g. 夢を創るステッキ vs 夢を創るステッキ+)
     for item_def in KNOWN_P_ITEM_DEFS:
@@ -215,6 +340,7 @@ def match_p_item_by_text(title: str, body: str = "") -> Dict[str, Any]:
         return _to_meta(best_def)
 
     # Body-text fallback when title OCR is garbled near viewport boundaries
+    norm_body = (body or "").replace("＋", "+")
     body_rules = (
         (("直接効果" in body and "好印象" in body and "4回" in body), 509),
         (("2回使用" in body and "好印象強化" in body), 404),
@@ -230,19 +356,21 @@ def match_p_item_by_text(title: str, body: str = "") -> Dict[str, Any]:
         (("好調効果のスキルカード獲得時" in body and "Pドリンク" in body), 9142),
         (("3ターンごと" in body and ("元気の130%" in body or ("元気を0" in body and "130%" in body))), 91361),
         (("3ターンごと" in body and ("元気を0" in body or "元気の110%" in body)), 9136),
+        (("直接効果" in norm_body and "やる気" in norm_body and "5回" in norm_body and ("元気+15" in norm_body or "15" in norm_body)), 446),
+        (("直接効果" in norm_body and "やる気" in norm_body and "5回" in norm_body), 445),
+        (("最終ターン" in norm_body and "75%" in norm_body and any(tok in norm_body for tok in ("固定体力消費1", "体力消費1", "消費体力1", "体力-1"))), 423),
+        (("最終ターン" in norm_body and ("75%" in norm_body or "消費した元気" in norm_body)), 422),
+        (("最終ターン" in norm_body and ("ターン追加" in norm_body or "ターン+1" in norm_body) and any(tok in norm_body for tok in ("体力回復", "固定体力", "体力+1"))), 486),
+        (("最終ターン" in norm_body and ("ターン追加" in norm_body or "ターン+1" in norm_body or ("好印象+5" in norm_body and "好印象-6" in norm_body))), 485),
+        (("アクティブ" in norm_body and "2回使用" in norm_body and "好印象+6" in norm_body and "3回" in norm_body), 460),
+        (("アクティブ" in norm_body and "2回使用" in norm_body and ("好印象+6" in norm_body or "スキルカードを引く" in norm_body)), 459),
+        (("80%" in norm_body and "20%" in norm_body and ("元気+8" in norm_body or "やる気+5" in norm_body)), 387),
+        (("80%" in norm_body and ("20%" in norm_body or "好印象強化" in norm_body or "強化状態を消費" in norm_body)), 386),
     )
     for matched_cond, known_id in body_rules:
         if matched_cond:
             item_def = next(d for d in KNOWN_P_ITEM_DEFS if d["item_id"] == known_id)
-            return {
-                "item_id": item_def["item_id"],
-                "name": item_def["name"],
-                "canonical_name": item_def["name"],
-                "mode": item_def["mode"],
-                "source_type": item_def["source_type"],
-                "rarity": item_def["rarity"],
-                "description": body or item_def["description"],
-            }
+            return _to_meta(item_def, use_canonical_name=True)
 
     is_stage = ("レッスン内" in body or "ターン" in body or "毎ターン" in body or "試験" in body) and (
         "プロデュース中" not in body
