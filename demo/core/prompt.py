@@ -25,6 +25,7 @@ from demo.core.idol_guides import (
 from demo.core.rules import (
     evaluate_card_cost_and_usability,
     format_card_conditions_zh,
+    has_immediate_card_uses_gain,
     inspect_card_cost_and_conditions,
     summarize_dsl_actions,
 )
@@ -243,7 +244,7 @@ class PromptBuilder:
                 if card.playable:
                     choice_id = len(legal_actions)
                     raw_dsl_actions = card_data.get("dsl_actions") or ""
-                    has_dsl_free_extra = "cardUsesRemaining+=" in raw_dsl_actions
+                    has_dsl_free_extra = has_immediate_card_uses_gain(raw_dsl_actions)
                     custom_meta = get_memory_card_custom_meta(
                         obs.scenario_id,
                         resolved_battle_pid,
@@ -629,7 +630,7 @@ class PromptBuilder:
         full_dsl = (c_row.get("dsl_actions") or "") if c_row else ""
         card_id = (c_row.get("id") if c_row else None) or (obs_card.card_id if obs_card else None)
         is_sig = bool(c_row and (c_row.get("is_signature") == 1 or c_row.get("force_initial_hand") == 1))
-        is_free = "cardUsesRemaining+=" in full_dsl
+        is_free = has_immediate_card_uses_gain(full_dsl)
         parts: List[str] = []
         if is_sig and is_free:
             parts.append(" 【⭐固有启动+免费+1使用数：不耗行动点，上手必须立刻打出！】")

@@ -355,7 +355,7 @@ class GakumasActionCodec:
 class GakumasFeatureEncoder:
     """Strictly information-set-safe state encoder (invariant to draw_pile order)."""
 
-    SCALAR_DIMS = 17 + 22 + 29 + 8 + 7 + 7 + 5 + 5 + 3 + 3 + 6
+    SCALAR_DIMS = 17 + 22 + 29 + 8 + 7 + 7 + 5 + 5 + 3 + 3 + 6 + 6
 
     def __init__(self, codec: GakumasActionCodec):
         self.codec = codec
@@ -833,6 +833,42 @@ class GakumasFeatureEncoder:
         obs[idx + 3] = min(3.0, float(tsubame167_item_rem)) / 3.0
         obs[idx + 4] = tsubame167_parity
         obs[idx + 5] = min(2.0, float(c929_recasts_left)) / 2.0
+        idx += 6
+
+        # 3j. #140 篠澤広 (#442/#443 すべてを賭けた輝き, #815/#816 わたしだけの思い出, setConcentrationAdditionBuff) (6 dims)
+        hiro140_item_rem = 0
+        for it in (sim.config.p_items or ()):
+            if it.mode == "stage" and float(getattr(it, "trigger_on_pidol_card_min_stamina_pct", 0.0) or 0.0) > 0.0:
+                lim = it.max_triggers if it.max_triggers is not None else 3
+                hiro140_item_rem += max(0, lim - int(sim.p_item_trigger_counts.get(it.item_id, 0) or 0))
+        c815_in_exhaust = 0.0
+        c815_uid: Optional[int] = None
+        for c in sim.exhaust_pile:
+            if c.cfg.base_id == 815:
+                c815_in_exhaust = 1.0
+                c815_uid = c.uid
+                break
+        c815_eff_mod = (
+            float(sim.card_effect_counters.get(c815_uid, 0) % 2)
+            if c815_uid is not None
+            else 0.0
+        )
+        c815_recasts_left = 0.0
+        for tr in sim.triggers:
+            if tr.limit is not None and tr.triggers_count >= tr.limit:
+                continue
+            if tr.ttl is not None and tr.ttl < 0:
+                continue
+            owner = all_inst.get(tr.owner_uid)
+            if owner is not None and owner.cfg.base_id == 815 and tr.phase == "everyTurn" and tr.limit is not None:
+                c815_recasts_left = max(c815_recasts_left, float(tr.limit - tr.triggers_count))
+
+        obs[idx] = min(4.0, float(sim.total_conc_addition_buff())) / 4.0
+        obs[idx + 1] = min(5.0, float(sim.buffs.get("costReduction", 0) or 0)) / 5.0
+        obs[idx + 2] = min(3.0, float(hiro140_item_rem)) / 3.0
+        obs[idx + 3] = c815_in_exhaust
+        obs[idx + 4] = c815_eff_mod
+        obs[idx + 5] = min(2.0, float(c815_recasts_left)) / 2.0
         idx += 6
 
         # 4. Drink counts

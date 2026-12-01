@@ -974,7 +974,7 @@
   }
 
   .source-pill--rule { background: rgba(180, 83, 9, 0.16); color: var(--warn); }
-  .source-pill--llm { background: rgba(15, 118, 110, 0.16); color: var(--success); }
+  .source-pill--local { background: rgba(15, 118, 110, 0.16); color: var(--success); }
 
   .decision-reason {
     margin: 0;
@@ -1176,7 +1176,10 @@
 
   .log-time { color: var(--ink-muted); flex-shrink: 0; }
   .log-tag { font-weight: 700; flex-shrink: 0; }
-  .log-tag--llm { color: var(--success); }
+  .log-tag--local,
+  .log-tag--fallback,
+  .log-tag--local_ppo_ismcts,
+  .log-tag--local_heuristic { color: var(--success); }
   .log-tag--rule_skip { color: var(--warn); }
   .log-tag--error { color: var(--danger); }
 

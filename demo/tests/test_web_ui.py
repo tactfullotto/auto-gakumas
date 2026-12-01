@@ -61,6 +61,10 @@ def test_static_pages_served(web_server):
     assert status == 200
     assert "text/html" in headers.get("Content-Type", "")
     assert b"GakumasMAA" in html
+    assert b"cfg-engine-mode" in html
+    assert b"header-engine-pill" in html
+    assert b"set-llm-" not in html
+    assert b"API Key" not in html
 
     status_css, _, css = _get_bytes(f"{base_url}/static/styles.css")
     assert status_css == 200
@@ -69,6 +73,7 @@ def test_static_pages_served(web_server):
     status_js, _, js = _get_bytes(f"{base_url}/static/app.js")
     assert status_js == 200
     assert b"/api/state" in js
+    assert b"/api/test-engine" in js
 
 
 def test_initial_state_and_png_frame(web_server):
@@ -81,11 +86,14 @@ def test_initial_state_and_png_frame(web_server):
     assert len(data["instances"]) >= 3
     active = data["active"]
     assert active["observation"] is not None
-    assert active["est_tokens"] > 100
+    assert "est_tokens" not in active
     assert "一、剧本流程" in active["prompt_text"]
     assert "scenario_roadmap" in active
     assert len(active["scenario_roadmap"]["weeks"]) == 13
+    assert active["config"]["offline_only"] is True
+    assert active["config"]["engine_mode"] == "heuristic"
     assert "llm_api_key" not in active["config"]
+    assert "llm_mode" not in active["config"]
 
     sc_status, _, sc_raw = _get_bytes(f"{base_url}/api/scenarios")
     assert sc_status == 200
@@ -140,18 +148,28 @@ def test_scenario_injection_offline_step_and_loop(web_server):
     assert created["ok"] is True
     inst_id = created["id"]
 
-    # Configure offline heuristic mode + zero delay
+    # Configure local heuristic engine + zero delay + verify /api/test-engine and removed /api/test-llm
     cfg_status, cfg_res = _post_json(
         f"{base_url}/api/config",
         {
             "instance_id": inst_id,
-            "llm_mode": "offline",
+            "engine_mode": "heuristic",
             "steps": 2,
             "delay": 0.0,
         },
     )
     assert cfg_status == 200
     assert cfg_res["ok"] is True
+
+    eng_status, eng_res = _post_json(f"{base_url}/api/test-engine", {"instance_id": inst_id})
+    assert eng_status == 200
+    assert eng_res["ok"] is True
+    assert eng_res["engine_mode"] == "heuristic"
+    assert eng_res["source"] in ("rule_skip", "fallback")
+
+    with pytest.raises(urllib.error.HTTPError) as exc_removed:
+        _post_json(f"{base_url}/api/test-llm", {"instance_id": inst_id})
+    assert exc_removed.value.code == 404
 
     # Inject a custom battle scenario
     sc_status, sc_res = _post_json(
@@ -205,7 +223,7 @@ def test_config_validation_and_sequence_progression(web_server):
         {"plan": "invalid_plan"},
         {"mode": "invalid_mode"},
         {"scenario_preset": "invalid_preset"},
-        {"llm_mode": "invalid_llm"},
+        {"engine_mode": "invalid_engine"},
     ):
         with pytest.raises(urllib.error.HTTPError) as exc_info:
             _post_json(f"{base_url}/api/config", bad_payload)
@@ -217,7 +235,7 @@ def test_config_validation_and_sequence_progression(web_server):
     assert exc_info.value.code == 400
 
     # Sequence preset walks produce_schedule -> card_reward -> shop -> popup -> battle_turn
-    _post_json(f"{base_url}/api/config", {"llm_mode": "offline", "auto_progress": True})
+    _post_json(f"{base_url}/api/config", {"engine_mode": "heuristic", "auto_progress": True})
     sc_status, sc_res = _post_json(f"{base_url}/api/scenario", {"scenario_preset": "sequence", "plan": "sense"})
     assert sc_status == 200
     assert sc_res["scene_type"] == "produce_schedule"
@@ -677,6 +695,29 @@ def test_full_library_card_pool_and_card_customizations_roundtrip(web_server):
         assert sw_st == 200
         assert int(sw_res["state"]["p_items"][0]["item_id"]) == plus_iid
         assert sw_res["state"]["p_items"][0].get("upgraded") is True
+
+    # 12. Selecting #140 [ガラクタロード] 篠澤 広 seeds Vo > Da > Vi stats, #816 & #818 signature cards,
+    #     and un-upgraded すべてを賭けた輝き (442) paired with すべてを賭けた輝き+ (443) in catalog for manual toggle
+    assert 442 in p_items_cat and 443 in p_items_cat
+    assert p_items_cat[442]["upgrade_pair_id"] == 443 and p_items_cat[442]["upgraded"] is False
+    assert p_items_cat[443]["upgrade_pair_id"] == 442 and p_items_cat[443]["upgraded"] is True
+
+    h140_st, h140_res = _post_json(f"{base_url}/api/hif/select-idol", {"p_idol_id": 140, "auto_seed_signature": True})
+    assert h140_st == 200
+    h140_stats = h140_res["state"]["idol_stats"]
+    assert h140_stats["vocal"] > h140_stats["dance"] > h140_stats["visual"]
+    h140_deck = set(int(c) for c in h140_res["state"]["deck_ids"])
+    assert {816, 818}.issubset(h140_deck)
+    h140_items = h140_res["state"]["p_items"]
+    assert len(h140_items) >= 1 and int(h140_items[0]["item_id"]) == 442
+    assert h140_items[0]["canonical_name"] == "すべてを賭けた輝き"
+    assert h140_items[0].get("upgrade_pair_id") == 443
+
+    h140_sw_st, h140_sw_res = _post_json(f"{base_url}/api/hif/loadout", {"p_items": [p_items_cat[443]]})
+    assert h140_sw_st == 200
+    assert int(h140_sw_res["state"]["p_items"][0]["item_id"]) == 443
+    assert h140_sw_res["state"]["p_items"][0]["canonical_name"] == "すべてを賭けた輝き+"
+    assert h140_sw_res["state"]["p_items"][0].get("upgraded") is True
 
 
 def test_unlimited_preferences_and_pref_search_filters(web_server):

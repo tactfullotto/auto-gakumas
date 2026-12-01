@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from demo.agent.client import AgentConfig, AgentDecisionMaker
+from demo.agent.fallback import LocalDecisionAgent
 from demo.app import create_configured_simulator
 from demo.core.db import GakumasDB
 from demo.core.prompt import PromptBuilder
@@ -27,7 +27,7 @@ def shared_db():
 
 @pytest.fixture
 def offline_agent():
-    return AgentDecisionMaker(AgentConfig(api_key=None, fallback_on_error=True))
+    return LocalDecisionAgent()
 
 
 def test_e2e_produce_schedule_loop(shared_db, offline_agent):

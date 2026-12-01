@@ -35,7 +35,7 @@ const els = {
   tablist: document.getElementById("instance-tablist"),
   btnAddInstance: document.getElementById("btn-add-instance"),
   headerModePill: document.getElementById("header-mode-pill"),
-  headerLlmPill: document.getElementById("header-llm-pill"),
+  headerEnginePill: document.getElementById("header-engine-pill"),
   btnThemeToggle: document.getElementById("btn-theme-toggle"),
   navButtons: Array.from(document.querySelectorAll(".nav-rail .nav-item")),
   views: {
@@ -54,7 +54,7 @@ const els = {
   roadmapTitleSpan: document.getElementById("roadmap-title-span"),
   scenarioRoadmapList: document.getElementById("scenario-roadmap-list"),
   cfgPreset: document.getElementById("cfg-preset"),
-  cfgLlmMode: document.getElementById("cfg-llm-mode"),
+  cfgEngineMode: document.getElementById("cfg-engine-mode"),
   cfgSteps: document.getElementById("cfg-steps"),
   cfgDelay: document.getElementById("cfg-delay"),
   chkOverlay: document.getElementById("chk-overlay"),
@@ -68,7 +68,7 @@ const els = {
   btnApplyScenario: document.getElementById("btn-apply-scenario"),
   btnInjectBattle: document.getElementById("btn-inject-battle"),
   badgeScenario: document.getElementById("badge-scenario"),
-  promptTokenLabel: document.getElementById("prompt-token-label"),
+  engineModeBadge: document.getElementById("engine-mode-badge"),
   kpiWeek: document.getElementById("kpi-week"),
   kpiScene: document.getElementById("kpi-scene"),
   kpiTurn: document.getElementById("kpi-turn"),
@@ -116,13 +116,12 @@ const els = {
   btnSaveConn: document.getElementById("btn-save-conn"),
   btnDiagAdb: document.getElementById("btn-diag-adb"),
   diagAdbResult: document.getElementById("diag-adb-result"),
-  setLlmMode: document.getElementById("set-llm-mode"),
-  setLlmBase: document.getElementById("set-llm-base"),
-  setLlmModel: document.getElementById("set-llm-model"),
-  setLlmKey: document.getElementById("set-llm-key"),
-  btnSaveLlm: document.getElementById("btn-save-llm"),
-  btnDiagLlm: document.getElementById("btn-diag-llm"),
-  diagLlmResult: document.getElementById("diag-llm-result"),
+  setEngineMode: document.getElementById("set-engine-mode"),
+  setPpoEpisodes: document.getElementById("set-ppo-episodes"),
+  setIsmctsSims: document.getElementById("set-ismcts-sims"),
+  btnSaveEngine: document.getElementById("btn-save-engine"),
+  btnDiagEngine: document.getElementById("btn-diag-engine"),
+  diagEngineResult: document.getElementById("diag-engine-result"),
   systemThemeStatus: document.getElementById("system-theme-status"),
   themeRadios: Array.from(document.querySelectorAll('input[name="theme-pref"]')),
   cardDetailDialog: document.getElementById("card-detail-dialog"),
@@ -740,7 +739,8 @@ function renderActiveInstance(full) {
 
   // Header status pills
   els.headerModePill.textContent = `${cfg.mode.toUpperCase()} · ${cfg.plan.toUpperCase()}`;
-  els.headerLlmPill.textContent = cfg.has_api_key ? `LLM: ${cfg.llm_model}` : "LLM: 本地规则回退";
+  els.headerEnginePill.textContent =
+    cfg.engine_mode === "hybrid" ? "本地引擎 · PPO+ISMCTS" : "本地引擎 · 启发式规则";
 
   // Top & Left config inputs (only overwrite when not actively focused)
   if (document.activeElement !== els.cfgPlan) els.cfgPlan.value = cfg.plan;
@@ -752,7 +752,9 @@ function renderActiveInstance(full) {
     els.cfgScenarioId.value = cfg.scenario_id || "hajime_regular";
   }
   if (document.activeElement !== els.cfgPreset) els.cfgPreset.value = cfg.scenario_preset;
-  if (document.activeElement !== els.cfgLlmMode) els.cfgLlmMode.value = cfg.llm_mode;
+  if (els.cfgEngineMode && document.activeElement !== els.cfgEngineMode) {
+    els.cfgEngineMode.value = cfg.engine_mode || "heuristic";
+  }
   if (document.activeElement !== els.cfgSteps) els.cfgSteps.value = String(cfg.steps);
   if (document.activeElement !== els.cfgDelay) els.cfgDelay.value = String(cfg.delay);
   els.chkAutoProgress.checked = Boolean(cfg.auto_progress);
@@ -766,9 +768,15 @@ function renderActiveInstance(full) {
   if (document.activeElement !== els.setAdbPort) els.setAdbPort.value = String(cfg.adb_port);
   if (document.activeElement !== els.setAdbRoot) els.setAdbRoot.value = cfg.adb_root_pwd;
   if (document.activeElement !== els.setWin32Title) els.setWin32Title.value = cfg.win32_title;
-  if (document.activeElement !== els.setLlmMode) els.setLlmMode.value = cfg.llm_mode;
-  if (document.activeElement !== els.setLlmBase) els.setLlmBase.value = cfg.llm_base_url;
-  if (document.activeElement !== els.setLlmModel) els.setLlmModel.value = cfg.llm_model;
+  if (els.setEngineMode && document.activeElement !== els.setEngineMode) {
+    els.setEngineMode.value = cfg.engine_mode || "heuristic";
+  }
+  if (els.setPpoEpisodes && document.activeElement !== els.setPpoEpisodes) {
+    els.setPpoEpisodes.value = String(cfg.ppo_episodes || 400);
+  }
+  if (els.setIsmctsSims && document.activeElement !== els.setIsmctsSims) {
+    els.setIsmctsSims.value = String(cfg.ismcts_sims || 32);
+  }
 
   // Runner state & Start/Stop shimmer button
   els.runnerStatusPill.textContent = active.running ? `RUNNING · STEP ${active.step_count}` : `IDLE · STEP ${active.step_count}`;
@@ -783,10 +791,11 @@ function renderActiveInstance(full) {
     els.btnStep.disabled = false;
   }
 
-  // Prompt & Token Count (uncapped full context)
-  const tok = active.est_tokens || 0;
-  els.promptTokenLabel.textContent = `${tok} tok · 完整上下文`;
-  els.promptTokenLabel.className = "token-pill token-pill--ok";
+  // Observation & state summary (100% local offline)
+  if (els.engineModeBadge) {
+    els.engineModeBadge.textContent = cfg.engine_mode === "hybrid" ? "PPO+ISMCTS · 零外网" : "纯本地 · 零外网";
+    els.engineModeBadge.className = "token-pill token-pill--ok";
+  }
   els.promptCode.textContent = active.prompt_text || "等待抓取观测画面...";
 
   // KPI Grid (context-aware by scene_type)
@@ -838,8 +847,11 @@ function renderActiveInstance(full) {
   const dec = active.decision;
   if (dec) {
     els.decisionSourceTag.textContent = dec.source.toUpperCase();
-    els.decisionSourceTag.className = dec.source === "llm" ? "source-pill source-pill--llm" : "source-pill source-pill--rule";
-    els.decisionMetrics.textContent = `选择 [${dec.choice_id}] · 耗时 ${Math.round(dec.latency_ms)}ms · Token ${dec.prompt_tokens}+${dec.completion_tokens}`;
+    els.decisionSourceTag.className =
+      dec.source === "rule_skip"
+        ? "source-pill source-pill--rule"
+        : "source-pill source-pill--local";
+    els.decisionMetrics.textContent = `选择 [${dec.choice_id}] · 耗时 ${Math.round(dec.latency_ms)}ms`;
     els.decisionReason.textContent = dec.reason || "";
   } else if (active.last_error) {
     els.decisionSourceTag.textContent = "ERROR";
@@ -1003,7 +1015,7 @@ function bindEvents() {
       scenario_id: els.cfgScenarioId ? els.cfgScenarioId.value : "hajime_regular",
       current_week: els.cfgWeek ? Number(els.cfgWeek.value || 1) : 1,
       scenario_preset: els.cfgPreset.value,
-      llm_mode: els.cfgLlmMode.value,
+      engine_mode: els.cfgEngineMode ? els.cfgEngineMode.value : "heuristic",
       steps: Number(els.cfgSteps.value || 5),
       delay: Number(els.cfgDelay.value || 0.5),
       auto_progress: els.chkAutoProgress.checked,
@@ -1031,12 +1043,12 @@ function bindEvents() {
     els.cfgPlan,
     els.cfgMode,
     els.cfgPreset,
-    els.cfgLlmMode,
+    els.cfgEngineMode,
     els.cfgSteps,
     els.cfgDelay,
     els.chkAutoProgress,
     els.chkFallbackMock,
-  ]) {
+  ].filter(Boolean)) {
     ctrl.addEventListener("change", pushToolbarConfig);
   }
   els.cfgTarget.addEventListener("change", pushToolbarConfig);
@@ -1263,36 +1275,32 @@ function bindEvents() {
     }
   });
 
-  els.btnSaveLlm.addEventListener("click", async () => {
+  els.btnSaveEngine.addEventListener("click", async () => {
     try {
       const payload = {
-        llm_mode: els.setLlmMode.value,
-        llm_base_url: els.setLlmBase.value.trim(),
-        llm_model: els.setLlmModel.value.trim(),
+        engine_mode: els.setEngineMode.value,
+        ppo_episodes: Number(els.setPpoEpisodes.value || 400),
+        ismcts_sims: Number(els.setIsmctsSims.value || 32),
       };
-      if (els.setLlmKey.value.trim()) {
-        payload.llm_api_key = els.setLlmKey.value.trim();
-        els.setLlmKey.value = "";
-      }
       await apiPost("/api/config", payload);
       await refreshState();
-      showToast("LLM 配置已保存");
+      showToast("本地离线引擎配置已保存");
     } catch (err) {
       showToast(`保存失败: ${err.message}`);
     }
   });
 
-  els.btnDiagLlm.addEventListener("click", async () => {
-    els.diagLlmResult.textContent = "正在测试 LLM 决策链路...";
+  els.btnDiagEngine.addEventListener("click", async () => {
+    els.diagEngineResult.textContent = "正在运行本地离线引擎自检...";
     try {
-      const res = await fetch("/api/test-llm", {
+      const res = await fetch("/api/test-engine", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
       }).then((r) => r.json());
-      els.diagLlmResult.textContent = res.message;
+      els.diagEngineResult.textContent = res.message;
     } catch (err) {
-      els.diagLlmResult.textContent = `测试失败: ${err.message}`;
+      els.diagEngineResult.textContent = `自检失败: ${err.message}`;
     }
   });
 }

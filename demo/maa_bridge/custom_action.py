@@ -12,7 +12,7 @@ from demo.schemas import BoundingBox, DecisionResult, LegalAction, ScreenObserva
 from demo.core.db import GakumasDB
 from demo.core.tracker import GameStateTracker
 from demo.core.prompt import PromptBuilder
-from demo.agent.client import AgentConfig, AgentDecisionMaker
+from demo.agent.fallback import LocalDecisionAgent
 from demo.maa_bridge.base_controller import BaseController
 
 logger = logging.getLogger(__name__)
@@ -35,8 +35,8 @@ class GakumasDecisionAction(MaaCustomAction):
     """
     Executes autonomous decisions across all game scenes:
     1. Reconstructs ScreenObservation from recognition detail.
-    2. Builds prompt and legal actions via PromptBuilder.
-    3. Obtains decision from AgentDecisionMaker (or fallback heuristic).
+    2. Builds observation summary and legal actions via PromptBuilder.
+    3. Obtains decision from local offline agent (PPO+SO-ISMCTS / heuristic).
     4. Maps chosen choice_id to target BoundingBox center (cx, cy).
     5. Dispatches click via controller.
     6. Updates GameStateTracker if play_card action executed.
@@ -47,7 +47,7 @@ class GakumasDecisionAction(MaaCustomAction):
     def __init__(
         self,
         controller: Optional[BaseController] = None,
-        agent: Optional[AgentDecisionMaker] = None,
+        agent: Optional[Any] = None,
         prompt_builder: Optional[PromptBuilder] = None,
         tracker: Optional[GameStateTracker] = None,
         db: Optional[GakumasDB] = None,
@@ -57,7 +57,7 @@ class GakumasDecisionAction(MaaCustomAction):
         super().__init__()
         self.controller = controller
         self.db = db or GakumasDB()
-        self.agent = agent or AgentDecisionMaker(AgentConfig(api_key=None, fallback_on_error=True))
+        self.agent = agent or LocalDecisionAgent()
         self.prompt_builder = prompt_builder or PromptBuilder(db=self.db)
         self.tracker = tracker or GameStateTracker(plan="sense")
         self.on_decision = on_decision

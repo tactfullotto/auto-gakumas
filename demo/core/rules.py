@@ -7,6 +7,91 @@ import re
 from typing import Any, Dict, Optional, Set, Tuple
 
 
+_AT_PHASE_PREFIX_RE = re.compile(r"\bat\s*:[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\s*\{")
+
+
+def strip_phased_dsl_blocks(dsl: str) -> str:
+    """Remove all `at:<phase>[...]{...}` blocks using balanced brace matching."""
+    if not dsl or "at:" not in dsl:
+        return dsl or ""
+    out: list[str] = []
+    pos = 0
+    n = len(dsl)
+    while pos < n:
+        m = _AT_PHASE_PREFIX_RE.search(dsl, pos)
+        if m is None:
+            out.append(dsl[pos:])
+            break
+        out.append(dsl[pos : m.start()])
+        i = m.end()
+        depth = 1
+        while i < n and depth > 0:
+            ch = dsl[i]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            i += 1
+        pos = i
+    return "".join(out)
+
+
+def _blocks_have_immediate_card_uses_gain(blocks: Any) -> bool:
+    for blk in (blocks or ()):
+        if not isinstance(blk, dict) or blk.get("phase"):
+            continue
+        for act in (blk.get("actions") or ()):
+            if (
+                isinstance(act, dict)
+                and act.get("type") == "assignment"
+                and act.get("lhs") == "cardUsesRemaining"
+                and act.get("op") == "+="
+            ):
+                return True
+        if blk.get("effects") and _blocks_have_immediate_card_uses_gain(blk["effects"]):
+            return True
+    return False
+
+
+def has_immediate_card_uses_gain(dsl_actions: str = "", parsed_effects: Optional[Dict[str, Any]] = None) -> bool:
+    """Return True iff card grants `cardUsesRemaining+=` immediately on play (excluding delayed `at:` triggers)."""
+    if isinstance(parsed_effects, dict) and isinstance(parsed_effects.get("actions"), list):
+        if _blocks_have_immediate_card_uses_gain(parsed_effects.get("actions")):
+            return True
+        # Fall back to string check only if immediate top-level text was appended post-parse (memory/custom)
+        if not dsl_actions:
+            return False
+    return "cardusesremaining+=" in strip_phased_dsl_blocks(dsl_actions or "").lower()
+
+
+def _split_top_level_dsl_clauses(dsl_actions: str) -> list[str]:
+    """Split DSL string on top-level `;` outside `{...}` and `[...]` nesting."""
+    clauses: list[str] = []
+    buf: list[str] = []
+    brace_depth = 0
+    bracket_depth = 0
+    for ch in dsl_actions:
+        if ch == "{":
+            brace_depth += 1
+        elif ch == "}" and brace_depth > 0:
+            brace_depth -= 1
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]" and bracket_depth > 0:
+            bracket_depth -= 1
+        elif ch == ";" and brace_depth == 0 and bracket_depth == 0:
+            part = "".join(buf).strip()
+            if part:
+                clauses.append(part)
+            buf.clear()
+            continue
+        buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        clauses.append(tail)
+    return clauses
+
+
 def summarize_dsl_actions(dsl_actions: str) -> str:
     """
     Translates raw DSL action strings into concise, human-and-LLM-readable summaries.
@@ -14,7 +99,7 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
     if not dsl_actions:
         return ""
 
-    actions = [a.strip() for a in dsl_actions.split(";") if a.strip()]
+    actions = _split_top_level_dsl_clauses(dsl_actions)
     summaries = []
 
     for action in actions:
@@ -52,11 +137,63 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
             dur_b = m_gimb.group(2)
             summaries.append(f"好印象强化+{pct_b}%({dur_b}T)" if dur_b else f"好印象强化+{pct_b}%")
             continue
-        m_rem = re.search(r"if:countCards\[removed\]>=(\d+)\s*\{\s*([^}]+)\}", action)
-        if m_rem:
-            thresh = m_rem.group(1)
-            inner = summarize_dsl_actions(m_rem.group(2).strip())
-            summaries.append(f"除外≥{thresh}→{inner or m_rem.group(2).strip()}")
+        m_tr = re.match(
+            r"^if:countCards\[([^\]]+)\]\s*>=\s*(\d+)\s*\{\s*([^}]+)\s*\}$",
+            action,
+        )
+        if m_tr:
+            tgt_expr = m_tr.group(1)
+            thresh = m_tr.group(2)
+            inner = summarize_dsl_actions(m_tr.group(3).strip()) or m_tr.group(3).strip()
+            has_not_removed = "!removed" in tgt_expr
+            has_trouble_tok = bool(re.search(r"\b(?:T|trouble)\b", tgt_expr))
+            if has_not_removed and has_trouble_tok:
+                summaries.append(f"未除外干扰≥{thresh}→{inner}")
+                continue
+            if tgt_expr.strip() == "removed":
+                summaries.append(f"除外≥{thresh}→{inner}")
+                continue
+
+        # Multipliers & timed score buffs
+        m_gcm = re.match(r"^goodConditionTurnsMultiplier=([\d\.]+)$", action)
+        if m_gcm:
+            summaries.append(f"好调效果×{m_gcm.group(1)}")
+            continue
+        m_cm = re.match(r"^concentrationMultiplier=([\d\.]+)$", action)
+        if m_cm:
+            summaries.append(f"集中效果×{m_cm.group(1)}")
+            continue
+        m_sb = re.match(r"^setScoreBuff\(([\d\.]+)(?:,(\d+))?\)$", action)
+        if m_sb:
+            pct_sb = int(round(float(m_sb.group(1)) * 100))
+            dur_sb = m_sb.group(2)
+            summaries.append(f"后续得分+{pct_sb}%({dur_sb}T)" if dur_sb else f"后续得分+{pct_sb}%")
+            continue
+        m_mtop = re.match(r"^moveRandomToTopOfDeck\[([^\]]+)\](?:\((\d+)\))?$", action)
+        if m_mtop:
+            n_top = m_mtop.group(2) or "1"
+            if re.search(r"\bSSR\b", m_mtop.group(1)):
+                summaries.append(f"随机{n_top}张SSR置顶")
+            else:
+                summaries.append(f"随机{n_top}张置顶")
+            continue
+        if action.startswith("at:afterCardUsed") and "goodConditionTurns<=" in action and "score+=" in action:
+            m_gc_le = re.search(r"goodConditionTurns<=(\d+)", action)
+            m_sc_p = re.search(r"score\+=(\d+)", action)
+            m_cm_p = re.search(r"concentrationMultiplier=([\d\.]+)", action)
+            gc_txt = m_gc_le.group(1) if m_gc_le else "20"
+            sc_txt = m_sc_p.group(1) if m_sc_p else ""
+            cm_txt = f"(集中×{m_cm_p.group(1)})" if m_cm_p else ""
+            summaries.append(f"好调≤{gc_txt}每2牌追击+{sc_txt}{cm_txt}")
+            continue
+        if action.startswith("at:turn") and "cardUsesRemaining+=" in action:
+            m_cu_n = re.search(r"cardUsesRemaining\+=(\d+)", action)
+            m_del = re.search(r"\bdelay\s*:\s*(\d+)", action)
+            n_cu = m_cu_n.group(1) if m_cu_n else "1"
+            if m_del:
+                summaries.append(f"{int(m_del.group(1)) + 1}回合后出牌+{n_cu}")
+            else:
+                summaries.append(f"下回合出牌+{n_cu}")
             continue
 
         # Genki & Stamina
@@ -132,6 +269,14 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
             pct_sd = int(round(float(m_sd.group(1)) * 100))
             dur_sd = m_sd.group(2)
             summaries.append(f"得分-{pct_sd}%({dur_sd}T)" if dur_sd else f"得分-{pct_sd}%")
+        elif re.search(r"setConcentrationEffectBuff\(([\d\.]+)(?:,(\d+))?\)", action):
+            m_ceb = re.search(r"setConcentrationEffectBuff\(([\d\.]+)(?:,(\d+))?\)", action)
+            pct_ceb = int(round(float(m_ceb.group(1)) * 100))
+            dur_ceb = m_ceb.group(2)
+            summaries.append(f"集中效果+{pct_ceb}%({dur_ceb}T)" if dur_ceb else f"集中效果+{pct_ceb}%")
+        elif re.search(r"setConcentrationAdditionBuff\((\d+)(?:,(\d+))?\)", action):
+            m_cab = re.search(r"setConcentrationAdditionBuff\((\d+)(?:,(\d+))?\)", action)
+            summaries.append(f"集中获得+{m_cab.group(1)}({m_cab.group(2)}T)" if m_cab.group(2) else f"集中获得+{m_cab.group(1)}")
         elif re.search(r"setConcentrationBuff\(([\d\.]+)(?:,(\d+))?\)", action):
             m_cb = re.search(r"setConcentrationBuff\(([\d\.]+)(?:,(\d+))?\)", action)
             pct_cb = int(round(float(m_cb.group(1)) * 100))
@@ -366,6 +511,8 @@ def format_card_conditions_zh(
         parts.append("触发机制(再演): 本卡打出进【除外】后，后续每次直接增加好印象每满3次自动免费再使用(每T限1·共2次)")
     elif "useRandomCardFree[baseId(819)]" in eff_s or ("baseId(819)" in eff_s and "removed" in eff_s):
         parts.append("触发机制(再演): 本卡打出进【除外】后，后续每次直接增加干劲每满5次自动免费再使用(每T限1·共2次)")
+    elif "useRandomCardFree[baseId(815)]" in eff_s or ("baseId(815)" in eff_s and "removed" in eff_s):
+        parts.append("触发机制(再演): 本卡打出进【除外】后，每2回合体力≥80%时自动免费再使用(限2次)")
     elif "useRandomCardFree[baseId(807)]" in eff_s or ("baseId(807)" in eff_s and "removed" in eff_s):
         parts.append("触发机制(再演): 本卡打出进【除外】后，后续每次使用《燃え盛る青い炎(+)》自动免费再使用并再次将其置顶牌库(每T限1·共2次)")
     elif "useRandomCardFree[baseId(871)]" in eff_s or ("baseId(871)" in eff_s and "removed" in eff_s):

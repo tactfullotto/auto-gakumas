@@ -8,8 +8,7 @@ from typing import Optional
 import numpy as np
 import pytest
 
-from demo.agent.client import AgentConfig, AgentDecisionMaker
-from demo.agent.fallback import HeuristicDecisionEngine
+from demo.agent.fallback import HeuristicDecisionEngine, LocalDecisionAgent
 from demo.core.db import GakumasDB
 from demo.core.prompt import PromptBuilder
 from demo.core.tracker import GameStateTracker
@@ -274,7 +273,7 @@ def test_runner_double_tap_selected_skip_loading_and_reward_tracking(shared_db, 
 
     stub = _DummyStubController()
     tracker = GameStateTracker(plan="logic", p_idol_id=126)
-    agent = AgentDecisionMaker(AgentConfig(api_key=None, fallback_on_error=True))
+    agent = LocalDecisionAgent()
     runner = GakumasRunner(
         mode="adb",
         controller=stub,
@@ -342,26 +341,6 @@ def test_adb_controller_positional_config_init():
     assert ctrl.host == "127.0.0.1"
     assert ctrl.port == 5556
     assert ctrl.address == "127.0.0.1:5556"
-
-
-def test_system_and_user_prompts_aligned_without_hallucinated_passives():
-    from demo.agent.prompts import get_system_prompt
-
-    for plan in ("logic", "sense", "anomaly"):
-        sp = get_system_prompt(plan=plan, scene_type="battle_turn", compact=False)
-        assert "使用次数" in sp
-        assert "CLEARまで" in sp
-        assert "卡库" in sp
-        assert "保留护盾与好印象，果断选择【结束回合】" not in sp
-
-    logic_sp = get_system_prompt(plan="logic", scene_type="battle_turn", compact=False)
-    assert "私を超えて" in logic_sp
-    assert "初星笔记本" not in logic_sp
-    assert "得意的笑容徽章" not in logic_sp
-
-    shop_sp = get_system_prompt(plan="logic", scene_type="shop", compact=False)
-    assert "研修案内" in shop_sp
-    assert "整局卡库" in shop_sp
 
 
 def test_fallback_skips_redraw_drink_at_high_stamina(shared_db):
@@ -898,7 +877,7 @@ def test_runner_center_play_double_tap_center_card_ocr_turn_guard_and_zero_hp_a_
     monkeypatch.setattr("demo.maa_bridge.runner.time.sleep", lambda *_a, **_kw: None)
 
     stub = _DummyStubController()
-    agent = AgentDecisionMaker(AgentConfig(api_key=None, fallback_on_error=True))
+    agent = LocalDecisionAgent()
     runner = GakumasRunner(mode="adb", controller=stub, agent=agent, db=shared_db, plan="logic")
 
     bottom_bbox = BoundingBox(xmin=70, ymin=1180, xmax=220, ymax=1460)
@@ -1041,7 +1020,7 @@ def test_runner_idle_watchdog_taps_blank_after_30s(shared_db, monkeypatch):
     from demo.maa_bridge.runner import RunnerState
 
     stub = _DummyStubController()
-    agent = AgentDecisionMaker(AgentConfig(api_key=None, fallback_on_error=True))
+    agent = LocalDecisionAgent()
     runner = GakumasRunner(mode="adb", controller=stub, agent=agent, db=shared_db, plan="logic", idle_blank_tap_seconds=30.0)
     monkeypatch.setattr("demo.maa_bridge.runner.threading.Thread", lambda *a, **kw: type("NoOpThread", (), {"start": lambda self: None, "is_alive": lambda self: False, "join": lambda self, timeout=None: None})())
 
@@ -1253,10 +1232,6 @@ def test_drink_cap_checked_dont_take_exposes_confirm_action(shared_db, monkeypat
 
 def test_drink_discard_popup_exposes_haki_and_protects_resume_retire(shared_db, monkeypatch):
     """P-drink detail/discard tooltip exposes 捨てる/破棄 outside battle, suppresses disabled 捨てる in battle, and protects abandon-save modals."""
-    import openai
-    from unittest.mock import MagicMock
-    from demo.agent.client import AgentConfig, AgentDecisionMaker
-
     reco = LiveScreenRecognizer(db=shared_db, plan="logic")
     w, h = 720, 1600
     frame = np.full((h, w, 3), 40, dtype=np.uint8)
@@ -1317,27 +1292,6 @@ def test_drink_discard_popup_exposes_haki_and_protects_resume_retire(shared_db, 
     abandon_obs = reco.recognize(frame, plan="logic")
     assert abandon_obs.scene_type == "popup"
     assert all(o.get("name") not in ("破棄", "破棄する", "捨てる") for o in abandon_obs.options)
-
-    # 5. xAI-style BadRequestError ('Error code: 400' with body '[input_too_large] The prompt is too long...') trims cleanly
-    maker = AgentDecisionMaker(AgentConfig(api_key=None, fallback_on_error=True))
-    maker.session_messages = [{"role": "system", "content": "SYS"}]
-    maker._commit_session_turn("BOOTSTRAP【新卡牌档案收录】", 0, "init")
-    for i in range(40):
-        maker._commit_session_turn(f"U{i}" + ("【新卡牌档案收录】" if i == 5 else ""), 0, "ok")
-    assert len(maker.session_messages) < 75
-    assert any("U5" in m["content"] for m in maker.session_messages)
-    xai_err = openai.BadRequestError(
-        message="Error code: 400",
-        response=MagicMock(status_code=400, text='{"code":"invalid-argument","error":"[input_too_large] The prompt is too long"}'),
-        body={"code": "invalid-argument", "error": "[input_too_large] The prompt is too long"},
-    )
-    trimmed = maker._trim_session_on_context_overflow(
-        list(maker.session_messages) + [{"role": "user", "content": "LATEST"}],
-        xai_err,
-    )
-    assert trimmed is not None
-    assert trimmed[1]["content"].startswith("BOOTSTRAP")
-    assert trimmed[-1]["content"] == "LATEST"
 
 
 def test_landscape_live_concert_skip_and_memory_regen_ignore(shared_db, monkeypatch):

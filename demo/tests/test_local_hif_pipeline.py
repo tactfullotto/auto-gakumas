@@ -3029,7 +3029,7 @@ def test_motivation_cost_model_pbrs_and_live_buff_alignment():
 
     db = GakumasDB("gakumas_library.db")
     try:
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 112
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 118
 
         # 1. Explicit live T1 buffs (3/3) must NOT be inflated to 6/6 by 花ロボ(黄) (#436), while buffs=None falls back to 6/6
         p_items = [{"item_id": 436, "canonical_name": "花ロボ(黄)", "mode": "produce"}]
@@ -5672,7 +5672,7 @@ def test_sense_feature_encoder_and_draw_pile_order_invariance():
     from demo.sim.battle_simulator import BattleConfig, HeadlessBattleSimulator, TurnMultiplierSpec, _make_card_config
     from demo.sim.rl_env import GakumasBattleEnv, GakumasFeatureEncoder
 
-    assert GakumasFeatureEncoder.SCALAR_DIMS == 112
+    assert GakumasFeatureEncoder.SCALAR_DIMS == 118
     db = GakumasDB("gakumas_library.db")
     try:
         cfg = BattleConfig(
@@ -12038,7 +12038,7 @@ def test_lilja_141_signatures_and_p_item_upgrade_states():
         assert planner._sim.p_item_mot_counters.get(445, 0) % 5 == 3  # 5 - 2 == 3
 
         env_l = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 112
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 118
         sim_e1 = HeadlessBattleSimulator(cfg_auto, db=db, seed=9)
         sim_e2 = sim_e1.clone()
         sim_e2.draw_pile = list(reversed(sim_e2.draw_pile))
@@ -12327,7 +12327,7 @@ def test_temari_138_signatures_and_p_item_upgrade_states():
         assert rules.should_hold_action(sim_mid, card_cfg=_make_card_config(db, 153), fin_window=2) is False
 
         env_t = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 112
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 118
         sim_e1 = HeadlessBattleSimulator(cfg_auto, db=db, seed=7)
         sim_e2 = sim_e1.clone()
         sim_e2.draw_pile = list(reversed(sim_e2.draw_pile))
@@ -12706,7 +12706,7 @@ def test_sena_155_signatures_extra_turns_and_replay_extra_use():
         assert [it.item_id for it in cfg_plus.p_items if it.mode == "stage"] == [486]
 
         env_s = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 112
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 118
         sim_e1 = HeadlessBattleSimulator(cfg_auto, db=db, seed=5)
         sim_e2 = sim_e1.clone()
         sim_e2.draw_pile = list(reversed(sim_e2.draw_pile))
@@ -12934,7 +12934,7 @@ def test_ume_146_signatures_delayed_burst_and_active_p_item():
         assert [it.item_id for it in cfg_plus.p_items if it.mode == "stage"] == [460]
 
         env_u = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 112
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 118
         env_u.reset(seed=5)
         s1 = env_u.sim.clone()
         s2 = env_u.sim.clone()
@@ -13220,7 +13220,7 @@ def test_hiro_125_buff_cost_p_item_and_full_hp_signature():
         assert [it.item_id for it in cfg_plus.p_items if it.mode == "stage"] == [387]
 
         env_h = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 112
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 118
         env_h.reset(seed=6)
         s1 = env_h.sim.clone()
         s2 = env_h.sim.clone()
@@ -13589,7 +13589,7 @@ def test_sense_kanae_164_165_166_tsubame_167_and_933_mechanics():
         )
         assert [it.item_id for it in cfg_live167.p_items if it.mode == "stage"] == [520, 429]
         env_s = GakumasBattleEnv(cfg_live167, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 112
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 118
         env_s.reset(seed=7)
         s_a = env_s.sim.clone()
         s_b = env_s.sim.clone()
@@ -13617,6 +13617,536 @@ def test_sense_kanae_164_165_166_tsubame_167_and_933_mechanics():
         assert resolve_p_idol_id(plan="sense", deck_ids=[926]) == 165
         assert resolve_p_idol_id(plan="sense", deck_ids=[928]) == 166
         assert resolve_p_idol_id(plan="sense", deck_ids=[930]) == 167
+    finally:
+        db.close()
+
+
+def test_hiro_140_garakuta_sense_p_item_replay_and_conc_addition():
+    """Verify #140 [ガラクタロード] 篠澤 広 (#442/#443, #815/#816, #817/#818, concAdditionBuff, fixedStamina ceil)."""
+    from demo.core.idol_guides import get_idol_stat_order, get_p_idol_guide, resolve_p_idol_id
+    from demo.core.rules import summarize_dsl_actions
+    from demo.sim.battle_simulator import HeadlessBattleSimulator
+    from demo.sim.rl_env import GakumasBattleEnv, GakumasFeatureEncoder
+
+    db = GakumasDB("gakumas_library.db")
+    try:
+        # 1. Guide, Vo>Da>Vi stat order, signature auto-resolve, scanner title+body match, rules summary
+        assert get_idol_stat_order(140, db=db) == ("vocal", "dance", "visual")
+        assert get_p_idol_guide(140) is not None
+        assert resolve_p_idol_id(plan="sense", deck_ids=[816]) == 140
+        assert resolve_p_idol_id(plan="sense", deck_ids=[817]) == 140
+
+        p442_title = match_p_item_by_text("すべてを賭けた輝き")
+        assert p442_title is not None and p442_title["item_id"] == 442
+        p443_title = match_p_item_by_text("すべてを賭けた輝き+")
+        assert p443_title is not None and p443_title["item_id"] == 443
+        p442_body = match_p_item_by_text(
+            "ガビガビタイトル",
+            "アイドル固有のスキルカード使用後 体力が80%以上の場合 消費体力削減+1 スキルカード使用数追加+1 固定体力消費2 レッスン中3回",
+        )
+        assert p442_body is not None and p442_body["item_id"] == 442
+        p443_body = match_p_item_by_text(
+            "ガビガビタイトル",
+            "アイドル固有のスキルカード使用後 体力が80%以上の場合 消費体力削減+1 元気+1 スキルカード使用数追加+1 固定体力消費1 レッスン中3回",
+        )
+        assert p443_body is not None and p443_body["item_id"] == 443
+
+        c815_row = db.get_card_by_id(815)
+        c817_row = db.get_card_by_id(817)
+        assert c815_row is not None and c817_row is not None
+        sum815 = summarize_dsl_actions(f"{c815_row['dsl_actions']}; {c815_row['dsl_effects']}")
+        sum817 = summarize_dsl_actions(c817_row["dsl_actions"])
+        assert sum815 and "集中" in sum815
+        assert sum817 and "集中" in sum817
+
+        # 2. #442 (un-upgraded) afterCardUsed: only triggers on pIdol card with stamina >= 80%, fixedStamina-=2
+        cfg_442 = build_live_battle_config(
+            db=db,
+            deck_card_ids=[815, 817, 52, 78, 105, 113],
+            p_idol_id=140,
+            plan="sense",
+            equipped_p_items=[{"item_id": 442, "canonical_name": "すべてを賭けた輝き", "mode": "stage"}],
+            total_turns=12,
+        )
+        cfg_442.max_stamina = 44
+        cfg_442.initial_stamina = 44
+        sim1 = HeadlessBattleSimulator(cfg_442, db=db, seed=7)
+        c817 = next(c for c in sim1._all_instances.values() if c.cfg.card_id == 817)
+        c78 = next(c for c in sim1._all_instances.values() if c.cfg.card_id == 78)
+
+        def _put_hand(sim, inst):
+            for zone in (sim.draw_pile, sim.discard_pile, sim.exhaust_pile):
+                if inst in zone:
+                    zone.remove(inst)
+            if inst not in sim.hand:
+                sim.hand.insert(0, inst)
+
+        # Non-pIdol card #78 must NOT trigger #442 even when stamina >= 80%
+        _put_hand(sim1, c78)
+        sim1.stamina = 44
+        sim1.card_uses_remaining = 1
+        assert sim1._effective_cost(c78.cfg) == ("cost", 5)
+        sim1.play_card(sim1.hand.index(c78))
+        assert sim1.stamina == 39
+        assert sim1.p_item_trigger_counts[442] == 0
+        assert sim1.buffs.get("costReduction", 0) == 0
+
+        # pIdol #817 at stamina=44: cost-7->37 (>=35.2), ceil(44*0.2)=+9 -> 44, #442 triggers (-2 -> 42, costRed=1)
+        _put_hand(sim1, c817)
+        sim1.stamina = 44
+        sim1.genki = 0
+        sim1.card_uses_remaining = 1
+        assert sim1.is_free_action_card(c817) is True
+        sim1.play_card(sim1.hand.index(c817))
+        assert c817 in sim1.discard_pile  # #817 has limit=None (reusable)
+        assert sim1.stamina == 42
+        assert sim1.genki == 0  # #442 has no genki+1
+        assert sim1.p_item_trigger_counts[442] == 1
+        assert sim1.buffs["costReduction"] == 1
+        assert sim1.total_conc_addition_buff() == 2
+        assert sim1.card_uses_remaining >= 1
+        assert sim1._effective_cost(c78.cfg) == ("cost", 4)
+
+        # 3. #443 (+) & #818 (+) conditional free-action / stamina>=80% gate, +1 genki, -1 stamina, limit:3
+        cfg_443 = build_live_battle_config(
+            db=db,
+            deck_card_ids=[816, 818, 52, 78, 105, 113],
+            p_idol_id=140,
+            plan="sense",
+            equipped_p_items=[{"item_id": 443, "canonical_name": "すべてを賭けた輝き+", "mode": "stage"}],
+            total_turns=12,
+        )
+        cfg_443.max_stamina = 44
+        cfg_443.initial_stamina = 44
+        sim2 = HeadlessBattleSimulator(cfg_443, db=db, seed=11)
+        c818 = next(c for c in sim2._all_instances.values() if c.cfg.card_id == 818)
+        c816 = next(c for c in sim2._all_instances.values() if c.cfg.card_id == 816)
+        c78_2 = next(c for c in sim2._all_instances.values() if c.cfg.card_id == 78)
+
+        # At stamina=35 with #818 (cost 4 -> 31 < 35.2): self +1 use & is_free_action must NOT fire,
+        # then fixedStamina+=ceil(44*0.2)=+9 heals 31->40 (>=35.2) so #443 still fires!
+        _put_hand(sim2, c818)
+        sim2.stamina = 35
+        sim2.genki = 0
+        sim2.card_uses_remaining = 1
+        assert sim2.is_free_action_card(c818) is False
+        sim2.play_card(sim2.hand.index(c818))
+        assert sim2.stamina == 39  # 35 - 4 + 9 = 40 -> #443 -1 = 39
+        assert sim2.genki == 1
+        assert sim2.p_item_trigger_counts[443] == 1
+        assert sim2.buffs["costReduction"] == 1
+        assert sim2.card_uses_remaining == 1  # -1 (spend) + 0 (#818 cond False) + 1 (#443) = 1
+
+        # Below 80% after heal/cost (#816 at stamina=30 -> 27 < 35.2): #443 must NOT trigger
+        _put_hand(sim2, c816)
+        sim2.stamina = 30
+        sim2.card_uses_remaining = 1
+        sim2.play_card(sim2.hand.index(c816))
+        assert sim2.stamina == 27
+        assert sim2.p_item_trigger_counts[443] == 1
+        assert c816 in sim2.exhaust_pile
+
+        # At stamina=44, both #818's +1 use and #443's +1 use fire (uses: 1 -> 2), and #443 caps at limit:3
+        _put_hand(sim2, c818)
+        sim2.stamina = 44
+        sim2.card_uses_remaining = 1
+        assert sim2.is_free_action_card(c818) is True
+        sim2.play_card(sim2.hand.index(c818))
+        assert sim2.card_uses_remaining == 2
+        assert sim2.p_item_trigger_counts[443] == 2
+        _put_hand(sim2, c818)
+        sim2.stamina = 44
+        sim2.play_card(sim2.hand.index(c818))
+        assert sim2.p_item_trigger_counts[443] == 3
+        assert sim2.buffs["costReduction"] == 3
+        assert sim2._effective_cost(c78_2.cfg) == ("cost", 2)  # 5 - 3 = 2
+        _put_hand(sim2, c818)
+        sim2.stamina = 44
+        sim2.play_card(sim2.hand.index(c818))
+        assert sim2.p_item_trigger_counts[443] == 3  # capped at 3
+        assert sim2.buffs["costReduction"] == 3
+
+        # 4. #815 EOT conc+=2 (ttl:2 -> 3 EOTs), Replay every 2nd turn when removed & stamina>=80%, and concAdditionBuff
+        cfg_loop = build_live_battle_config(
+            db=db,
+            deck_card_ids=[815, 818, 52, 78, 105, 113, 159],
+            p_idol_id=140,
+            plan="sense",
+            equipped_p_items=[{"item_id": 443, "canonical_name": "すべてを賭けた輝き+", "mode": "stage"}],
+            total_turns=12,
+        )
+        cfg_loop.max_stamina = 44
+        cfg_loop.initial_stamina = 44
+        sim3 = HeadlessBattleSimulator(cfg_loop, db=db, seed=19)
+        c815 = next(c for c in sim3._all_instances.values() if c.cfg.card_id == 815)
+        c818_3 = next(c for c in sim3._all_instances.values() if c.cfg.card_id == 818)
+        c52_3 = next(c for c in sim3._all_instances.values() if c.cfg.card_id == 52)
+        _put_hand(sim3, c818_3)
+        _put_hand(sim3, c52_3)
+        _put_hand(sim3, c815)
+
+        sim3.stamina = 44
+        sim3.card_uses_remaining = 3
+        sim3.play_card(sim3.hand.index(c818_3))  # sets concentrationAdditionBuff(2, 2)
+        assert sim3.total_conc_addition_buff() == 2
+
+        sim3.play_card(sim3.hand.index(c52_3))   # concentration+=3 + 2 addition = 5
+        assert sim3.buffs.get("concentration", 0) == 5
+
+        sim3.stamina = 44
+        sim3.play_card(sim3.hand.index(c815))    # drawCard, +0.05 concEff, EOT conc+=2 (ttl:2)
+        assert c815 in sim3.exhaust_pile
+        assert abs(sim3.total_conc_effect_buff() - 0.05) < 1e-9
+
+        # T1 EOT: #815 EOT +2 -> +4 with concAdditionBuff(+2) -> 5 + 4 = 9; fresh skips T1 decrement
+        sim3.end_turn()
+        assert sim3.turn == 2
+        assert sim3.buffs["concentration"] == 9
+        assert sim3.total_conc_addition_buff() == 2
+        # T2 start_turn runs #815 everyTurn: counter 0->1 (pre-snap 0%2==0 -> NO replay)
+        assert sim3.card_effect_counters[c815.uid] == 1
+        assert abs(sim3.total_conc_effect_buff() - 0.05) < 1e-9
+
+        # Keep stamina >= 80% for T3 replay
+        sim3.stamina = 44
+        trig_before_t2_eot = sim3.p_item_trigger_counts[443]
+        conc_before_t2_eot = sim3.buffs["concentration"]
+        sim3.end_turn()
+        assert sim3.turn == 3
+        # T2 EOT fired #815 EOT (+2 + 2 concAddition = +4); concAddition decrements 2 -> 1 (still active T3)
+        assert sim3.buffs["concentration"] == conc_before_t2_eot + 4
+        assert sim3.total_conc_addition_buff() == 2
+        # T3 start_turn: counter 1->2 (pre-snap 1%2==1 & stamina 44>=35.2 -> 1st Replay of #815!)
+        assert sim3.card_effect_counters[c815.uid] == 2
+        assert abs(sim3.total_conc_effect_buff() - 0.10) < 1e-9
+        assert sim3.p_item_trigger_counts[443] == trig_before_t2_eot + 1
+
+        # T3 EOT (3rd & final EOT of T1's ttl:2 + 1st EOT of T3 replay): concAddition=2 applies to both (+4 + +4 = +8), then expires!
+        conc_before_t3_eot = sim3.buffs["concentration"]
+        sim3.stamina = 44
+        sim3.end_turn()
+        assert sim3.turn == 4
+        assert sim3.buffs["concentration"] == conc_before_t3_eot + 8
+        assert sim3.total_conc_addition_buff() == 0
+        assert sim3.card_effect_counters[c815.uid] == 3
+        assert abs(sim3.total_conc_effect_buff() - 0.10) < 1e-9
+
+        # T4 EOT (concAddition expired, T1 #815 expired; only T3 #815 EOT fires +2), then T5 2nd Replay of #815
+        conc_before_t4_eot = sim3.buffs["concentration"]
+        sim3.stamina = 44
+        sim3.end_turn()
+        assert sim3.turn == 5
+        assert sim3.buffs["concentration"] == conc_before_t4_eot + 2
+        assert sim3.card_effect_counters[c815.uid] == 4
+        assert abs(sim3.total_conc_effect_buff() - 0.15) < 1e-9
+
+        # T7 start_turn: limit=2 already consumed -> no 3rd replay
+        sim3.stamina = 44
+        sim3.end_turn()
+        sim3.stamina = 44
+        sim3.end_turn()
+        assert sim3.turn == 7
+        assert abs(sim3.total_conc_effect_buff() - 0.15) < 1e-9
+
+        # 5. RL encoder SCALAR_DIMS == 118 and draw-pile order invariance
+        env = GakumasBattleEnv(cfg_loop, db=db)
+        obs0, _ = env.reset(seed=7)
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 118
+        assert len(obs0) == env.obs_dim
+        sim_clone = env.sim.clone()
+        sim_clone.draw_pile = list(reversed(sim_clone.draw_pile))
+        np.testing.assert_allclose(obs0, env.encoder.encode(sim_clone), atol=1e-7)
+    finally:
+        db.close()
+
+
+def test_card_alignment_762_775_599_and_trouble_synergy_427():
+    """Align #761/#762 脚光, #775/#776 話題沸騰, #598/#599 天賦の才, and #426/#427+#893+#901 trouble synergy."""
+    import random
+    from demo.core.rules import has_immediate_card_uses_gain, summarize_dsl_actions
+    from demo.sim.battle_simulator import (
+        BattleConfig,
+        HeadlessBattleSimulator,
+        TurnMultiplierSpec,
+        _make_card_config,
+    )
+
+    db = GakumasDB("gakumas_library.db")
+    try:
+        def _put_hand(sim, inst):
+            for z in (sim.draw_pile, sim.discard_pile, sim.exhaust_pile):
+                if inst in z:
+                    z.remove(inst)
+            if inst not in sim.hand:
+                sim.hand.insert(0, inst)
+
+        # 0. Readable ZH summaries & immediate vs delayed free-use distinction
+        c762_r = db.get_card_by_id(762)
+        c775_r = db.get_card_by_id(775)
+        c599_r = db.get_card_by_id(599)
+        c427_r = db.get_card_by_id(427)
+        c893_r = db.get_card_by_id(893)
+        c901_r = db.get_card_by_id(901)
+        assert all(x is not None for x in (c762_r, c775_r, c599_r, c427_r, c893_r, c901_r))
+        assert "好调≤20每2牌追击+6" in summarize_dsl_actions(c762_r["dsl_actions"])
+        s775 = summarize_dsl_actions(c775_r["dsl_actions"])
+        assert "好调效果×2" in s775 and "得分+37" in s775 and "后续得分+30%(1T)" in s775
+        s599 = summarize_dsl_actions(c599_r["dsl_actions"])
+        assert "随机3张SSR置顶" in s599 and "下回合出牌+1" in s599
+        assert "未除外干扰≥2→按好印象×500%得分" in summarize_dsl_actions(c427_r["dsl_actions"])
+        assert "未除外干扰≥2→" in summarize_dsl_actions(c893_r["dsl_actions"])
+        assert "未除外干扰≥2→" in summarize_dsl_actions(c901_r["dsl_actions"])
+
+        for cid_delayed in (524, 525, 580, 581, 598, 599, 720, 883, 884):
+            cr = db.get_card_by_id(cid_delayed)
+            assert cr is not None
+            assert has_immediate_card_uses_gain(cr["dsl_actions"]) is False
+        for cid_imm in (159, 761, 762, 817, 818):
+            cr = db.get_card_by_id(cid_imm)
+            assert cr is not None
+            assert has_immediate_card_uses_gain(cr["dsl_actions"]) is True
+
+        # 1. #762 脚光+: triggers at goodConditionTurns == 0 every 2 cards, blocked at gc == 21, safe dominating free,
+        #    and isolates effectCounter when doubled (double_card_effect_cards=1).
+        cfg_762 = BattleConfig(
+            scenario_id="hif_honsen",
+            stage_name="align_762",
+            p_idol_id=140,
+            idol_name="篠澤 広",
+            plan="sense",
+            idol_stats={"vocal": 1000, "dance": 1000, "visual": 1000},
+            initial_stamina=44,
+            max_stamina=44,
+            total_turns=8,
+            turn_schedule=[TurnMultiplierSpec("Vo", 1.0)] * 8,
+            deck=[_make_card_config(db, cid) for cid in (762, 52, 52, 52, 52, 78)],
+        )
+        sim762 = HeadlessBattleSimulator(cfg_762, db=db, seed=1)
+        c762 = next(c for c in sim762._all_instances.values() if c.cfg.card_id == 762)
+        c52s = [c for c in sim762._all_instances.values() if c.cfg.card_id == 52]
+        for inst in [c762] + c52s:
+            _put_hand(sim762, inst)
+        sim762.buffs["goodConditionTurns"] = 2
+        sim762.buffs["concentration"] = 0
+        sim762.card_uses_remaining = 6
+        assert sim762.is_free_action_card(c762) is True
+        assert sim762.is_safe_dominating_free_card(c762) is True
+
+        sim762.play_card(sim762.hand.index(c762))
+        assert sim762.buffs["goodConditionTurns"] == 0
+        assert sim762.buffs["concentration"] == 7
+        assert sim762.score == 0
+
+        sim762.play_card(sim762.hand.index(c52s[0]))  # +3 -> 10 conc; counter 1->2 (no hit)
+        assert sim762.score == 0
+        sim762.play_card(sim762.hand.index(c52s[1]))  # +3 -> 13 conc; counter 2->3 (1st hit: 6 + 13*4 = 58)
+        assert sim762.score == 58
+        assert sim762.buffs["goodConditionTurns"] == 0  # stays floored at 0
+        sim762.play_card(sim762.hand.index(c52s[2]))  # +3 -> 16 conc; counter 3->4 (no hit)
+        assert sim762.score == 58
+        sim762.play_card(sim762.hand.index(c52s[3]))  # +3 -> 19 conc; counter 4->5 (2nd hit: 6 + 19*4 = 82)
+        assert sim762.score == 58 + 82
+
+        # At gc == 21, subsequent plays neither advance counter nor trigger
+        sim762.buffs["goodConditionTurns"] = 21
+        c78_762 = next(c for c in sim762._all_instances.values() if c.cfg.card_id == 78)
+        _put_hand(sim762, c78_762)
+        score_before_21 = sim762.score
+        sim762.play_card(sim762.hand.index(c78_762))
+        assert sim762.card_effect_counters[c762.uid] == 5  # unchanged when gc > 20
+        # #78 deals score+=13 ((13+19)*1.5=48) + conditional score+=15 ((15+19)*1.5=51) = 99
+        assert sim762.score == score_before_21 + 99
+
+        # Doubled #762 isolates per-copy effectCounters (fires 2x ONLY on 2nd and 4th cards, not every card)
+        sim762_dbl = HeadlessBattleSimulator(cfg_762, db=db, seed=2)
+        d762 = next(c for c in sim762_dbl._all_instances.values() if c.cfg.card_id == 762)
+        d52s = [c for c in sim762_dbl._all_instances.values() if c.cfg.card_id == 52]
+        for inst in [d762] + d52s:
+            _put_hand(sim762_dbl, inst)
+        sim762_dbl.buffs["goodConditionTurns"] = 10
+        sim762_dbl.buffs["concentration"] = 0
+        sim762_dbl.double_card_effect_cards = 1
+        sim762_dbl.card_uses_remaining = 6
+        sim762_dbl.play_card(sim762_dbl.hand.index(d762))  # conc -> 14
+        assert sim762_dbl.score == 0
+        assert sim762_dbl.buffs["concentration"] == 14
+        sim762_dbl.play_card(sim762_dbl.hand.index(d52s[0]))  # 1st card: counter=1 for both -> 0 triggers
+        assert sim762_dbl.score == 0
+        sim762_dbl.play_card(sim762_dbl.hand.index(d52s[1]))  # 2nd card: BOTH fire once cleanly!
+        assert sim762_dbl.score > 0
+        s_after_2 = sim762_dbl.score
+        sim762_dbl.play_card(sim762_dbl.hand.index(d52s[2]))  # 3rd card: NEITHER fires (0 extra score)
+        assert sim762_dbl.score == s_after_2
+
+        # 2. #775 話題沸騰: score+=37 executes BEFORE setScoreBuff(0.3, 1); buff applies to later hits + next turn
+        cfg_775 = BattleConfig(
+            scenario_id="hif_honsen",
+            stage_name="align_775",
+            p_idol_id=140,
+            idol_name="篠澤 広",
+            plan="sense",
+            idol_stats={"vocal": 1000, "dance": 1000, "visual": 1000},
+            initial_stamina=44,
+            max_stamina=44,
+            total_turns=6,
+            turn_schedule=[TurnMultiplierSpec("Vo", 1.0)] * 6,
+            deck=[_make_card_config(db, cid) for cid in (775, 78, 52, 52)],
+        )
+        sim775 = HeadlessBattleSimulator(cfg_775, db=db, seed=3)
+        c775 = next(c for c in sim775._all_instances.values() if c.cfg.card_id == 775)
+        c78_775 = next(c for c in sim775._all_instances.values() if c.cfg.card_id == 78)
+        _put_hand(sim775, c775)
+        _put_hand(sim775, c78_775)
+        sim775.buffs["goodConditionTurns"] = 10
+        sim775.buffs["perfectConditionTurns"] = 2
+        sim775.buffs["concentration"] = 0
+        sim775.card_uses_remaining = 3
+        # gc=10, pc=1(after cost) -> cond_mult = 1 + (0.5 + 1.0)*2 = 4.0 -> 37*4.0 = 148 (NO +30% self buff)
+        sim775.play_card(sim775.hand.index(c775))
+        assert sim775.score == 148
+        assert abs(sim775.total_score_buff() - 0.3) < 1e-9
+        # Subsequent card in same turn receives +30%: #78 raw=13 -> cond ceil(13*2.5)=33 -> ceil(33*1.3)=43
+        sim775.play_card(sim775.hand.index(c78_775))
+        assert sim775.score == 148 + 43
+        sim775.end_turn()  # T1->T2: fresh skips decrement -> still +0.3 on T2
+        assert abs(sim775.total_score_buff() - 0.3) < 1e-9
+        sim775.end_turn()  # T2->T3: expires -> 0.0
+        assert abs(sim775.total_score_buff()) < 1e-9
+
+        # Doubled #775: 1st hit=148 (0% buff), 2nd hit=ceil(148*1.3)=193 (+30% from 1st call), total=341, buff=0.6
+        sim775_dbl = HeadlessBattleSimulator(cfg_775, db=db, seed=4)
+        d775 = next(c for c in sim775_dbl._all_instances.values() if c.cfg.card_id == 775)
+        _put_hand(sim775_dbl, d775)
+        sim775_dbl.buffs["goodConditionTurns"] = 10
+        sim775_dbl.buffs["perfectConditionTurns"] = 2
+        sim775_dbl.buffs["concentration"] = 0
+        sim775_dbl.double_card_effect_cards = 1
+        sim775_dbl.play_card(sim775_dbl.hand.index(d775))
+        assert sim775_dbl.score == 148 + 193
+        assert abs(sim775_dbl.total_score_buff() - 0.6) < 1e-9
+
+        # 3. #599 天賦の才+: NOT free on cast turn; moves 3 SSRs (deck|discard) to top of draw_pile + next turn +1 use
+        cfg_599 = BattleConfig(
+            scenario_id="hif_honsen",
+            stage_name="align_599",
+            p_idol_id=140,
+            idol_name="篠澤 広",
+            plan="sense",
+            idol_stats={"vocal": 1000, "dance": 1000, "visual": 1000},
+            initial_stamina=44,
+            max_stamina=44,
+            total_turns=6,
+            turn_schedule=[TurnMultiplierSpec("Vo", 1.0)] * 6,
+            deck=[_make_card_config(db, cid) for cid in (599, 762, 775, 816, 52, 78, 75, 105, 113)],
+        )
+        sim599 = HeadlessBattleSimulator(cfg_599, db=db, seed=5)
+        c599 = next(c for c in sim599._all_instances.values() if c.cfg.card_id == 599)
+        ssrs = [c for c in sim599._all_instances.values() if c.cfg.rarity == "SSR" and c.cfg.card_id != 599]
+        non_ssrs = [c for c in sim599._all_instances.values() if c is not c599 and c not in ssrs]
+        assert len(ssrs) == 3
+        sim599.hand = [c599]
+        sim599.discard_pile = [ssrs[0]]
+        sim599.draw_pile = non_ssrs + [ssrs[1], ssrs[2]]
+        sim599.exhaust_pile = []
+        sim599.card_uses_remaining = 1
+        assert sim599.is_free_action_card(c599) is False
+        sim599.play_card(0)  # consumes 1 use -> ends T1 -> starts T2, drawing top 3 cards!
+        assert sim599.turn == 2
+        assert sim599.card_uses_remaining == 2
+        assert {c.cfg.card_id for c in sim599.hand} == {762, 775, 816}
+
+        # Check pinned_top_deck_count preservation across determinize() when 2 uses remain on cast turn
+        sim599_pin = HeadlessBattleSimulator(cfg_599, db=db, seed=6)
+        p599 = next(c for c in sim599_pin._all_instances.values() if c.cfg.card_id == 599)
+        p_ssrs = [c for c in sim599_pin._all_instances.values() if c.cfg.rarity == "SSR" and c.cfg.card_id != 599]
+        p_rest = [c for c in sim599_pin._all_instances.values() if c is not p599 and c not in p_ssrs]
+        sim599_pin.hand = [p599]
+        sim599_pin.discard_pile = [p_ssrs[0]]
+        sim599_pin.draw_pile = p_rest + [p_ssrs[1], p_ssrs[2]]
+        sim599_pin.card_uses_remaining = 2
+        sim599_pin.play_card(0)
+        assert sim599_pin.pinned_top_deck_count == 3
+        assert {c.cfg.rarity for c in sim599_pin.draw_pile[:3]} == {"SSR"}
+        det = sim599_pin.determinize(random.Random(99))
+        assert [c.cfg.card_id for c in det.draw_pile[:3]] == [c.cfg.card_id for c in sim599_pin.draw_pile[:3]]
+
+        # 4. #427 キセキの魔法+, #893 再始動, #901 天使の微笑み & trouble-preservation guard
+        cfg_427 = build_live_battle_config(
+            db=db,
+            deck_card_ids=[427, 23, 23, 137, 901, 127],
+            p_idol_id=163,
+            plan="logic",
+            card_memory_hooks={137: {"exiles_trouble_on_play": True}},
+            total_turns=6,
+        )
+        cfg_427.p_items = []
+        cfg_427.turn_schedule = [TurnMultiplierSpec("Vo", 40.0)] * 6
+        sim427 = HeadlessBattleSimulator(cfg_427, db=db, seed=8)
+        c427 = next(c for c in sim427._all_instances.values() if c.cfg.card_id == 427)
+        c137 = next(c for c in sim427._all_instances.values() if c.cfg.card_id == 137)
+        t23s = [c for c in sim427._all_instances.values() if c.cfg.card_id == 23]
+        _put_hand(sim427, c427)
+        _put_hand(sim427, c137)
+        _put_hand(sim427, t23s[0])
+
+        # With 2 active troubles & unexhausted #427/#901, troubles must NOT be mandatorily exiled
+        assert sim427.active_trouble_count() == 2
+        assert sim427.should_preserve_active_troubles() is True
+        assert sim427.is_trouble_exile_mandatory() is False
+        assert any(a[0] == "end_turn" for a in sim427.legal_actions())
+        assert sim427.is_safe_dominating_free_card(c137) is False
+
+        # Sub-case: 2 active troubles -> #427 deals 2x (500% + 500%)
+        sim427.buffs["goodImpressionTurns"] = 20
+        sim427.stamina = 44
+        sim427.card_uses_remaining = 2
+        mult_427 = int(round(sim427.current_turn_spec().multiplier))
+        sim427_two = sim427.clone()
+        sim427_two.play_card(sim427_two.hand.index(next(c for c in sim427_two.hand if c.cfg.card_id == 427)))
+        # Sub-case: 1 active + 1 removed -> #427 deals 1x (500% only)
+        sim427_one = sim427.clone()
+        t_rm = next(c for c in sim427_one.hand if c.cfg.card_id == 23)
+        sim427_one.hand.remove(t_rm)
+        sim427_one.exhaust_pile.append(t_rm)
+        assert sim427_one.active_trouble_count() == 1
+        sim427_one.play_card(sim427_one.hand.index(next(c for c in sim427_one.hand if c.cfg.card_id == 427)))
+        assert sim427_two.score == 200 * mult_427 and sim427_one.score == 100 * mult_427
+
+        # Once a 3rd trouble exists (3 > 2), excess trouble CAN be exiled safely
+        cfg_427_3t = build_live_battle_config(
+            db=db,
+            deck_card_ids=[427, 23, 23, 23, 137],
+            p_idol_id=163,
+            plan="logic",
+            card_memory_hooks={137: {"exiles_trouble_on_play": True}},
+            total_turns=6,
+        )
+        sim427_3t = HeadlessBattleSimulator(cfg_427_3t, db=db, seed=9)
+        assert sim427_3t.active_trouble_count() == 3
+        assert sim427_3t.should_preserve_active_troubles() is False
+        assert sim427_3t.is_trouble_exile_mandatory() is True
+
+        # #893 再始動 (Sense): +3 gc (+1 extra if active troubles >= 2)
+        cfg_893 = BattleConfig(
+            scenario_id="hif_honsen",
+            stage_name="align_893",
+            p_idol_id=140,
+            idol_name="篠澤 広",
+            plan="sense",
+            idol_stats={"vocal": 1000, "dance": 1000, "visual": 1000},
+            initial_stamina=44,
+            max_stamina=44,
+            total_turns=6,
+            turn_schedule=[TurnMultiplierSpec("Vo", 1.0)] * 6,
+            deck=[_make_card_config(db, cid) for cid in (893, 23, 23, 52)],
+        )
+        sim893 = HeadlessBattleSimulator(cfg_893, db=db, seed=10)
+        assert sim893.should_preserve_active_troubles() is True
+        c893 = next(c for c in sim893._all_instances.values() if c.cfg.card_id == 893)
+        _put_hand(sim893, c893)
+        sim893.buffs["goodConditionTurns"] = 0
+        sim893.play_card(sim893.hand.index(c893))
+        assert sim893.buffs["goodConditionTurns"] == 4  # 3 + 1 trouble bonus
     finally:
         db.close()
 

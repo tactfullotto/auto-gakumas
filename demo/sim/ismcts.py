@@ -107,9 +107,11 @@ class ISMCTSAgent:
                 sim.double_card_effect_cards > 0
                 or sim.has_armed_active_retrigger(same_turn_only=True)
             )
-            has_troubles = sim.has_active_troubles() and sim.turns_remaining >= 3
+            preserve_troubles = sim.should_preserve_active_troubles()
+            has_troubles = (not preserve_troubles) and sim.has_active_troubles() and sim.turns_remaining >= 3
             early_exile_window = (
                 (not armed_2x)
+                and (not preserve_troubles)
                 and sim.turn <= int(cfg.early_trouble_exile_max_turn)
                 and sim.has_trouble_in_deck_or_discard()
             )

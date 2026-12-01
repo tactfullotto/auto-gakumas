@@ -67,13 +67,13 @@ STAT_NEAR_CAP = 3050
 
 _CORE_KEEP_CARD_IDS = frozenset({
     919, 920, 921, 922, 923, 924, 925, 926, 927, 928, 929, 930, 933, 934,
-    807, 808, 809, 810, 819, 820, 821, 822, 845, 846, 871, 872, 873, 874, 741, 742, 158, 159, 126, 127, 128, 129, 296, 297, 298, 299,
+    807, 808, 809, 810, 815, 816, 817, 818, 819, 820, 821, 822, 845, 846, 871, 872, 873, 874, 741, 742, 158, 159, 126, 127, 128, 129, 296, 297, 298, 299,
     170, 171, 172, 173, 174, 175, 178, 179, 304, 305, 520, 521, 616, 617,
     728, 777, 778, 136, 137, 710, 711, 98, 99, 130, 131, 138, 139,
     180, 181, 724, 725, 781,
 })
 _CORE_KEEP_BASE_IDS = frozenset({
-    919, 921, 923, 925, 927, 929, 933, 807, 809, 819, 821, 845, 871, 873, 741, 158, 126, 128, 296, 298, 170, 172, 174, 178, 304, 520, 616,
+    919, 921, 923, 925, 927, 929, 933, 807, 809, 815, 817, 819, 821, 845, 871, 873, 741, 158, 126, 128, 296, 298, 170, 172, 174, 178, 304, 520, 616,
     728, 777, 136, 710, 98, 130, 138, 180, 724, 725, 781,
 })
 _ELITE_LOGIC_ACTIVE_BASE_IDS = frozenset({
@@ -91,7 +91,7 @@ _BANNED_DRINK_IDS = frozenset({19})  # #19 初星スペシャル青汁 (random S
 
 class LocalHybridDecisionAgent:
     """
-    100% local, zero-LLM decision agent implementing the AgentDecisionMaker interface.
+    100% local, zero-LLM offline hybrid decision agent (PPO+SO-ISMCTS & domain heuristics).
     - Home -> Produce -> Home termination guard
     - Setup (`H.I.F 本戦`, `1.アイドル選択`, `2.開始確認`) without spending Jewels or retiring
     - Produce Schedule: unconditionally prioritizes SP courses (`is_sp` / `SP`), balanced by idol stats
@@ -441,6 +441,9 @@ class LocalHybridDecisionAgent:
         self._has_entered_produce = bool(state.get("has_entered_produce", False))
         self._reward_preview_count = int(state.get("reward_preview_count", 0) or 0)
         return True
+
+    def get_session_stats(self) -> Dict[str, Any]:
+        return {"engine": "hybrid_ppo_ismcts", "turns": 0}
 
     def _resolve_idol_and_effect(
         self,

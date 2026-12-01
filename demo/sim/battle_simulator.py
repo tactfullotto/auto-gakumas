@@ -12,6 +12,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from demo.core.db import GakumasDB
+from demo.core.rules import has_immediate_card_uses_gain
 from demo.sim.plan_rules import (
     COMMON_RULES,
     LOGIC_RULES,
@@ -108,6 +109,7 @@ class CardConfig:
     _has_motivation_cost: bool = field(init=False, repr=False, compare=False)
     _has_card_uses_gain: bool = field(init=False, repr=False, compare=False)
     _exiles_deck_or_discard_trouble_dsl: bool = field(init=False, repr=False, compare=False)
+    _trouble_synergy_min_count: int = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         pe = self.parsed_effects if isinstance(self.parsed_effects, dict) else {}
@@ -129,7 +131,7 @@ class CardConfig:
         dsl_txt = self.dsl_actions or ""
         self._is_motivation_gainer = "motivation+=" in dsl_txt
         self._has_motivation_cost = (self._static_cost is None) or (self._static_cost[0] == "motivation")
-        self._has_card_uses_gain = "cardUsesRemaining+=" in dsl_txt
+        self._has_card_uses_gain = has_immediate_card_uses_gain(dsl_txt, pe)
         m_rem = re.search(r"removeRandom\s*\[([^\]]*)\]", dsl_txt, flags=re.IGNORECASE)
         rem_tgt = m_rem.group(1) if m_rem else ""
         self._exiles_deck_or_discard_trouble_dsl = bool(
@@ -140,6 +142,12 @@ class CardConfig:
                 or not re.search(r"\bhand\b", rem_tgt, flags=re.IGNORECASE)
             )
         )
+        max_tr_need = 0
+        for m_tc in re.finditer(r"countCards\[([^\]]+)\]\s*>=\s*(\d+)", f"{dsl_txt}\n{self.dsl_effects or ''}"):
+            tgt_inside = m_tc.group(1)
+            if "!removed" in tgt_inside and re.search(r"\b(?:T|trouble)\b", tgt_inside):
+                max_tr_need = max(max_tr_need, int(m_tc.group(2)))
+        self._trouble_synergy_min_count = max_tr_need
 
 
 @dataclass
@@ -214,6 +222,8 @@ class PItemConfig:
     trigger_every_n_mental_cards: int = 0
     require_min_conc: int = 0
     grant_indirect_conc: int = 0
+    trigger_on_pidol_card_min_stamina_pct: float = 0.0
+    grant_cost_reduction: int = 0
 
 
 def generate_stage_turn_schedule(
@@ -330,6 +340,7 @@ class ActiveTrigger:
     is_from_exhaust_check: bool = False
     is_card_reservation: bool = False
     grants_double_card_effect: bool = False
+    counter_key: Optional[int] = None
 
 
 @dataclass
@@ -1284,6 +1295,45 @@ def _build_tsubame_167_hif_p_items(*, include_upgraded: bool = True) -> List[PIt
     return items
 
 
+def _build_hiro_140_hif_p_items(*, include_upgraded: bool = True) -> List[PItemConfig]:
+    """Build Sense p_idol_id=140 ([ガラクタロード] 篠澤 広) unique P-items."""
+    items = [
+        PItemConfig(
+            item_id=442,
+            name="すべてを賭けた輝き",
+            rarity="SSR",
+            mode="stage",
+            source_type="pIdol",
+            description="アイドル固有スキルカード使用後、体力が80%以上の場合、消費体力削減1・スキルカード使用数追加+1・固定体力消費2（レッスン内3回）",
+            dsl_effects="at:afterCardUsed { if:cardSourceType==pIdol & stamina>=maxStamina*0.8 { costReduction+=1; cardUsesRemaining+=1; fixedStamina-=2 }; limit:3 }",
+            trigger_on_pidol_card_min_stamina_pct=0.8,
+            grant_cost_reduction=1,
+            grant_card_uses=1,
+            stamina_cost_on_trigger=2,
+            max_triggers=3,
+        ),
+    ]
+    if include_upgraded:
+        items.append(
+            PItemConfig(
+                item_id=443,
+                name="すべてを賭けた輝き+",
+                rarity="SSR",
+                mode="stage",
+                source_type="pIdol",
+                description="アイドル固有スキルカード使用後、体力が80%以上の場合、消費体力削減1・元気+1・スキルカード使用数追加+1・固定体力消費1（レッスン内3回）",
+                dsl_effects="at:afterCardUsed { if:cardSourceType==pIdol & stamina>=maxStamina*0.8 { costReduction+=1; genki+=1; cardUsesRemaining+=1; fixedStamina-=1 }; limit:3 }",
+                trigger_on_pidol_card_min_stamina_pct=0.8,
+                grant_cost_reduction=1,
+                grant_genki=1,
+                grant_card_uses=1,
+                stamina_cost_on_trigger=1,
+                max_triggers=3,
+            )
+        )
+    return items
+
+
 def build_last_run_hif_preset(
     db: Optional[GakumasDB] = None,
     stage: str = "round2",
@@ -1519,6 +1569,7 @@ class HeadlessBattleSimulator:
         self.timed_gc_gain_buffs: List[Tuple[float, int, bool]] = []
         self.timed_gc_addition_buffs: List[Tuple[int, int, bool]] = []
         self.timed_conc_gain_buffs: List[Tuple[float, int, bool]] = []
+        self.timed_conc_addition_buffs: List[Tuple[int, int, bool]] = []
         self.timed_mot_addition_buffs: List[Tuple[int, int, bool]] = []
         self.timed_mot_gain_buffs: List[Tuple[float, int, bool]] = []
         self.timed_score_debuffs: List[Tuple[float, int, bool]] = []
@@ -1553,6 +1604,7 @@ class HeadlessBattleSimulator:
         self.memory_triggers_log: List[str] = []
         self.card_effect_counters: Dict[int, int] = {}
         self.card_turn_counters: Dict[int, int] = {}
+        self._next_counter_key: int = -100000
 
         self._has_any_motivation_card: bool = False
         self.next_uid = 1
@@ -1857,6 +1909,18 @@ class HeadlessBattleSimulator:
     def total_conc_gain_buff(self) -> float:
         return self.perm_conc_gain_buff + sum(v for v, _, _ in self.timed_conc_gain_buffs)
 
+    def total_conc_addition_buff(self) -> int:
+        return sum(int(v) for v, _, _ in self.timed_conc_addition_buffs)
+
+    def _compute_concentration_gain(self, base_amount: int) -> int:
+        amt = int(base_amount)
+        if amt <= 0:
+            return 0
+        raw_c = max(0, amt + self._metamorphosis_addition(amt)) + self.total_conc_addition_buff()
+        if raw_c <= 0:
+            return 0
+        return _safe_ceil(raw_c * (1.0 + max(0.0, self.total_conc_gain_buff())))
+
     def total_mot_addition_buff(self) -> int:
         return sum(int(v) for v, _, _ in self.timed_mot_addition_buffs)
 
@@ -2088,7 +2152,18 @@ class HeadlessBattleSimulator:
         )
 
     def is_free_action_card(self, inst: CardInstance) -> bool:
-        return inst.cfg._has_card_uses_gain or self.has_unused_memory_extra_use(inst)
+        if self.has_unused_memory_extra_use(inst):
+            return True
+        if inst.cfg.base_id == 817:
+            _, eff_amt = self._effective_cost(inst.cfg)
+            return float(self.stamina - eff_amt) >= float(self.max_stamina) * 0.8 - 1e-9
+        return inst.cfg._has_card_uses_gain
+
+    @staticmethod
+    def _trig_counter_key(trig: Optional[ActiveTrigger]) -> int:
+        if trig is None:
+            return 0
+        return int(trig.counter_key) if trig.counter_key is not None else int(trig.owner_uid)
 
     def has_active_troubles(self) -> bool:
         return any(
@@ -2096,6 +2171,28 @@ class HeadlessBattleSimulator:
             for z in (self.hand, self.draw_pile, self.discard_pile)
             for c in z
         )
+
+    def active_trouble_count(self) -> int:
+        return sum(
+            1
+            for z in (self.hand, self.draw_pile, self.discard_pile)
+            for c in z
+            if self.is_trouble_card(c.cfg)
+        )
+
+    def min_troubles_wanted_for_synergy(self) -> int:
+        return max(
+            (
+                int(getattr(c.cfg, "_trouble_synergy_min_count", 0) or 0)
+                for z in (self.hand, self.draw_pile, self.discard_pile)
+                for c in z
+            ),
+            default=0,
+        )
+
+    def should_preserve_active_troubles(self) -> bool:
+        need = self.min_troubles_wanted_for_synergy()
+        return need > 0 and self.active_trouble_count() <= need
 
     def has_trouble_in_deck_or_discard(self) -> bool:
         """Return True if at least one trouble card (#23 眠気) is currently in draw_pile or discard_pile."""
@@ -2385,6 +2482,8 @@ class HeadlessBattleSimulator:
         """Core engine rule: on non-final turns without 2x / active retrigger armed, exiling #23 眠気 strictly beats blank SKIP."""
         if self.double_card_effect_cards != 0 or self.has_armed_active_retrigger(same_turn_only=True):
             return False
+        if self.should_preserve_active_troubles():
+            return False
         rem = self.effective_turns_remaining() if turns_remaining is None else int(turns_remaining)
         return rem >= 2
 
@@ -2559,11 +2658,16 @@ class HeadlessBattleSimulator:
         rules_free = self.plan_rules
         if rules_free.is_double_effect_enabler(cfg_c) or rules_free.is_resource_zeroing_finisher(cfg_c):
             return False
-        # Do not force a limit_count==1 card early when one of its conditional bonus blocks is currently False
+        # Preserve active troubles when unexhausted trouble-synergy cards (#426/#427, #690..#701, #893..#904) need them
+        if self.should_preserve_active_troubles() and (
+            self.has_unused_memory_exile(inst) or self.can_exile_deck_or_discard_trouble_on_play(inst)
+        ):
+            return False
+        # Do not force a limit_count==1 card early when one of its immediate conditional bonus blocks is currently False
         if cfg_c.limit_count == 1 and self.turns_remaining > 2:
             snap = self._snapshot_condition_state(card=inst, is_direct=False)
             for blk in (cfg_c.parsed_effects.get("actions") or []):
-                if blk.get("conditions") and not all(self._eval_condition(c, snap=snap) for c in blk["conditions"]):
+                if (not blk.get("phase")) and blk.get("conditions") and not all(self._eval_condition(c, snap=snap) for c in blk["conditions"]):
                     return False
         c_var, c_amt = self._effective_cost(cfg_c)
         if c_var == "motivation" and c_amt > 0 and self.turns_remaining > 4:
@@ -2728,7 +2832,13 @@ class HeadlessBattleSimulator:
                     actions = cfg.parsed_effects.get("actions") or []
                     if self.double_card_effect_cards > 0 and cfg.rarity != "L":
                         self.double_card_effect_cards -= 1
-                        self._trigger_action_blocks(actions, owner=inst, is_from_card=True)
+                        self._next_counter_key -= 1
+                        self._trigger_action_blocks(
+                            actions,
+                            owner=inst,
+                            is_from_card=True,
+                            counter_key=self._next_counter_key,
+                        )
                     self._trigger_action_blocks(actions, owner=inst, is_from_card=True)
                 finally:
                     self.concentration_multiplier = 1.0
@@ -2837,6 +2947,7 @@ class HeadlessBattleSimulator:
         self.timed_gc_gain_buffs = self._step_timed_buffs(self.timed_gc_gain_buffs)
         self.timed_gc_addition_buffs = self._step_timed_buffs(self.timed_gc_addition_buffs)
         self.timed_conc_gain_buffs = self._step_timed_buffs(self.timed_conc_gain_buffs)
+        self.timed_conc_addition_buffs = self._step_timed_buffs(self.timed_conc_addition_buffs)
         self.timed_mot_addition_buffs = self._step_timed_buffs(self.timed_mot_addition_buffs)
         self.timed_mot_gain_buffs = self._step_timed_buffs(self.timed_mot_gain_buffs)
         self.timed_score_debuffs = self._step_timed_buffs(self.timed_score_debuffs)
@@ -2901,6 +3012,7 @@ class HeadlessBattleSimulator:
         owner: CardInstance,
         is_from_card: bool,
         cond_snap: Optional[ConditionSnapshot] = None,
+        counter_key: Optional[int] = None,
     ) -> None:
         if not blocks:
             return
@@ -2909,8 +3021,9 @@ class HeadlessBattleSimulator:
         )
         for blk in blocks:
             if blk.get("phase"):
-                self.card_effect_counters.setdefault(owner.uid, 0)
-                self.card_turn_counters.setdefault(owner.uid, 0)
+                ckey = int(counter_key) if counter_key is not None else owner.uid
+                self.card_effect_counters.setdefault(ckey, 0)
+                self.card_turn_counters.setdefault(ckey, 0)
                 phase_name = str(blk["phase"])
                 limit_val = int(blk["limit"]) if blk.get("limit") is not None else None
                 blk_actions = list(blk.get("actions") or [])
@@ -2928,6 +3041,7 @@ class HeadlessBattleSimulator:
                         delay=int(blk["delay"]) if blk.get("delay") is not None else None,
                         is_card_reservation=(is_from_card and phase_name == "turn" and limit_val == 1),
                         grants_double_card_effect=_actions_grant_double_card_effect(blk_actions, blk_effects),
+                        counter_key=ckey,
                     )
                 )
                 continue
@@ -2946,6 +3060,7 @@ class HeadlessBattleSimulator:
                     owner=owner,
                     is_from_card=is_from_card,
                     cond_snap=snap,
+                    counter_key=counter_key,
                 )
 
             if "type" in blk:
@@ -3072,8 +3187,7 @@ class HeadlessBattleSimulator:
                         self.p_item_trigger_counts[it.item_id] += 1
                         c_add = int(getattr(it, "grant_indirect_conc", 0) or 0)
                         if c_add > 0:
-                            base_c = max(0, c_add + self._metamorphosis_addition(c_add))
-                            gained_c = _safe_ceil(base_c * (1.0 + max(0.0, self.total_conc_gain_buff()))) if base_c > 0 else 0
+                            gained_c = self._compute_concentration_gain(c_add)
                             if gained_c > 0:
                                 self._set_buff_value(
                                     "concentration",
@@ -3216,16 +3330,46 @@ class HeadlessBattleSimulator:
                         cur_gc = int(self.buffs.get("goodConditionTurns", 0) or 0)
                         add_c = _safe_ceil(cur_gc * it.grant_conc_pct_of_gc)
                         if add_c > 0:
-                            gain_mult = 1.0 + max(0.0, self.total_conc_gain_buff())
-                            gained = _safe_ceil(add_c * gain_mult)
-                            self._set_buff_value(
-                                "concentration",
-                                int(self.buffs.get("concentration", 0) or 0) + gained,
-                            )
+                            gained = self._compute_concentration_gain(add_c)
+                            if gained > 0:
+                                self._set_buff_value(
+                                    "concentration",
+                                    int(self.buffs.get("concentration", 0) or 0) + gained,
+                                )
 
-            # Stage P-items firing at afterCardUsed (e.g. 憧れ続けた輝き: 好調>=8, every 4th 好調 card)
+            # Stage P-items firing at afterCardUsed (e.g. 憧れ続けた輝き: 好調>=8, every 4th 好調 card; #442/#443 すべてを賭けた輝き(+))
             if phase == "afterCardUsed" and self.used_card is not None:
-                used_dsl = self.used_card.cfg.dsl_actions or ""
+                used_cfg = self.used_card.cfg
+                is_pidol_card = (
+                    used_cfg.source_type == "pIdol"
+                    or (used_cfg.is_signature and used_cfg.rarity != "L")
+                )
+                if is_pidol_card:
+                    snap_stam = int(cond_snap.stamina if cond_snap is not None else self.stamina)
+                    for it in self.config.p_items:
+                        min_pct = float(getattr(it, "trigger_on_pidol_card_min_stamina_pct", 0.0) or 0.0)
+                        if it.mode != "stage" or min_pct <= 0.0:
+                            continue
+                        if float(snap_stam) < float(self.max_stamina) * min_pct - 1e-9:
+                            continue
+                        if it.max_triggers is not None and self.p_item_trigger_counts[it.item_id] >= it.max_triggers:
+                            continue
+                        self.p_item_trigger_counts[it.item_id] += 1
+                        cr_add = int(getattr(it, "grant_cost_reduction", 0) or 0)
+                        if cr_add > 0:
+                            self.buffs["costReduction"] = int(self.buffs.get("costReduction", 0) or 0) + cr_add
+                        if it.grant_genki > 0 and int(self.buffs.get("nullifyGenkiTurns", 0) or 0) <= 0:
+                            mot_now = max(0, int(self.buffs.get("motivation", 0) or 0))
+                            raw_g = float(it.grant_genki) + float(mot_now) * float(self.motivation_multiplier)
+                            if int(self.buffs.get("uneaseTurns", 0) or 0) > 0:
+                                raw_g *= 0.67
+                            self.genki += _safe_ceil(raw_g)
+                        if it.grant_card_uses > 0:
+                            self.card_uses_remaining += int(it.grant_card_uses)
+                        if it.stamina_cost_on_trigger > 0:
+                            self.stamina = max(0, self.stamina - int(it.stamina_cost_on_trigger))
+
+                used_dsl = used_cfg.dsl_actions or ""
                 if "goodConditionTurns+=" in used_dsl:
                     cur_gc = int(self.buffs.get("goodConditionTurns", 0) or 0)
                     for it in self.config.p_items:
@@ -3323,8 +3467,7 @@ class HeadlessBattleSimulator:
                         continue
                     self.p_item_trigger_counts[it.item_id] += 1
                     if c_add > 0:
-                        base_c = max(0, c_add + self._metamorphosis_addition(c_add))
-                        gained_c = _safe_ceil(base_c * (1.0 + max(0.0, self.total_conc_gain_buff()))) if base_c > 0 else 0
+                        gained_c = self._compute_concentration_gain(c_add)
                         if gained_c > 0:
                             self._set_buff_value(
                                 "concentration",
@@ -3421,6 +3564,7 @@ class HeadlessBattleSimulator:
                                 owner=owner_inst,
                                 is_from_card=tr.is_card_reservation,
                                 cond_snap=cond_snap,
+                                counter_key=tr.counter_key,
                             )
                 finally:
                     self.concentration_multiplier = 1.0
@@ -3464,7 +3608,7 @@ class HeadlessBattleSimulator:
 
             if lhs == "effectCounter":
                 if trig is not None:
-                    ouid = trig.owner_uid
+                    ouid = self._trig_counter_key(trig)
                     if lhs_name == "turn":
                         cur = self.card_turn_counters.get(ouid, 0)
                         self.card_turn_counters[ouid] = int(val) if op == "=" else (cur + int(val))
@@ -3561,9 +3705,9 @@ class HeadlessBattleSimulator:
 
             if lhs == "fixedStamina":
                 if op == "-=":
-                    self.stamina = max(0, self.stamina - int(val))
+                    self.stamina = max(0, _safe_ceil(float(self.stamina) - float(val)))
                 elif op == "+=":
-                    self.stamina = min(self.max_stamina, self.stamina + int(val))
+                    self.stamina = min(self.max_stamina, _safe_ceil(float(self.stamina) + float(val)))
                 return
 
             if lhs == "stamina":
@@ -3633,9 +3777,7 @@ class HeadlessBattleSimulator:
                 if op == "+=":
                     amt = int(val)
                     if amt > 0:
-                        base_v = max(0, amt + self._metamorphosis_addition(amt))
-                        gain_mult = 1.0 + max(0.0, self.total_conc_gain_buff())
-                        gained = _safe_ceil(base_v * gain_mult) if base_v > 0 else 0
+                        gained = self._compute_concentration_gain(amt)
                         new_val = cur + gained
                         self._set_buff_value("concentration", new_val)
                         if is_direct and new_val > cur:
@@ -3745,6 +3887,10 @@ class HeadlessBattleSimulator:
                     self.perm_conc_gain_buff += b_val
                 else:
                     self.timed_conc_gain_buffs.append((b_val, ttl, is_fresh))
+            elif cname == "setConcentrationAdditionBuff":
+                b_val_i = int(round(float(args[0])))
+                ttl = int(args[1]) if len(args) >= 2 else 999
+                self.timed_conc_addition_buffs.append((b_val_i, ttl, is_fresh))
             elif cname == "setGoodConditionTurnsBuff":
                 b_val = float(args[0])
                 ttl = int(args[1]) if len(args) >= 2 else None
@@ -4154,7 +4300,7 @@ class HeadlessBattleSimulator:
                 if name == "isDirectEffect":
                     return 1.0 if snap.is_direct_effect else 0.0
                 if name == "effectCounter":
-                    return float(snap.card_effect_counters.get(trig.owner_uid, 0) if trig is not None else 0)
+                    return float(snap.card_effect_counters.get(self._trig_counter_key(trig), 0) if trig is not None else 0)
             else:
                 if name in self.buffs:
                     return float(self.buffs.get(name, 0) or 0)
@@ -4191,7 +4337,7 @@ class HeadlessBattleSimulator:
                 if name == "isDirectEffect":
                     return 1.0 if self._current_change_is_direct else 0.0
                 if name == "effectCounter":
-                    return float(self.card_effect_counters.get(trig.owner_uid, 0) if trig is not None else 0)
+                    return float(self.card_effect_counters.get(self._trig_counter_key(trig), 0) if trig is not None else 0)
 
             if name == "maxStamina":
                 return float(self.max_stamina)
@@ -4210,7 +4356,7 @@ class HeadlessBattleSimulator:
                 return float(len(self._eval_target_ast(expr.get("target"), snap=snap, owner_uid=owner_uid)))
             if cname == "effectCounter":
                 counters = snap.card_turn_counters if snap is not None else self.card_turn_counters
-                return float(counters.get(trig.owner_uid, 0) if trig is not None else 0)
+                return float(counters.get(self._trig_counter_key(trig), 0) if trig is not None else 0)
             if cname == "floor":
                 args = expr.get("args") or []
                 return float(math.floor(self._eval_expr(args[0], snap=snap, trig=trig))) if args else 0.0
@@ -4398,6 +4544,7 @@ class HeadlessBattleSimulator:
         cloned.timed_gc_gain_buffs = list(self.timed_gc_gain_buffs)
         cloned.timed_gc_addition_buffs = list(self.timed_gc_addition_buffs)
         cloned.timed_conc_gain_buffs = list(self.timed_conc_gain_buffs)
+        cloned.timed_conc_addition_buffs = list(self.timed_conc_addition_buffs)
         cloned.timed_mot_addition_buffs = list(self.timed_mot_addition_buffs)
         cloned.timed_mot_gain_buffs = list(self.timed_mot_gain_buffs)
         cloned.timed_score_debuffs = list(self.timed_score_debuffs)
@@ -4431,6 +4578,7 @@ class HeadlessBattleSimulator:
         cloned.memory_triggers_log = list(self.memory_triggers_log) if keep_logs else []
         cloned.card_effect_counters = dict(self.card_effect_counters)
         cloned.card_turn_counters = dict(self.card_turn_counters)
+        cloned._next_counter_key = self._next_counter_key
 
         cloned.next_uid = self.next_uid
         cloned_instances: Dict[int, CardInstance] = {
@@ -4477,6 +4625,7 @@ class HeadlessBattleSimulator:
                 is_from_exhaust_check=tr.is_from_exhaust_check,
                 is_card_reservation=tr.is_card_reservation,
                 grants_double_card_effect=tr.grants_double_card_effect,
+                counter_key=tr.counter_key,
             )
             for tr in self.triggers
         ]

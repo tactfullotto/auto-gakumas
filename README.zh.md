@@ -158,7 +158,7 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 ## 测试
 
 ```bash
-python -m pytest demo/tests/ -k "not test_live_xai_llm_decision_e2e" -q
+python -m pytest demo/tests/ -q
 ```
 
 共 **342 项**离线单元与集成测试（排除真机 E2E）。

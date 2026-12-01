@@ -156,7 +156,7 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 ## Tests
 
 ```bash
-python -m pytest demo/tests/ -k "not test_live_xai_llm_decision_e2e" -q
+python -m pytest demo/tests/ -q
 ```
 
 342 offline unit & integration tests (excluding live-device E2E).

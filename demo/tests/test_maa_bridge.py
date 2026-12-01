@@ -16,7 +16,7 @@ from demo.core.db import GakumasDB
 from demo.schemas import BoundingBox, DecisionResult, LegalAction, ScreenObservation
 from demo.vision.mock_generator import MockFrameGenerator
 from demo.vision.roi import BASE_HEIGHT, BASE_WIDTH
-from demo.agent.client import AgentConfig, AgentDecisionMaker
+from demo.agent.fallback import LocalDecisionAgent
 from demo.maa_bridge.base_controller import BaseController, ControllerExecutionError
 from demo.maa_bridge.mock_controller import MockController
 from demo.maa_bridge.adb_controller import AdbConfig, AdbController
@@ -46,7 +46,7 @@ def shared_db():
 
 @pytest.fixture
 def mock_agent():
-    return AgentDecisionMaker(AgentConfig(api_key=None, fallback_on_error=True))
+    return LocalDecisionAgent()
 
 
 @pytest.fixture

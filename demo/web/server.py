@@ -28,7 +28,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 import numpy as np
 from PIL import Image
 
-from demo.agent.client import AgentConfig, AgentDecisionMaker
+from demo.agent.fallback import LocalDecisionAgent
+from demo.agent.local_agent import LocalHybridDecisionAgent
 from demo.core.db import GakumasDB
 from demo.core.prompt import PromptBuilder
 from demo.core.scenarios import SCENARIO_REGISTRY, get_scenario_spec
@@ -43,6 +44,7 @@ from demo.schemas import (
     LegalAction,
     ScreenObservation,
 )
+from demo.sim.live_battle_planner import LiveBattlePlannerConfig
 from demo.vision.mock_generator import MockFrameGenerator
 from demo.vision.recognizer import recognize_screen
 from demo.web.hif_session import HifWorkbenchSession
@@ -60,14 +62,6 @@ ALLOWED_ASSET_ROOTS = (
 
 def _now_hms() -> str:
     return datetime.now().strftime("%H:%M:%S")
-
-
-def _mask_key(key: str) -> str:
-    if not key:
-        return ""
-    if len(key) <= 8:
-        return "*" * len(key)
-    return f"{key[:4]}...{key[-4:]}"
 
 
 def _to_asset_url(raw_path: Optional[str]) -> Optional[str]:
@@ -100,12 +94,6 @@ def _encode_png(frame_rgb: np.ndarray) -> Tuple[bytes, int, int]:
     return buf.getvalue(), w, h
 
 
-def _estimate_tokens(text: str) -> int:
-    if not text:
-        return 0
-    return max(1, int(len(text) * 0.65))
-
-
 @dataclass
 class InstanceConfig:
     mode: str = "mock"  # 'mock' | 'adb' | 'win32'
@@ -122,10 +110,9 @@ class InstanceConfig:
     adb_port: int = 5555
     adb_root_pwd: str = "root/114514"
     win32_title: str = "学园偶像大师"
-    llm_mode: str = "auto_xai"  # 'auto_xai' | 'custom' | 'offline'
-    llm_base_url: str = ""
-    llm_api_key: str = ""
-    llm_model: str = ""
+    engine_mode: str = "heuristic"  # 'heuristic' | 'hybrid'
+    ppo_episodes: int = 400
+    ismcts_sims: int = 32
     tasks_enabled: Dict[str, bool] = field(
         default_factory=lambda: {
             "produce_schedule": True,
@@ -136,7 +123,7 @@ class InstanceConfig:
         }
     )
 
-    def to_public_dict(self, resolved_llm: AgentConfig) -> Dict[str, Any]:
+    def to_public_dict(self) -> Dict[str, Any]:
         return {
             "mode": self.mode,
             "plan": self.plan,
@@ -152,11 +139,10 @@ class InstanceConfig:
             "adb_port": self.adb_port,
             "adb_root_pwd": self.adb_root_pwd,
             "win32_title": self.win32_title,
-            "llm_mode": self.llm_mode,
-            "llm_base_url": self.llm_base_url or resolved_llm.base_url or "",
-            "llm_model": self.llm_model or resolved_llm.model,
-            "has_api_key": bool(resolved_llm.api_key),
-            "api_key_masked": _mask_key(resolved_llm.api_key or ""),
+            "engine_mode": self.engine_mode,
+            "ppo_episodes": self.ppo_episodes,
+            "ismcts_sims": self.ismcts_sims,
+            "offline_only": True,
             "tasks_enabled": dict(self.tasks_enabled),
         }
 
@@ -192,7 +178,6 @@ class InstanceSession:
 
         self.observation: Optional[ScreenObservation] = None
         self.prompt_text: str = ""
-        self.est_tokens: int = 0
         self.legal_actions: List[LegalAction] = []
         self.decision: Optional[DecisionResult] = None
         self.click_coords: Optional[Tuple[int, int]] = None
@@ -201,7 +186,7 @@ class InstanceSession:
         self.logs: List[Dict[str, Any]] = []
         self.snapshots: List[Dict[str, Any]] = []
         self._controller: Optional[Any] = None
-        self._agent: Optional[AgentDecisionMaker] = None
+        self._agent: Optional[Any] = None
         self._agent_sig: Optional[Tuple[Any, ...]] = None
         self._runner: Optional[GakumasRunner] = None
         self._custom_battle_overrides: Optional[Dict[str, Any]] = None
@@ -218,27 +203,18 @@ class InstanceSession:
         if len(self.logs) > 200:
             self.logs = self.logs[-200:]
 
-    def resolve_agent_config(self) -> AgentConfig:
-        mode = self.config.llm_mode
-        if mode == "offline":
-            return AgentConfig(
-                base_url=None,
-                api_key=None,
-                model="local-heuristic",
-                enable_rule_skip=True,
-                fallback_on_error=True,
+    def _build_local_agent(self) -> Tuple[Any, Tuple[Any, ...]]:
+        if self.config.engine_mode == "hybrid":
+            agent = LocalHybridDecisionAgent(
+                db=self.db,
+                planner_cfg=LiveBattlePlannerConfig(
+                    ppo_episodes=int(self.config.ppo_episodes),
+                    ismcts_simulations=int(self.config.ismcts_sims),
+                ),
             )
-        if mode == "custom":
-            base_cfg = AgentConfig.from_env_or_xai()
-            return AgentConfig(
-                base_url=self.config.llm_base_url.strip() or base_cfg.base_url,
-                api_key=self.config.llm_api_key.strip() or base_cfg.api_key,
-                model=self.config.llm_model.strip() or base_cfg.model,
-                enable_rule_skip=True,
-                fallback_on_error=True,
-            )
-        # auto_xai
-        return AgentConfig.from_env_or_xai()
+            sig = ("hybrid", int(self.config.ppo_episodes), int(self.config.ismcts_sims))
+            return agent, sig
+        return LocalDecisionAgent(), ("heuristic",)
 
     def _checkpoint_file(self) -> Optional[Path]:
         # Web UI runs keep state in-memory so demo/state/ is never created on disk.
@@ -252,11 +228,10 @@ class InstanceSession:
                 pass
             self._controller = None
         self._runner = None
-        if self._agent is not None:
+        if self._agent is not None and hasattr(self._agent, "reset_session"):
             self._agent.reset_session()
             self._agent = None
         self._agent_sig = None
-        self.tracker.reset_llm_session()
         if clear_checkpoint:
             ckpt = self._checkpoint_file()
             if ckpt is not None and ckpt.exists():
@@ -373,22 +348,21 @@ class InstanceSession:
                         f"无法连接 {self.config.mode.upper()} 控制器 "
                         f"({self.config.adb_host}:{self.config.adb_port})"
                     )
-        agent_cfg = self.resolve_agent_config()
-        agent_sig = (agent_cfg.base_url, agent_cfg.api_key, agent_cfg.model, self.config.llm_mode)
-        if self._agent is None or self._agent_sig != agent_sig:
-            self._agent = AgentDecisionMaker(config=agent_cfg)
-            self._agent_sig = agent_sig
-            self.tracker.reset_llm_session()
+        want_sig = (
+            ("hybrid", int(self.config.ppo_episodes), int(self.config.ismcts_sims))
+            if self.config.engine_mode == "hybrid"
+            else ("heuristic",)
+        )
+        if self._agent is None or self._agent_sig != want_sig:
+            self._agent, self._agent_sig = self._build_local_agent()
             self._runner = None
 
-        use_session = self.config.llm_mode != "offline"
         if (
             self._runner is not None
             and self._runner.controller is self._controller
             and self._runner.agent is self._agent
             and self._runner.plan == self.config.plan
             and self._runner.scenario_id == self.config.scenario_id
-            and self._runner.session_mode == use_session
         ):
             return self._runner
 
@@ -403,7 +377,6 @@ class InstanceSession:
 
         def on_prompt(prompt: str, actions: List[LegalAction]) -> None:
             self.prompt_text = prompt
-            self.est_tokens = _estimate_tokens(prompt)
             self.legal_actions = list(actions)
 
         def on_decision(dec: DecisionResult, chosen: Optional[LegalAction]) -> None:
@@ -423,7 +396,7 @@ class InstanceSession:
             plan=self.config.plan,
             scenario_id=self.config.scenario_id,
             p_idol_id=self.tracker.p_idol_id,
-            session_mode=use_session,
+            session_mode=False,
             checkpoint_path=ckpt_file,
             auto_resume=True,
             on_observation=on_obs,
@@ -437,7 +410,7 @@ class InstanceSession:
         return self._runner
 
     def capture_preview(self) -> Dict[str, Any]:
-        """Capture current screen and update observation + prompt without executing a click."""
+        """Capture current screen and update observation + summary without executing a click."""
         with self.lock:
             try:
                 runner = self.ensure_runner()
@@ -451,7 +424,6 @@ class InstanceSession:
                 prompt, actions = self.prompt_builder.build_prompt(obs, tracker=self.tracker)
                 self.observation = obs
                 self.prompt_text = prompt
-                self.est_tokens = _estimate_tokens(prompt)
                 self.legal_actions = actions
                 self.decision = None
                 self.click_coords = None
@@ -502,7 +474,7 @@ class InstanceSession:
             self.add_log(
                 dec.source,
                 f"Step #{self.step_count} [{scene_name}] -> [{dec.choice_id}] {chosen_desc} "
-                f"({dec.latency_ms:.0f}ms, tok {dec.prompt_tokens}+{dec.completion_tokens}) | {dec.reason}",
+                f"({dec.latency_ms:.0f}ms) | {dec.reason}",
                 meta={
                     "source": src_tag,
                     "choice_id": dec.choice_id,
@@ -584,7 +556,6 @@ class InstanceSession:
 
     def to_summary_dict(self) -> Dict[str, Any]:
         with self.lock:
-            resolved_llm = self.resolve_agent_config()
             spec = get_scenario_spec(self.config.scenario_id)
             roadmap = [
                 {
@@ -607,7 +578,7 @@ class InstanceSession:
                 "frame_seq": self.frame_seq,
                 "frame_source": self.frame_source,
                 "frame_meta": {"width": self.frame_width, "height": self.frame_height},
-                "config": self.config.to_public_dict(resolved_llm),
+                "config": self.config.to_public_dict(),
                 "scenario_roadmap": {
                     "scenario_id": spec.scenario_id,
                     "name": spec.name,
@@ -619,16 +590,13 @@ class InstanceSession:
                 },
                 "observation": self._enrich_cards_and_drinks(self.observation),
                 "prompt_text": self.prompt_text,
-                "est_tokens": self.est_tokens,
                 "legal_actions": self._enrich_actions(self.legal_actions),
                 "decision": self.decision.model_dump() if self.decision else None,
                 "click_coords": list(self.click_coords) if self.click_coords else None,
                 "tracker": {
                     "played_limit_cards": sorted(self.tracker.used_limit_cards),
                     "turn_history_count": len(self.tracker.cards_played_history),
-                    "session_bootstrapped": self.tracker.session_bootstrapped,
-                    "session_turns": self._agent.get_session_stats()["turns"] if self._agent else 0,
-                    "synced_cards": len(self.tracker.llm_synced_card_ids),
+                    "engine_mode": self.config.engine_mode,
                 },
                 "last_error": self.last_error,
                 "logs": list(self.logs[-80:]),
@@ -790,7 +758,7 @@ class WebSessionManager:
             "plan": ("sense", "logic", "anomaly"),
             "scenario_id": ("hajime_regular", "hajime_pro", "hajime_master", "nia_master", "hif_honsen"),
             "scenario_preset": ("hajime_regular", "sequence", "battle_turn", "produce_schedule", "card_reward", "shop", "popup"),
-            "llm_mode": ("auto_xai", "custom", "offline"),
+            "engine_mode": ("heuristic", "hybrid"),
         }
         for ek, allowed in valid_enums.items():
             if ek in payload and payload[ek] is not None:
@@ -810,11 +778,17 @@ class WebSessionManager:
         week_val: Optional[int] = None
         if "current_week" in payload and payload["current_week"] is not None:
             week_val = max(1, min(25, int(payload["current_week"])))
+        ppo_val: Optional[int] = None
+        if "ppo_episodes" in payload and payload["ppo_episodes"] is not None:
+            ppo_val = max(16, min(10000, int(payload["ppo_episodes"])))
+        ismcts_val: Optional[int] = None
+        if "ismcts_sims" in payload and payload["ismcts_sims"] is not None:
+            ismcts_val = max(4, min(512, int(payload["ismcts_sims"])))
 
         rebuild_needed = False
         with inst.lock:
             cfg = inst.config
-            for key in ("mode", "plan", "scenario_id", "scenario_preset", "adb_host", "adb_root_pwd", "win32_title", "llm_mode", "llm_base_url", "llm_model"):
+            for key in ("mode", "plan", "scenario_id", "scenario_preset", "adb_host", "adb_root_pwd", "win32_title", "engine_mode"):
                 if key in payload and payload[key] is not None:
                     val = str(payload[key]).strip() if key != "win32_title" else str(payload[key])
                     if getattr(cfg, key) != val:
@@ -827,10 +801,10 @@ class WebSessionManager:
                 if cfg.current_week != clamped_w:
                     cfg.current_week = clamped_w
                     rebuild_needed = True
-            if "llm_api_key" in payload and payload["llm_api_key"] is not None:
-                key_val = str(payload["llm_api_key"]).strip()
-                if key_val:
-                    cfg.llm_api_key = key_val
+            if ppo_val is not None:
+                cfg.ppo_episodes = ppo_val
+            if ismcts_val is not None:
+                cfg.ismcts_sims = ismcts_val
             if port_val is not None and cfg.adb_port != port_val:
                 cfg.adb_port = port_val
                 rebuild_needed = True
@@ -1036,41 +1010,38 @@ class WebSessionManager:
             except Exception:
                 pass
 
-    def test_llm_connection(self, instance_id: Optional[str] = None) -> Dict[str, Any]:
+    def test_local_engine(self, instance_id: Optional[str] = None) -> Dict[str, Any]:
         inst = self.get_instance(instance_id)
-        cfg = inst.resolve_agent_config()
-        if not cfg.api_key:
-            return {
-                "ok": False,
-                "mode": cfg.base_url,
-                "model": cfg.model,
-                "message": "当前处于纯本地规则模式（未检测到 API Key）。开启自动决策不会阻断流程。",
-            }
         t0 = time.perf_counter()
-        maker = AgentDecisionMaker(config=cfg)
+        with inst.lock:
+            agent, _ = inst._build_local_agent()
+            probe_plan = inst.config.plan
         probe_actions = [
             LegalAction(
                 choice_id=0,
                 action_type="pick_option",
-                description="Vocal Lesson +30",
+                description="Vo.SPレッスン (+35)",
                 bbox=BoundingBox(xmin=100, ymin=400, xmax=500, ymax=600),
+                payload={"name": "Vo.SPレッスン", "is_sp": True},
             ),
             LegalAction(
                 choice_id=1,
                 action_type="pick_option",
-                description="Rest +20 Stamina",
+                description="休む (+20 体力)",
                 bbox=BoundingBox(xmin=580, ymin=400, xmax=980, ymax=600),
+                payload={"name": "休む", "is_sp": False},
             ),
         ]
-        probe_obs = ScreenObservation(scene_type="produce_schedule", stamina=18, max_stamina=30, plan=inst.config.plan)
-        dec = maker.decide("Scene: produce_schedule | Stamina: 18/30\nLegal Actions:\n[0] Vocal Lesson\n[1] Rest", probe_actions, obs=probe_obs)
+        probe_obs = ScreenObservation(scene_type="produce_schedule", stamina=18, max_stamina=30, plan=probe_plan)
+        dec = agent.decide(prompt="", legal_actions=probe_actions, obs=probe_obs)
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         return {
-            "ok": dec.source == "llm",
+            "ok": True,
+            "engine_mode": inst.config.engine_mode,
             "source": dec.source,
-            "model": cfg.model,
-            "base_url": cfg.base_url,
-            "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
-            "message": f"决策测试完成: source={dec.source}, choice={dec.choice_id}, reason={dec.reason}",
+            "choice_id": dec.choice_id,
+            "latency_ms": elapsed_ms,
+            "message": f"本地离线引擎 ({inst.config.engine_mode}) 自检通过: source={dec.source}, choice={dec.choice_id}, {elapsed_ms}ms | {dec.reason}",
         }
 
     def query_library_cards(
@@ -1395,8 +1366,8 @@ class GakumasWebHandler(BaseHTTPRequestHandler):
             if path == "/api/test-adb":
                 self._send_json(self.manager.test_adb_connection(body))
                 return
-            if path == "/api/test-llm":
-                self._send_json(self.manager.test_llm_connection(body.get("instance_id")))
+            if path == "/api/test-engine":
+                self._send_json(self.manager.test_local_engine(body.get("instance_id")))
                 return
             if path == "/api/hif/select-idol":
                 self._send_json(self.manager.hif.select_idol(body))

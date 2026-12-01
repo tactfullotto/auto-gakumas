@@ -520,3 +520,47 @@ class HeuristicDecisionEngine:
 
 # Compatibility alias
 HeuristicRuleEngine = HeuristicDecisionEngine
+
+
+class LocalDecisionAgent:
+    """100% local, zero-LLM rule & single-action decision agent."""
+
+    def __init__(
+        self,
+        enable_rule_skip: bool = True,
+        fallback_engine: Optional[HeuristicDecisionEngine] = None,
+    ):
+        self.enable_rule_skip = bool(enable_rule_skip)
+        self.fallback_engine = fallback_engine or HeuristicDecisionEngine()
+        self.is_client_available: bool = True
+
+    def reset_session(self) -> None:
+        return None
+
+    def export_session(self) -> Dict[str, Any]:
+        return {}
+
+    def load_session(self, data: Dict[str, Any]) -> bool:
+        return True
+
+    def get_session_stats(self) -> Dict[str, Any]:
+        return {"engine": "heuristic", "turns": 0}
+
+    def decide(
+        self,
+        prompt: str = "",
+        legal_actions: Sequence[LegalAction] = (),
+        obs: Optional[ScreenObservation] = None,
+        **_kwargs: Any,
+    ) -> DecisionResult:
+        t0 = perf_counter()
+        actions_list = list(legal_actions)
+        if self.enable_rule_skip:
+            skip = check_single_legal_action(actions_list)
+            if skip is not None:
+                skip.latency_ms = round((perf_counter() - t0) * 1000.0, 2)
+                return skip
+        result = self.fallback_engine.decide(actions_list, obs)
+        if result.latency_ms <= 0.0:
+            result.latency_ms = round((perf_counter() - t0) * 1000.0, 2)
+        return result

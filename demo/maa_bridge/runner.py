@@ -19,9 +19,10 @@ import numpy as np
 from demo.schemas import BoundingBox, DecisionResult, LegalAction, ScreenObservation
 from demo.core.db import GakumasDB
 from demo.core.idol_guides import resolve_p_idol_id
+from demo.core.rules import has_immediate_card_uses_gain
 from demo.core.tracker import GameStateTracker
 from demo.core.prompt import PromptBuilder
-from demo.agent.client import AgentConfig, AgentDecisionMaker
+from demo.agent.fallback import LocalDecisionAgent
 from demo.maa_bridge.base_controller import BaseController
 from demo.maa_bridge.mock_controller import MockController
 from demo.maa_bridge.adb_controller import AdbController
@@ -116,7 +117,7 @@ class GakumasRunner:
         mode: str = "mock",  # 'mock' | 'adb' | 'win32'
         controller: Optional[BaseController] = None,
         controller_config: Optional[Dict[str, Any]] = None,
-        agent: Optional[AgentDecisionMaker] = None,
+        agent: Optional[Any] = None,
         db: Optional[GakumasDB] = None,
         tracker: Optional[GameStateTracker] = None,
         prompt_builder: Optional[PromptBuilder] = None,
@@ -151,11 +152,11 @@ class GakumasRunner:
         self.plan = plan.lower()
         self.scenario_id = scenario_id
         self.p_idol_id: Optional[int] = p_idol_id
-        self.session_mode: bool = (self.mode != "mock") if session_mode is None else bool(session_mode)
+        self.session_mode: bool = False if session_mode is None else bool(session_mode)
         self.db = db or GakumasDB()
         self.controller_config = controller_config or {}
         self.controller = controller or self._create_controller(self.mode, self.controller_config)
-        self.agent = agent or AgentDecisionMaker(AgentConfig(api_key=None, fallback_on_error=True))
+        self.agent = agent or LocalDecisionAgent()
         if tracker is not None:
             self.tracker = tracker
             if p_idol_id is not None:
@@ -370,7 +371,7 @@ class GakumasRunner:
         logger.info("GakumasRunner stopped.")
 
     def save_checkpoint(self, path: Optional[Union[str, Path]] = None) -> Optional[Path]:
-        """Atomically persist tracker, recognizer fallback state, and LLM session to JSON."""
+        """Atomically persist tracker, recognizer state, and local agent session to JSON."""
         target = Path(path) if path else self.checkpoint_path
         if target is None:
             return None
@@ -410,7 +411,7 @@ class GakumasRunner:
             logger.warning("Failed to write produce library %s: %s", self.loadout_library_path, e)
 
     def load_checkpoint(self, path: Optional[Union[str, Path]] = None) -> bool:
-        """Restore tracker, recognizer state, and LLM session from JSON checkpoint."""
+        """Restore tracker, recognizer state, and local agent session from JSON checkpoint."""
         target = Path(path) if path else self.checkpoint_path
         if target is None or not target.exists():
             return False
@@ -463,7 +464,7 @@ class GakumasRunner:
         )
 
     def reset_produce_session(self, clear_checkpoint: bool = True) -> None:
-        """Reset deck/LLM memory (and optional saved checkpoint) when starting a brand-new Produce run."""
+        """Reset deck/session state (and optional saved checkpoint) when starting a brand-new Produce run."""
         self.tracker.reset(keep_deck=False)
         self.agent.reset_session()
         self._checkpoint_loaded = False
@@ -1675,13 +1676,14 @@ class GakumasRunner:
                         self.controller.click(tap2_xy[0], tap2_xy[1])
                 if click_ok and is_live_ctrl and chosen_action is not None and chosen_action.action_type in ("play_card", "use_drink", "end_turn"):
                     if chosen_action.action_type == "play_card":
-                        dsl_l = (chosen_action.payload.get("dsl_actions") or "").lower()
+                        raw_dsl_act = chosen_action.payload.get("dsl_actions") or ""
+                        dsl_l = raw_dsl_act.lower()
                         is_extra_turn = (
                             "turnsremaining+=" in dsl_l
                             or chosen_action.payload.get("card_id") in (170, 171, 728)
                         )
                         is_continuous_play = (not is_extra_turn) and (
-                            "cardusesremaining+=" in dsl_l
+                            has_immediate_card_uses_gain(raw_dsl_act)
                             or chosen_action.payload.get("card_id") in (755, 756, 757, 758)
                         )
                         # Verify the card actually launched (not swallowed AND not stuck lifted in '選択中' state)
@@ -1780,11 +1782,6 @@ class GakumasRunner:
             else:
                 time.sleep(1.0)
             self._last_heartbeat_ts = time.monotonic()
-
-            # Commit LLM sync snapshot BEFORE applying this step's deck/battle mutations,
-            # so any resulting deck additions/upgrades/generated cards surface cleanly in next turn's delta.
-            if self.session_mode and sync_meta is not None and decision.source == "llm":
-                self.prompt_builder.commit_session_sync(self.tracker, sync_meta)
 
             # Track played/acquired cards & drinks across battle & produce deck
             pending_before = len(self.tracker.pending_top_deck)

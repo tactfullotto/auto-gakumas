@@ -24,7 +24,7 @@
       <div class="brand-badge" aria-hidden="true">G</div>
       <div class="brand-text">
         <span class="brand-name">GakumasMAA</span>
-        <span class="brand-sub">MaaFw × LLM 智能打牌台</span>
+        <span class="brand-sub">MaaFw × 本地离线智能打牌台</span>
       </div>
     </div>
 
@@ -35,7 +35,7 @@
 
     <div class="titlebar-status">
       <span id="header-mode-pill" class="status-chip">MOCK</span>
-      <span id="header-llm-pill" class="status-chip status-chip--accent">LLM 就绪</span>
+      <span id="header-engine-pill" class="status-chip status-chip--accent">本地引擎 · 启发式规则</span>
       <button id="btn-theme-toggle" type="button" class="icon-toggle-btn" aria-label="切换浅色或深色主题">
         <span class="theme-icon-light" aria-hidden="true">☀ 浅色</span>
         <span class="theme-icon-dark" aria-hidden="true">☾ 深色</span>
@@ -674,7 +674,7 @@
       <section id="view-tasks" class="page-view" hidden>
         <div class="view-header-row">
           <h1 class="view-title">任务队列与实时决策台</h1>
-          <p class="view-subtitle">图像识别 → 知识库校验 → 紧凑文本 Prompt → LLM 决策 → MaaFw 点击闭环</p>
+          <p class="view-subtitle">图像识别 → 知识库校验 → 合法动作构建 → 本地离线引擎决策 → MaaFw 点击闭环</p>
         </div>
 
         <!-- Top Configuration Toolbar Card -->
@@ -757,11 +757,10 @@
                 </div>
 
                 <div class="form-row">
-                  <label for="cfg-llm-mode">决策模型来源</label>
-                  <select id="cfg-llm-mode">
-                    <option value="auto_xai">自动 xAI / 环境变量 (grok-build-0.1)</option>
-                    <option value="custom">自定义 OpenAI 兼容接口</option>
-                    <option value="offline">纯本地规则 / 零网络回退</option>
+                  <label for="cfg-engine-mode">本地决策引擎</label>
+                  <select id="cfg-engine-mode">
+                    <option value="heuristic">快速规则引擎（极速演示 / 零外网）</option>
+                    <option value="hybrid">混合决策引擎（PPO + SO-ISMCTS + 领域规则）</option>
                   </select>
                 </div>
 
@@ -821,8 +820,8 @@
 
             <section class="glass-card panel-card panel-card--grow">
               <div class="panel-header">
-                <h2 class="panel-title">任务说明 · 完整上下文 Prompt</h2>
-                <span id="prompt-token-label" class="token-pill token-pill--ok">0 tok · 无上限</span>
+                <h2 class="panel-title">当前观测与状态摘要</h2>
+                <span id="engine-mode-badge" class="token-pill token-pill--ok">纯本地 · 零外网</span>
               </div>
 
               <div id="obs-kpi-grid" class="kpi-grid" aria-label="当前画面关键数值">
@@ -837,7 +836,7 @@
 
               <div id="obs-buffs-row" class="buffs-row" aria-label="当前 Buff"></div>
 
-              <pre id="prompt-preview" class="prompt-code-box" role="region" aria-label="发送给 LLM 的纯文本 Prompt" tabindex="0"><code id="prompt-code">正在等待画面观测...</code></pre>
+              <pre id="prompt-preview" class="prompt-code-box" role="region" aria-label="当前场景观测与状态摘要" tabindex="0"><code id="prompt-code">正在等待画面观测...</code></pre>
             </section>
           </div>
 
@@ -992,7 +991,7 @@
       <section id="view-settings" class="page-view" hidden>
         <div class="view-header-row">
           <h1 class="view-title">连接与系统设置</h1>
-          <p class="view-subtitle">参考 MFAAvalonia SettingsView · 统一配置 ADB 模拟器、Win32 窗口、LLM 接口与外观主题</p>
+          <p class="view-subtitle">参考 MFAAvalonia SettingsView · 统一配置 ADB 模拟器、Win32 窗口、本地离线引擎与外观主题</p>
         </div>
 
         <div class="settings-stack">
@@ -1024,33 +1023,28 @@
           </section>
 
           <section class="glass-card settings-card">
-            <h2>LLM 决策模型与 API 配置</h2>
+            <h2>本地离线决策引擎与自检</h2>
             <div class="settings-grid">
               <div class="form-row">
-                <label for="set-llm-mode">运行策略</label>
-                <select id="set-llm-mode">
-                  <option value="auto_xai">自动读取 xAI Key / 环境变量</option>
-                  <option value="custom">自定义 OpenAI 兼容接口</option>
-                  <option value="offline">纯本地启发式规则模式（零 API 请求）</option>
+                <label for="set-engine-mode">本地决策引擎模式</label>
+                <select id="set-engine-mode">
+                  <option value="heuristic">快速本地启发式规则引擎（毫秒级响应）</option>
+                  <option value="hybrid">本地混合智能体（Maskable PPO + SO-ISMCTS + 规则）</option>
                 </select>
               </div>
               <div class="form-row">
-                <label for="set-llm-base">Base URL</label>
-                <input id="set-llm-base" type="url" placeholder="https://api.x.ai/v1">
+                <label for="set-ppo-episodes">混合引擎 PPO 训练轮数</label>
+                <input id="set-ppo-episodes" type="number" min="16" max="10000" step="100" value="400">
               </div>
               <div class="form-row">
-                <label for="set-llm-model">模型名称 (Model)</label>
-                <input id="set-llm-model" type="text" placeholder="grok-build-0.1">
-              </div>
-              <div class="form-row">
-                <label for="set-llm-key">API Key（留空保持当前配置）</label>
-                <input id="set-llm-key" type="password" autocomplete="off" placeholder="已从环境或本地密钥载入时可留空">
+                <label for="set-ismcts-sims">混合引擎 ISMCTS 模拟次数</label>
+                <input id="set-ismcts-sims" type="number" min="4" max="512" step="8" value="32">
               </div>
             </div>
             <div class="settings-footer-row">
-              <button id="btn-save-llm" type="button" class="btn-secondary">保存 LLM 配置</button>
-              <button id="btn-diag-llm" type="button" class="btn-secondary">发送单次 LLM 决策测试</button>
-              <span id="diag-llm-result" class="muted-note" aria-live="polite"></span>
+              <button id="btn-save-engine" type="button" class="btn-secondary">保存引擎配置</button>
+              <button id="btn-diag-engine" type="button" class="btn-secondary">运行本地决策引擎自检</button>
+              <span id="diag-engine-result" class="muted-note" aria-live="polite"></span>
             </div>
           </section>
 
@@ -1076,9 +1070,9 @@
           </section>
 
           <section class="glass-card settings-card">
-            <h2>关于与只读架构声明</h2>
+            <h2>关于与纯本地只读架构声明</h2>
             <p class="about-text">
-              本前端界面参考 <code>MaaXYZ/MFAAvalonia</code> 的多实例顶部标签页、左侧图标导航栏、三栏式任务队列工作台与 SukiUI 玻璃拟态视觉层次构建；后端直接复用 <code>demo/</code> 下既有 MaaFramework 控制器桥接、<code>PromptBuilder</code>（&lt;800 tokens）及只读本地数据库 <code>gakumas_library.db</code>，保证根目录 <code>cards/</code>、<code>drinks/</code> 与数据库零写入修改。
+              本前端界面参考 <code>MaaXYZ/MFAAvalonia</code> 的多实例顶部标签页、左侧图标导航栏、三栏式任务队列工作台与 SukiUI 玻璃拟态视觉层次构建；后端直接复用 <code>demo/</code> 下既有 MaaFramework 控制器桥接、纯本地 <code>PPO + SO-ISMCTS</code> 与启发式规则决策引擎及只读本地数据库 <code>gakumas_library.db</code>，100% 离线运行（零外部 LLM 请求），保证根目录 <code>cards/</code>、<code>drinks/</code> 与数据库零写入修改。
             </p>
           </section>
         </div>

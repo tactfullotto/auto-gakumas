@@ -28,6 +28,7 @@ from demo.sim.battle_simulator import (
     TurnMultiplierSpec,
     _build_hif_p_items,
     _build_hiro_125_hif_p_items,
+    _build_hiro_140_hif_p_items,
     _build_kanae_164_hif_p_items,
     _build_kanae_165_hif_p_items,
     _build_kanae_166_hif_p_items,
@@ -62,6 +63,7 @@ _KNOWN_STAGE_P_ITEMS: Dict[int, PItemConfig] = {
         + _build_kanae_165_hif_p_items(include_upgraded=True)
         + _build_kanae_166_hif_p_items(include_upgraded=True)
         + _build_tsubame_167_hif_p_items(include_upgraded=True)
+        + _build_hiro_140_hif_p_items(include_upgraded=True)
     )
 }
 _BANNED_DRINK_IDS = frozenset({19})  # #19 初星スペシャル青汁 (banned)
@@ -168,6 +170,11 @@ def build_p_items_from_loadout(
                 return res
             if p_idol_id is not None and int(p_idol_id) == 138:
                 res = [_KNOWN_STAGE_P_ITEMS[422]]
+                if is_r2:
+                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                return res
+            if p_idol_id is not None and int(p_idol_id) == 140:
+                res = [_KNOWN_STAGE_P_ITEMS[442]]
                 if is_r2:
                     res.append(_KNOWN_STAGE_P_ITEMS[429])
                 return res
@@ -412,6 +419,8 @@ def build_live_battle_config(
             fallback_ids = (820, 822, 159, 137, 23)
         elif p_idol_id is not None and int(p_idol_id) == 138:
             fallback_ids = (808, 810, 159, 137, 23)
+        elif p_idol_id is not None and int(p_idol_id) == 140:
+            fallback_ids = (816, 818, 159, 105, 113, 75, 23)
         elif p_idol_id is not None and int(p_idol_id) == 146:
             fallback_ids = (846, 159, 137, 129, 23)
         elif p_idol_id is not None and int(p_idol_id) == 155:
@@ -586,7 +595,7 @@ def build_live_battle_config(
     )
 
 
-_POLICY_DISK_CACHE_VERSION = "v11"
+_POLICY_DISK_CACHE_VERSION = "v12"
 _MAX_POLICY_DISK_CACHE_FILES = 64
 
 
@@ -1165,6 +1174,7 @@ class LiveBattlePlanner:
                     sim.timed_gc_gain_buffs = sim._step_timed_buffs(sim.timed_gc_gain_buffs)
                     sim.timed_gc_addition_buffs = sim._step_timed_buffs(sim.timed_gc_addition_buffs)
                     sim.timed_conc_gain_buffs = sim._step_timed_buffs(sim.timed_conc_gain_buffs)
+                    sim.timed_conc_addition_buffs = sim._step_timed_buffs(sim.timed_conc_addition_buffs)
                     sim.timed_mot_addition_buffs = sim._step_timed_buffs(sim.timed_mot_addition_buffs)
                     sim.timed_mot_gain_buffs = sim._step_timed_buffs(sim.timed_mot_gain_buffs)
                     sim.timed_score_debuffs = sim._step_timed_buffs(sim.timed_score_debuffs)

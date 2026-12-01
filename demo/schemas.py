@@ -113,11 +113,11 @@ class LegalAction(BaseModel):
 
 
 class DecisionResult(BaseModel):
-    """Structured decision output from LLM, rule skip, or heuristic fallback."""
+    """Structured decision output from local PPO+SO-ISMCTS, rule skip, or heuristic engine."""
 
     choice_id: int
     reason: str
-    source: str = "llm"  # 'llm' | 'rule_skip' | 'fallback'
+    source: str = "fallback"  # 'local_ppo_ismcts' | 'local_heuristic' | 'rule_skip' | 'fallback'
     latency_ms: float = 0.0
     prompt_tokens: int = 0
     completion_tokens: int = 0

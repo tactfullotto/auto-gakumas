@@ -369,6 +369,30 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
         "upgrade_pair_id": 520,
         "description": "集中が13以上の場合、メンタルスキルカードを3回使用するごとに、集中+6・元気+5（レッスン内3回）",
     },
+    {
+        "item_id": 442,
+        "name": "すべてを賭けた輝き",
+        "aliases": ("すべてを賭けた輝き",),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 140,
+        "upgraded": False,
+        "upgrade_pair_id": 443,
+        "description": "アイドル固有スキルカード使用後、体力が80%以上の場合、消費体力削減1・スキルカード使用数追加+1・固定体力消費2（レッスン内3回）",
+    },
+    {
+        "item_id": 443,
+        "name": "すべてを賭けた輝き+",
+        "aliases": ("すべてを賭けた輝き+", "すべてを賭けた輝き＋"),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 140,
+        "upgraded": True,
+        "upgrade_pair_id": 442,
+        "description": "アイドル固有スキルカード使用後、体力が80%以上の場合、消費体力削減1・元気+1・スキルカード使用数追加+1・固定体力消費1（レッスン内3回）",
+    },
 ]
 
 
@@ -470,6 +494,8 @@ def match_p_item_by_text(title: str, body: str = "") -> Dict[str, Any]:
         (("パラメータ上昇量減少10%" in norm_body and "集中+2" in norm_body), 518),
         (("メンタルスキルカード" in norm_body and "3回使用" in norm_body and "集中+6" in norm_body and "元気+5" in norm_body), 521),
         (("メンタルスキルカード" in norm_body and "3回使用" in norm_body and "集中+6" in norm_body), 520),
+        (("アイドル固有" in norm_body and "80%" in norm_body and "消費体力削減" in norm_body and ("元気+1" in norm_body or "固定体力消費1" in norm_body)), 443),
+        (("アイドル固有" in norm_body and "80%" in norm_body and ("消費体力削減" in norm_body or "固定体力消費2" in norm_body)), 442),
     )
     for matched_cond, known_id in body_rules:
         if matched_cond:

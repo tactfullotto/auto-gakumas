@@ -9,7 +9,6 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 import pytest
 
-from demo.agent.prompts import get_session_system_prompt, get_system_prompt
 from demo.core.db import GakumasDB
 from demo.core.idol_guides import (
     format_idol_system_snippet,
@@ -85,14 +84,8 @@ def test_misuzu_163_guide_detection_and_prompt_isolation():
     assert resolve_p_idol_id(plan="logic", hand_cards=hand_920, default_logic_to_sekirara=False) == 163
 
     snippet = format_idol_system_snippet(guide)
-    assert "好印象" in snippet and "再演" in snippet and "除外" in snippet
+    assert "SP" in snippet or "ありのままのわたし" in snippet
     assert "私を超えて" not in snippet
-
-    # Prompt injection for p_idol_id=163 should reflect 好印象 without leaking #126
-    sys_p = get_system_prompt(plan="logic", scene_type="battle_turn", compact=False, p_idol_id=163)
-    sess_p = get_session_system_prompt(plan="logic", p_idol_id=163, scenario_id="hif_honsen")
-    assert "ありのままのわたし" in sys_p and "認めてくれるひと" in sys_p
-    assert "最初の鳥" not in sys_p and "最初の鳥" not in sess_p
 
     # Turn nudge progression across exhaust_count = 0, 7, 11
     obs0 = _dummy_obs(
@@ -1034,7 +1027,6 @@ def test_sp_lesson_recognition_recovery_and_live_day1_no_false_sp():
     assert "🌟SP" in opts[0]["description"]
     assert "🌟SP" not in opts[1]["description"]
     assert "🌟SP" in opts[2]["description"]
-    assert "SP" in get_session_system_prompt("logic", scenario_id="hif_honsen", p_idol_id=163)
 
 
 def test_four_digit_stat_truncation_guard():

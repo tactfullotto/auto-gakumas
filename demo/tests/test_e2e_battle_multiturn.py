@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 import pytest
 
-from demo.agent.client import AgentConfig, AgentDecisionMaker
+from demo.agent.fallback import LocalDecisionAgent
 from demo.app import main as app_main
 from demo.core.db import GakumasDB
 from demo.core.prompt import PromptBuilder
@@ -25,7 +25,7 @@ def shared_db():
 
 @pytest.fixture
 def offline_agent():
-    return AgentDecisionMaker(AgentConfig(api_key=None, fallback_on_error=True))
+    return LocalDecisionAgent()
 
 
 def _pick_test_cards(db: GakumasDB, plan: str):
@@ -124,7 +124,7 @@ def test_e2e_limit_count_1_card_blocked_on_subsequent_turn(shared_db):
     )
     ctrl.inject_frame(frame1)
 
-    agent = AgentDecisionMaker(AgentConfig(api_key=None, fallback_on_error=True))
+    agent = LocalDecisionAgent()
     runner = GakumasRunner(
         mode="mock",
         controller=ctrl,
@@ -180,46 +180,6 @@ def test_cli_app_adb_mode_with_fallback(tmp_path):
         "--fresh",
     ])
     assert exit_code == 0
-
-
-def test_live_xai_llm_decision_e2e(shared_db):
-    """Verify live xAI LLM decision integration via AgentConfig.from_env_or_xai()."""
-    cfg = AgentConfig.from_env_or_xai()
-    assert cfg.api_key, "Expected xAI API key from env or c:\\Users\\josha\\.ssh\\XAIapikey.txt"
-    agent = AgentDecisionMaker(cfg)
-
-    cards = _pick_test_cards(shared_db, "sense")
-    drinks = [
-        d for d in shared_db.get_drinks_for_plan("sense")
-        if d.get("icon_path") and Path(d["icon_path"]).exists()
-    ][:1]
-
-    ctrl = MockController(db=shared_db, plan="sense", auto_progress=False)
-    ctrl.set_scenario(
-        "battle_turn",
-        cards=cards,
-        drinks=drinks,
-        turn=1,
-        turns_remaining=8,
-        stamina=30,
-        genki=4,
-        score=100,
-        buffs={"goodConditionTurns": 3},
-    )
-    runner = GakumasRunner(
-        mode="mock",
-        controller=ctrl,
-        agent=agent,
-        db=shared_db,
-        plan="sense",
-    )
-    runner.start()
-    res = runner.run_once()
-    assert res.success is True
-    assert res.decision is not None
-    assert res.decision.source == "llm"
-    assert res.decision.prompt_tokens > 0
-    assert 0 <= res.decision.choice_id < len(res.legal_actions)
 
 
 def test_root_assets_read_only_integrity():

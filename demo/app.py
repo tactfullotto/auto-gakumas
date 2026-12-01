@@ -1,11 +1,12 @@
 """
-Gakumas Dual-Mode Autonomous Decision & Automation Demo Entrypoint.
+Gakumas Local Offline Autonomous Decision & Automation Demo Entrypoint.
 
 Supports:
 - --mode mock : Synthesizes frames from local cards/ & drinks/ assets and runs
-                the full closed loop (vision -> DB -> prompt -> LLM/fallback -> click -> state transition).
+                the full offline closed loop (vision -> DB -> local PPO+ISMCTS/heuristic -> click -> state transition).
 - --mode adb  : Connects to an Android emulator (default 192.168.0.115:5555) via MaaFw / ADB.
 - --mode win32: Attaches to a Windows desktop client window via Win32 GDI/PostMessage.
+- --mode ui   : Starts the MFAAvalonia-style local Web UI workbench.
 """
 
 from __future__ import annotations
@@ -27,7 +28,8 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from demo.agent.client import AgentConfig, AgentDecisionMaker
+from demo.agent.fallback import LocalDecisionAgent
+from demo.agent.local_agent import LocalHybridDecisionAgent
 from demo.core.db import GakumasDB
 from demo.core.prompt import PromptBuilder
 from demo.core.tracker import GameStateTracker
@@ -61,13 +63,6 @@ def _configure_stdio_utf8() -> None:
                 stream.reconfigure(encoding="utf-8", errors="replace")
             except Exception:
                 pass
-
-
-def estimate_token_count(text: str) -> int:
-    """Estimate token count conservatively for mixed CJK/ASCII prompts."""
-    if not text:
-        return 0
-    return max(1, (len(text) + 1) // 2)
 
 
 def build_demo_scenarios(plan: str = "sense") -> List[Dict[str, Any]]:
@@ -119,7 +114,7 @@ def create_configured_simulator(
     db: GakumasDB,
     plan: str,
     controller: BaseController,
-    agent: AgentDecisionMaker,
+    agent: Any,
     tracker: GameStateTracker,
     prompt_builder: PromptBuilder,
     pipeline_path: Optional[Path] = None,
@@ -156,7 +151,7 @@ class GakumasTUIDashboard:
 
     def render_banner(self, mode: str, plans: Sequence[str], endpoint_info: str, pipeline_nodes: int) -> None:
         header = Text()
-        header.append("GAKUMAS DUAL-MODE DECISION & AUTOMATION DEMO\n", style="bold cyan")
+        header.append("GAKUMAS LOCAL OFFLINE DECISION & AUTOMATION DEMO\n", style="bold cyan")
         header.append(f"Mode: {mode.upper()}  |  Plans: {', '.join(plans)}  |  Target: {endpoint_info}  |  Pipeline Nodes: {pipeline_nodes}", style="white")
         self.console.print(Panel(header, border_style="bright_blue", box=box.ROUNDED))
 
@@ -242,22 +237,20 @@ class GakumasTUIDashboard:
         )
 
     def _build_prompt_panel(self, prompt_text: str, legal_actions: Sequence[LegalAction]) -> Panel:
-        est_tokens = estimate_token_count(prompt_text)
         actions_lines = [
             f"[{act.choice_id}] {act.action_type}: {act.description} @ ({act.bbox.xmin},{act.bbox.ymin},{act.bbox.xmax},{act.bbox.ymax})"
             for act in legal_actions
         ]
         actions_block = "\n".join(actions_lines) if actions_lines else "(none)"
         body = Group(
-            Text(f"Estimated Prompt Tokens: ~{est_tokens} (< 800 limit)\n", style="bold"),
-            Text("Prompt Payload", style="bold underline"),
+            Text("Observation Summary", style="bold underline"),
             Text(prompt_text + "\n"),
             Text(f"Legal Actions ({len(legal_actions)})", style="bold underline"),
             Text(actions_block),
         )
         return Panel(
             body,
-            title="[2] Compact Text Prompt & Legal Actions",
+            title="[2] Observation Summary & Legal Actions",
             border_style="magenta",
             box=box.ROUNDED,
         )
@@ -275,8 +268,7 @@ class GakumasTUIDashboard:
                 f"Decision Source: {dec.source}\n"
                 f"Reason         : {dec.reason}\n"
                 f"Click Target   : {click_xy}\n"
-                f"Decision Delay : {dec.latency_ms:.2f} ms (Total Step: {step_result.elapsed_ms:.2f} ms)\n"
-                f"Tokens (In/Out): {dec.prompt_tokens} / {dec.completion_tokens}"
+                f"Decision Delay : {dec.latency_ms:.2f} ms (Total Step: {step_result.elapsed_ms:.2f} ms)"
             )
         return Panel(
             Text(content),
@@ -388,12 +380,13 @@ def run_demo(
     checkpoint_path: Optional[str] = None,
     fresh: bool = False,
     p_idol_id: Optional[int] = None,
+    engine: str = "heuristic",
 ) -> List[Tuple[str, StepResult]]:
-    """Run the dual-mode demo loop and return all executed (plan, StepResult) pairs."""
+    """Run the local offline demo loop and return all executed (plan, StepResult) pairs."""
     resolved_db_path = db_path or str(_PROJECT_ROOT / "gakumas_library.db")
     db = GakumasDB(db_path=resolved_db_path)
     dashboard = GakumasTUIDashboard(console=console)
-    agent = AgentDecisionMaker(AgentConfig.from_env_or_xai())
+    agent: Any = LocalHybridDecisionAgent(db=db) if engine == "hybrid" else LocalDecisionAgent()
 
     plans_to_run = list(ALL_PLANS) if plan.lower() == "all" else [plan.lower()]
     all_records: List[Tuple[str, StepResult]] = []
@@ -462,7 +455,7 @@ def run_demo(
                 prompt_builder=prompt_builder,
                 plan=active_plan,
                 p_idol_id=resolved_pid,
-                session_mode=agent.is_client_available,
+                session_mode=False,
                 checkpoint_path=resolved_ckpt,
                 auto_resume=not fresh,
                 on_prompt_built=_capture_prompt,
@@ -524,6 +517,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--checkpoint", default=None, help="Explicit checkpoint JSON path for interrupt/resume")
     parser.add_argument("--fresh", action="store_true", help="Ignore & clear any saved produce checkpoint")
     parser.add_argument("--p-idol", type=int, default=None, help="Optional P-Idol ID (e.g. 126 for [赤裸々] 十王星南)")
+    parser.add_argument(
+        "--engine",
+        choices=["heuristic", "hybrid"],
+        default="heuristic",
+        help="Local offline decision engine: heuristic (fast rules) or hybrid (PPO + SO-ISMCTS)",
+    )
     return parser
 
 
@@ -550,6 +549,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         checkpoint_path=args.checkpoint,
         fresh=args.fresh,
         p_idol_id=args.p_idol,
+        engine=args.engine,
     )
     return 0 if records and all(r.success for _, r in records) else 1
 
