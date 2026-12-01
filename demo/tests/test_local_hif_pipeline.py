@@ -3029,7 +3029,7 @@ def test_motivation_cost_model_pbrs_and_live_buff_alignment():
 
     db = GakumasDB("gakumas_library.db")
     try:
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 106
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 112
 
         # 1. Explicit live T1 buffs (3/3) must NOT be inflated to 6/6 by 花ロボ(黄) (#436), while buffs=None falls back to 6/6
         p_items = [{"item_id": 436, "canonical_name": "花ロボ(黄)", "mode": "produce"}]
@@ -5672,7 +5672,7 @@ def test_sense_feature_encoder_and_draw_pile_order_invariance():
     from demo.sim.battle_simulator import BattleConfig, HeadlessBattleSimulator, TurnMultiplierSpec, _make_card_config
     from demo.sim.rl_env import GakumasBattleEnv, GakumasFeatureEncoder
 
-    assert GakumasFeatureEncoder.SCALAR_DIMS == 106
+    assert GakumasFeatureEncoder.SCALAR_DIMS == 112
     db = GakumasDB("gakumas_library.db")
     try:
         cfg = BattleConfig(
@@ -12038,7 +12038,7 @@ def test_lilja_141_signatures_and_p_item_upgrade_states():
         assert planner._sim.p_item_mot_counters.get(445, 0) % 5 == 3  # 5 - 2 == 3
 
         env_l = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 106
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 112
         sim_e1 = HeadlessBattleSimulator(cfg_auto, db=db, seed=9)
         sim_e2 = sim_e1.clone()
         sim_e2.draw_pile = list(reversed(sim_e2.draw_pile))
@@ -12327,7 +12327,7 @@ def test_temari_138_signatures_and_p_item_upgrade_states():
         assert rules.should_hold_action(sim_mid, card_cfg=_make_card_config(db, 153), fin_window=2) is False
 
         env_t = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 106
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 112
         sim_e1 = HeadlessBattleSimulator(cfg_auto, db=db, seed=7)
         sim_e2 = sim_e1.clone()
         sim_e2.draw_pile = list(reversed(sim_e2.draw_pile))
@@ -12706,7 +12706,7 @@ def test_sena_155_signatures_extra_turns_and_replay_extra_use():
         assert [it.item_id for it in cfg_plus.p_items if it.mode == "stage"] == [486]
 
         env_s = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 106
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 112
         sim_e1 = HeadlessBattleSimulator(cfg_auto, db=db, seed=5)
         sim_e2 = sim_e1.clone()
         sim_e2.draw_pile = list(reversed(sim_e2.draw_pile))
@@ -12934,7 +12934,7 @@ def test_ume_146_signatures_delayed_burst_and_active_p_item():
         assert [it.item_id for it in cfg_plus.p_items if it.mode == "stage"] == [460]
 
         env_u = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 106
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 112
         env_u.reset(seed=5)
         s1 = env_u.sim.clone()
         s2 = env_u.sim.clone()
@@ -13220,7 +13220,7 @@ def test_hiro_125_buff_cost_p_item_and_full_hp_signature():
         assert [it.item_id for it in cfg_plus.p_items if it.mode == "stage"] == [387]
 
         env_h = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 106
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 112
         env_h.reset(seed=6)
         s1 = env_h.sim.clone()
         s2 = env_h.sim.clone()
@@ -13250,7 +13250,16 @@ def test_hiro_125_buff_cost_p_item_and_full_hp_signature():
         assert m386_b["item_id"] == 386 and m386_b.get("upgraded") is False
 
         assert get_idol_stat_order(125, db=db) == ("vocal", "dance", "visual")
-        assert get_idol_stat_order(26, db=db) == ("visual", "dance", "vocal")
+        assert get_idol_stat_order(26, db=db) == ("vocal", "dance", "visual")
+        assert get_idol_stat_order(8, db=db) == ("vocal", "dance", "visual")
+        # Every P-idol sharing the same character idol_id must resolve identically across all 13 characters
+        rows_pi = db.connection.execute("SELECT id, idol_id FROM p_idols ORDER BY idol_id, id").fetchall()
+        by_char: dict[int, set[tuple[str, str, str]]] = {}
+        for r_pi in rows_pi:
+            by_char.setdefault(int(r_pi["idol_id"]), set()).add(get_idol_stat_order(int(r_pi["id"]), db=db))
+        assert set(range(1, 14)).issubset(by_char.keys())
+        for char_id, orders in by_char.items():
+            assert len(orders) == 1, f"Inconsistent stat orders for idol_id={char_id}: {orders}"
         assert resolve_p_idol_id(plan="logic", deck_ids=[742], default_logic_to_sekirara=False) == 125
         guide_125 = get_p_idol_guide(125)
         assert guide_125 is not None and guide_125.unique_p_item["name"] == "みちなるシグナル"
@@ -13280,6 +13289,334 @@ def test_hiro_125_buff_cost_p_item_and_full_hp_signature():
             p_idol_id=125,
             check_same_card=False,
         ) < 0
+    finally:
+        db.close()
+
+
+def test_gi_effect_buff_independent_of_gi_pct_score_cards():
+    """Verify 好印象強化 (`goodImpressionTurnsEffectBuff`) boosts ONLY end-of-turn Good Impression ticks
+    and never multiplies in-turn `score += goodImpressionTurns * k` (`好印象のXX%分パラメータ上昇`) cards
+    (#742 / #874 / #305), while both work independently.
+    """
+    from demo.sim.battle_simulator import (
+        BattleConfig,
+        HeadlessBattleSimulator,
+        TurnMultiplierSpec,
+        _make_card_config,
+    )
+
+    db = GakumasDB("gakumas_library.db")
+    try:
+        cfg = BattleConfig(
+            scenario_id="hif_honsen",
+            stage_name="gi_eff_indep",
+            p_idol_id=125,
+            idol_name="篠澤 広",
+            plan="logic",
+            idol_stats={"vocal": 2400, "dance": 1800, "visual": 1400},
+            initial_stamina=44,
+            max_stamina=44,
+            total_turns=4,
+            turn_schedule=[TurnMultiplierSpec("Vo", 1.0)] * 4,
+            deck=[_make_card_config(db, 14)] * 12,
+            p_items=[],
+        )
+
+        def _run_sequence(*, with_gi_effect_buff: bool) -> tuple[int, int, int]:
+            sim = HeadlessBattleSimulator(cfg, db=db, seed=1)
+            sim.buffs["goodImpressionTurns"] = 10
+            sim.buffs["motivation"] = 2
+            sim.card_uses_remaining = 4
+            if with_gi_effect_buff:
+                sim.perm_gi_effect_buff = 2.0
+                sim.timed_gi_effect_buffs = [(1.0, 3, False)]  # total_gi_effect_buff() == 3.0 (+300%)
+            sim.hand = [
+                sim._new_instance(_make_card_config(db, 742)),  # 100% HP: +4 GI -> 14; score+=14*3.2 = ceil(44.8) = 45
+                sim._new_instance(_make_card_config(db, 874)),  # cost GI-=4 (10), +ceil(0)=0 GI -> 10; score+=10*2.7 = 27
+                sim._new_instance(_make_card_config(db, 305)),  # registers at:cardUsed { score+=GI*0.5 }
+                sim._new_instance(_make_card_config(db, 299)),  # direct +GI triggers #305: score+=GI*0.5
+            ]
+            sim.play_card(0)
+            s_after_742 = sim.score
+            sim.play_card(0)
+            s_after_874 = sim.score
+            sim.play_card(0)
+            sim.play_card(0)
+            in_turn_total = sim.score
+            sim.card_uses_remaining = 0
+            sim.end_turn()
+            eot_gain = sim.score - in_turn_total
+            return s_after_742, in_turn_total, eot_gain
+
+        s742_0, in_turn_0, eot_0 = _run_sequence(with_gi_effect_buff=False)
+        s742_300, in_turn_300, eot_300 = _run_sequence(with_gi_effect_buff=True)
+
+        assert s742_0 == 45
+        assert s742_300 == s742_0  # 好印象強化 +300% does NOT multiply #742 (320%)
+        assert in_turn_300 == in_turn_0  # Neither #742 nor #874 nor #305 is multiplied by 好印象強化!
+        assert eot_0 > 0
+        assert eot_300 == eot_0 * 4  # End-of-turn Good Impression settlement gets exact (1 + 3.0) = 4x!
+    finally:
+        db.close()
+
+
+def test_sense_kanae_164_165_166_tsubame_167_and_933_mechanics():
+    """Verify updated Sense P-Idols (#164/#165/#166 Kanae, #167 Tsubame) and support card #933/#934."""
+    import pytest
+    from demo.core.idol_guides import get_idol_stat_order, get_p_idol_guide, resolve_p_idol_id
+    from demo.sim.battle_simulator import (
+        BattleConfig,
+        HeadlessBattleSimulator,
+        TurnMultiplierSpec,
+        _build_kanae_164_hif_p_items,
+        _build_kanae_165_hif_p_items,
+        _build_kanae_166_hif_p_items,
+        _build_tsubame_167_hif_p_items,
+        _make_card_config,
+    )
+    from demo.sim.live_battle_planner import LiveBattlePlanner, LiveBattlePlannerConfig, build_live_battle_config
+    from demo.sim.rl_env import GakumasBattleEnv, GakumasFeatureEncoder
+    from demo.vision.loadout_scanner import match_p_item_by_text
+
+    db = GakumasDB("gakumas_library.db")
+    try:
+        # 1. #164 [メタモルフォーゼ] 氷渡 香名江: #512/#513 metamorphosis (支度 -> 披露) + #923/#924 delayed EOT hits
+        cfg_164 = BattleConfig(
+            scenario_id="hif_honsen",
+            stage_name="kanae164",
+            p_idol_id=164,
+            idol_name="氷渡 香名江",
+            plan="sense",
+            idol_stats={"vocal": 1800, "dance": 1400, "visual": 2400},
+            initial_stamina=40,
+            max_stamina=40,
+            total_turns=6,
+            turn_schedule=[TurnMultiplierSpec("Vi", 1.0)] * 6,
+            deck=[_make_card_config(db, 17)] * 12,
+            p_items=_build_kanae_164_hif_p_items(include_upgraded=False),
+        )
+        sim164 = HeadlessBattleSimulator(cfg_164, db=db, seed=1)
+        assert sim164.metamorphosis == "metamorphosisPreparation"
+        assert sim164.buffs["concentration"] == 2  # #512: 1 + 1(支度) = 2
+        assert sim164._compute_final_score_gain(20, apply_sense_mods=False) == 15  # 20 * 0.75
+
+        cfg_513 = BattleConfig(
+            scenario_id="hif_honsen",
+            stage_name="kanae164_513",
+            p_idol_id=164,
+            idol_name="氷渡 香名江",
+            plan="sense",
+            idol_stats={"vocal": 1800, "dance": 1400, "visual": 2400},
+            initial_stamina=40,
+            max_stamina=40,
+            total_turns=6,
+            turn_schedule=[TurnMultiplierSpec("Vi", 1.0)] * 6,
+            deck=[_make_card_config(db, 17)] * 12,
+            p_items=_build_kanae_164_hif_p_items(include_upgraded=True)[1:],
+        )
+        sim513 = HeadlessBattleSimulator(cfg_513, db=db, seed=2)
+        assert sim513.buffs["concentration"] == 2
+        assert sim513.buffs["goodConditionTurns"] == 2  # #513: 1 + 1(支度) = 2
+
+        # Play #924 on T2 (requires conc>=3): conc 2 -> play #17 (+2+1=3 -> conc=5); then #924 (+1 use, immediate 2+conc5=7*0.75=ceil(5.25)=6)
+        sim164.card_uses_remaining = 2
+        sim164.hand = [sim164._new_instance(_make_card_config(db, 17)), sim164._new_instance(_make_card_config(db, 924))]
+        sim164.play_card(0)  # conc: 2 + (2 + 1) = 5 (uses_remaining 2 -> 1)
+        assert sim164.buffs["concentration"] == 5
+        sim164.play_card(0)  # #924 at T1 (turns_elapsed=0, 支度): spends 1 & +1 use -> stays 1; imm score = ceil((2+5)*0.75) = 6
+        assert sim164.score == 6
+        assert sim164.card_uses_remaining == 1
+        sim164.card_uses_remaining = 0
+        sim164.end_turn()  # T1 EOT: delay:0 -> -1, delay:1 -> 0 (neither fires yet! 支度 stays for T2 since turns_elapsed=1 < 3)
+        assert sim164.turn == 2 and sim164.score == 6
+        assert sim164.metamorphosis == "metamorphosisPreparation"
+        sim164.end_turn()  # T2 EOT: 2 hits of (2+5)*0.75=ceil(5.25)=6 => +12 (score=18); T2->T3 transitions turns_elapsed=2
+        assert sim164.turn == 3 and sim164.score == 18
+        sim164.end_turn()  # T3 EOT (turns_elapsed=3 -> after EOT becomes Performance): 3 hits of (2+5)*0.75=6 => +18 (score=36)
+        assert sim164.turn == 4 and sim164.score == 36
+        assert sim164.metamorphosis == "metamorphosisPerformance"
+        # In 披露: score +25%, while conc/gc/pc gain gets -1
+        assert sim164._compute_final_score_gain(20, apply_sense_mods=False) == 25
+        sim164.hand = [sim164._new_instance(_make_card_config(db, 17))]  # concentration+=2 -> 2-1 = +1
+        sim164.play_card(0)
+        assert sim164.buffs["concentration"] == 6
+
+        # LiveBattlePlanner preserves metamorphosis on skip_start_of_stage_stat_items=True without double-granting conc
+        planner164 = LiveBattlePlanner(
+            db=db,
+            cfg=LiveBattlePlannerConfig(ppo_episodes=16, ismcts_simulations=4, policy_cache_dir=None),
+        )
+        tr164 = GameStateTracker(plan="sense", p_idol_id=164, scenario_id="hif_honsen")
+        tr164.set_initial_loadout(p_idol_id=164, plan="sense", deck_ids=[924, 159, 105, 113], p_items=[{"item_id": 512}], db=db)
+        pb164 = PromptBuilder(db=db, compact=False)
+        box_s = BoundingBox(xmin=10, ymin=1000, xmax=160, ymax=1300)
+        obs164 = ScreenObservation(
+            scene_type="battle_turn",
+            plan="sense",
+            scenario_id="hif_honsen",
+            week=8,
+            turn=1,
+            turns_remaining=12,
+            card_uses_remaining=1,
+            stamina=40,
+            max_stamina=40,
+            genki=0,
+            score=0,
+            buffs={"concentration": 2, "goodConditionTurns": 0},
+            cards=[RecognizedCard(card_id=17, name="表情の基本", type="mental", upgraded=False, playable=True, visual_playable=True, bbox=box_s)],
+        )
+        _, acts164 = pb164.build_prompt(obs164, tr164)
+        planner164.decide_battle_action(obs164, acts164, tracker=tr164)
+        assert planner164._battle_cfg is not None and planner164._battle_cfg.skip_start_of_stage_stat_items is True
+        assert planner164._sim is not None
+        assert planner164._sim.buffs["concentration"] == 2
+        assert planner164._sim.metamorphosis == "metamorphosisPreparation"
+
+        # 2. #165 [憧れを抱いて一歩ずつ]: #514/#515 EOT when turnsRemaining<=2 + #925/#926
+        cfg_165 = BattleConfig(
+            scenario_id="hif_honsen",
+            stage_name="kanae165",
+            p_idol_id=165,
+            idol_name="氷渡 香名江",
+            plan="sense",
+            idol_stats={"vocal": 1800, "dance": 1400, "visual": 2400},
+            initial_stamina=40,
+            max_stamina=40,
+            total_turns=3,
+            turn_schedule=[TurnMultiplierSpec("Vi", 1.0)] * 3,
+            deck=[_make_card_config(db, 17)] * 12,
+            p_items=_build_kanae_165_hif_p_items(include_upgraded=True)[1:],  # #515: +5 at rem<=2, limit 2
+        )
+        sim165 = HeadlessBattleSimulator(cfg_165, db=db, seed=1)
+        sim165.hand = [sim165._new_instance(_make_card_config(db, 926))]
+        sim165.play_card(0)  # gc=0->4(fresh), conc=1, pc=0->1(fresh) -> T1 auto-ends (rem=3 -> #515 does NOT fire; fresh flag clears!)
+        assert sim165.turn == 2 and sim165.turns_remaining == 2
+        assert sim165.buffs["goodConditionTurns"] == 4
+        assert sim165.buffs["concentration"] == 1
+        assert sim165.buffs["perfectConditionTurns"] == 1
+        assert sim165.score == 0 and sim165.p_item_trigger_counts[515] == 0
+        sim165.end_turn()  # T2 rem=2 (gc=4, pc=1, conc=1) -> #515 fires! ceil((5+1)*(1+0.5+0.4=1.9)) = 12; EOT ticks gc 4->3, pc 1->0
+        assert sim165.score == 12 and sim165.p_item_trigger_counts[515] == 1
+        sim165.end_turn()  # T3 rem=1 (gc=3, pc=0, conc=1) -> #515 fires 2nd time! (5+1)*1.5 = 9 -> 21
+        assert sim165.score == 21 and sim165.p_item_trigger_counts[515] == 2
+
+        # 3. #166 [学園生活]: #518/#519 scoreDebuff(0.1, 2) covers T1 & T2, expires T3 + #927/#928
+        cfg_166 = BattleConfig(
+            scenario_id="hif_honsen",
+            stage_name="kanae166",
+            p_idol_id=166,
+            idol_name="氷渡 香名江",
+            plan="sense",
+            idol_stats={"vocal": 1800, "dance": 1400, "visual": 2400},
+            initial_stamina=40,
+            max_stamina=40,
+            total_turns=4,
+            turn_schedule=[TurnMultiplierSpec("Vi", 1.0)] * 4,
+            deck=[_make_card_config(db, 17)] * 12,
+            p_items=_build_kanae_166_hif_p_items(include_upgraded=False),  # #518: conc+2, debuff 0.1 for 2T
+        )
+        sim166 = HeadlessBattleSimulator(cfg_166, db=db, seed=1)
+        assert sim166.buffs["concentration"] == 2
+        assert sim166.total_score_debuff() == pytest.approx(0.1)
+        sim166.hand = [sim166._new_instance(_make_card_config(db, 928))]  # score+=3 (+2 conc = 5) * 0.9 = 4.5 -> 5
+        sim166.play_card(0)  # spends last action -> auto-ends T1 (debuff ttl 2->1 -> stays 0.1 for T2)
+        assert sim166.score == 5
+        assert sim166.turn == 2 and sim166.total_score_debuff() == pytest.approx(0.1)
+        assert sim166._compute_final_score_gain(10, apply_sense_mods=False) == 9
+        sim166.end_turn()  # T2->T3: #928 fires 2 hits of (3+2)*0.9=5 -> +10 (score=15); debuff expires at EOT!
+        assert sim166.turn == 3 and sim166.score == 15
+        assert sim166.total_score_debuff() == pytest.approx(0.0)
+
+        # 4. #167 [アンバランス] 雨夜 燕 + #933/#934 勝たしてもらうで！
+        cfg_167 = BattleConfig(
+            scenario_id="hif_honsen",
+            stage_name="tsubame167",
+            p_idol_id=167,
+            idol_name="雨夜 燕",
+            plan="sense",
+            idol_stats={"vocal": 1800, "dance": 2400, "visual": 1400},
+            initial_stamina=40,
+            max_stamina=40,
+            total_turns=6,
+            turn_schedule=[TurnMultiplierSpec("Da", 1.0)] * 6,
+            deck=[_make_card_config(db, 17)] * 12,
+            p_items=_build_tsubame_167_hif_p_items(include_upgraded=True)[1:],  # #521: conc>=13, 3 mental -> +6 conc, +5 genki
+        )
+        sim167 = HeadlessBattleSimulator(cfg_167, db=db, seed=1)
+        sim167.buffs["concentration"] = 8
+        sim167.card_uses_remaining = 8
+        sim167.hand = [
+            sim167._new_instance(_make_card_config(db, 933)),  # #933: +5 conc -> 13 (pre_cost was 8 < 13 -> not counted for #521!)
+            sim167._new_instance(_make_card_config(db, 930)),  # #930: M #1 at pre_cost conc=13 -> count=1/3; +1 use
+            sim167._new_instance(_make_card_config(db, 111)),  # #111: M #2 (gc+3, delta<7 -> no #930 trigger!; +4 conc -> 17; #933 M#2 -> +10% conc buff 2T!)
+            sim167._new_instance(_make_card_config(db, 113)),  # #113: M #3 at conc>=13 -> #521 procs (+6*1.1=7 conc + 5 genki); #113 adds +7 gc -> delta>=7 -> #930 triggers (+6 gc, -1 conc)!
+        ]
+        sim167.play_card(0)  # #933: conc 8->13; #521 counter stays 0
+        assert sim167.buffs["concentration"] == 13
+        assert sim167.p_item_mental_conc_counters[521] == 0
+        sim167.play_card(0)  # #930: conc >=13 -> #521 cnt=1; #933 cnt=1 (no buff yet)
+        assert sim167.p_item_mental_conc_counters[521] == 1
+        assert sim167.total_conc_gain_buff() == pytest.approx(0.0)
+        sim167.play_card(0)  # #111: pre_cost mentalCardUsed (#521 cnt=2; #933 cnt=2 -> setConcentrationBuff(0.1, 2)); then processCard adds ceil(4*1.1)=5 conc -> 18 & gc+=3 (<7)
+        assert sim167.p_item_mental_conc_counters[521] == 2
+        assert sim167.total_conc_gain_buff() == pytest.approx(0.1)
+        assert sim167.buffs["goodConditionTurns"] == 3
+        assert sim167.buffs["concentration"] == 18
+        sim167.play_card(0)  # #113: pre_cost mentalCardUsed #521 procs! conc += ceil(6*1.1)=7 -> 25, genki += 5; then #113 adds gc+7 -> #930 procs (+6 gc, -1 conc -> conc=24, gc=3+7+6=16)
+        assert sim167.p_item_trigger_counts[521] == 1
+        assert sim167.genki == 5
+        assert sim167.buffs["goodConditionTurns"] == 16
+        assert sim167.buffs["concentration"] == 24
+
+        # Verify #933 fires 3 times total (M#2, M#4, M#6) and #930 can fire twice max
+        sim167.hand = [sim167._new_instance(_make_card_config(db, 113)), sim167._new_instance(_make_card_config(db, 113)), sim167._new_instance(_make_card_config(db, 17)), sim167._new_instance(_make_card_config(db, 17))]
+        sim167.play_card(0)  # M#4 (#933 2/3 -> buff 0.2), #930 proc 2/2 (+7+6=13 gc, -1 conc)
+        sim167.play_card(0)  # M#5 (#930 exhausted 2/2 -> only +7 gc)
+        assert sim167.buffs["goodConditionTurns"] == 16 + 13 + 7
+        sim167.play_card(0)  # M#6 (#933 3/3 -> buff 0.3)
+        sim167.play_card(0)  # M#7 -> stays 0.3 (still 3/3)
+        assert sim167.total_conc_gain_buff() == pytest.approx(0.3)
+
+        # 5. Encoder 112 dims, order-invariance, stat order, OCR matching, guides & resolve_p_idol_id
+        cfg_live167 = build_live_battle_config(
+            db=db,
+            deck_card_ids=[930, 934, 113, 159],
+            equipped_p_items=None,
+            p_idol_id=167,
+            plan="sense",
+            scenario_id="hif_honsen",
+            total_turns=12,
+        )
+        assert [it.item_id for it in cfg_live167.p_items if it.mode == "stage"] == [520, 429]
+        env_s = GakumasBattleEnv(cfg_live167, db=db)
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 112
+        env_s.reset(seed=7)
+        s_a = env_s.sim.clone()
+        s_b = env_s.sim.clone()
+        s_b.draw_pile.reverse()
+        fa = env_s.encoder.encode(s_a)
+        fb = env_s.encoder.encode(s_b)
+        assert np.allclose(fa[: GakumasFeatureEncoder.SCALAR_DIMS], fb[: GakumasFeatureEncoder.SCALAR_DIMS])
+
+        assert match_p_item_by_text("なにかが変わる予感", "")["item_id"] == 512
+        assert match_p_item_by_text("なにかが変わる予感+", "")["item_id"] == 513
+        assert match_p_item_by_text("???", "メタモルフォーゼ（支度）・集中+1・好調1ターン")["item_id"] == 513
+        assert match_p_item_by_text("お返しの髪飾り", "")["item_id"] == 514
+        assert match_p_item_by_text("???", "残り2ターン以内のターン終了時、パラメータ+5")["item_id"] == 515
+        assert match_p_item_by_text("従者の必需品+", "")["item_id"] == 519
+        assert match_p_item_by_text("???", "パラメータ上昇量減少10% 集中+2")["item_id"] == 518
+        assert match_p_item_by_text("乖離する美学", "")["item_id"] == 520
+        assert match_p_item_by_text("???", "メンタルスキルカードを3回使用するごとに集中+6・元気+5")["item_id"] == 521
+
+        for kanae_pid in (164, 165, 166):
+            assert get_idol_stat_order(kanae_pid, db=db) == ("visual", "vocal", "dance")
+            assert get_p_idol_guide(kanae_pid) is not None
+        assert get_idol_stat_order(167, db=db) == ("dance", "vocal", "visual")
+        assert get_p_idol_guide(167) is not None
+        assert resolve_p_idol_id(plan="sense", deck_ids=[924]) == 164
+        assert resolve_p_idol_id(plan="sense", deck_ids=[926]) == 165
+        assert resolve_p_idol_id(plan="sense", deck_ids=[928]) == 166
+        assert resolve_p_idol_id(plan="sense", deck_ids=[930]) == 167
     finally:
         db.close()
 

@@ -28,10 +28,14 @@ from demo.sim.battle_simulator import (
     TurnMultiplierSpec,
     _build_hif_p_items,
     _build_hiro_125_hif_p_items,
+    _build_kanae_164_hif_p_items,
+    _build_kanae_165_hif_p_items,
+    _build_kanae_166_hif_p_items,
     _build_lilja_141_hif_p_items,
     _build_sena_155_hif_p_items,
     _build_sense_hif_p_items,
     _build_temari_138_hif_p_items,
+    _build_tsubame_167_hif_p_items,
     _build_ume_136_hif_p_items,
     _build_ume_146_hif_p_items,
     _make_card_config,
@@ -54,6 +58,10 @@ _KNOWN_STAGE_P_ITEMS: Dict[int, PItemConfig] = {
         + _build_temari_138_hif_p_items(include_upgraded=True)
         + _build_sena_155_hif_p_items(include_upgraded=True)
         + _build_ume_146_hif_p_items(include_upgraded=True)
+        + _build_kanae_164_hif_p_items(include_upgraded=True)
+        + _build_kanae_165_hif_p_items(include_upgraded=True)
+        + _build_kanae_166_hif_p_items(include_upgraded=True)
+        + _build_tsubame_167_hif_p_items(include_upgraded=True)
     )
 }
 _BANNED_DRINK_IDS = frozenset({19})  # #19 初星スペシャル青汁 (banned)
@@ -170,6 +178,26 @@ def build_p_items_from_loadout(
                 return res
             if p_idol_id is not None and int(p_idol_id) == 155:
                 res = [_KNOWN_STAGE_P_ITEMS[485]]
+                if is_r2:
+                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                return res
+            if p_idol_id is not None and int(p_idol_id) == 164:
+                res = [_KNOWN_STAGE_P_ITEMS[512]]
+                if is_r2:
+                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                return res
+            if p_idol_id is not None and int(p_idol_id) == 165:
+                res = [_KNOWN_STAGE_P_ITEMS[514]]
+                if is_r2:
+                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                return res
+            if p_idol_id is not None and int(p_idol_id) == 166:
+                res = [_KNOWN_STAGE_P_ITEMS[518]]
+                if is_r2:
+                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                return res
+            if p_idol_id is not None and int(p_idol_id) == 167:
+                res = [_KNOWN_STAGE_P_ITEMS[520]]
                 if is_r2:
                     res.append(_KNOWN_STAGE_P_ITEMS[429])
                 return res
@@ -388,6 +416,14 @@ def build_live_battle_config(
             fallback_ids = (846, 159, 137, 129, 23)
         elif p_idol_id is not None and int(p_idol_id) == 155:
             fallback_ids = (872, 874, 159, 137, 23)
+        elif p_idol_id is not None and int(p_idol_id) == 164:
+            fallback_ids = (924, 159, 105, 113, 75, 23)
+        elif p_idol_id is not None and int(p_idol_id) == 165:
+            fallback_ids = (926, 159, 105, 113, 75, 23)
+        elif p_idol_id is not None and int(p_idol_id) == 166:
+            fallback_ids = (928, 159, 105, 113, 75, 23)
+        elif p_idol_id is not None and int(p_idol_id) == 167:
+            fallback_ids = (930, 159, 105, 113, 75, 23)
         else:
             fallback_ids = (812, 814, 159, 105, 113, 75, 23) if plan_l == "sense" else (920, 922, 159, 129, 127, 137, 23)
         for fallback_cid in fallback_ids:
@@ -550,7 +586,7 @@ def build_live_battle_config(
     )
 
 
-_POLICY_DISK_CACHE_VERSION = "v10"
+_POLICY_DISK_CACHE_VERSION = "v11"
 _MAX_POLICY_DISK_CACHE_FILES = 64
 
 
@@ -1131,12 +1167,23 @@ class LiveBattlePlanner:
                     sim.timed_conc_gain_buffs = sim._step_timed_buffs(sim.timed_conc_gain_buffs)
                     sim.timed_mot_addition_buffs = sim._step_timed_buffs(sim.timed_mot_addition_buffs)
                     sim.timed_mot_gain_buffs = sim._step_timed_buffs(sim.timed_mot_gain_buffs)
+                    sim.timed_score_debuffs = sim._step_timed_buffs(sim.timed_score_debuffs)
             sim.turn_cards_used = 0
             sim.fresh_turn_stat_buffs.clear()
         sim.in_unfresh_phase = False
         sim.turn = actual_turn
         sim.turns_elapsed = max(0, actual_turn - 1)
         sim.turns_remaining = live_rem
+        if sim.config is not None and any(
+            it.mode == "stage" and bool(getattr(it, "after_start_of_stage_metamorphosis", False))
+            for it in (sim.config.p_items or ())
+        ):
+            half_t = max(1, int(sim.config.total_turns or self._battle_initial_turns or 12) // 2)
+            sim.metamorphosis = (
+                "metamorphosisPerformance"
+                if sim.turns_elapsed >= half_t
+                else "metamorphosisPreparation"
+            )
         sim.stamina = max(0, int(obs.stamina))
         sim.max_stamina = max(1, int(obs.max_stamina))
         live_g = max(0, int(obs.genki))
@@ -1283,6 +1330,18 @@ class LiveBattlePlanner:
                 if 1 <= rem_cnt <= n_req_m:
                     cur_m = int(sim.p_item_mot_counters.get(stage_mot_item.item_id, 0) or 0)
                     sim.p_item_mot_counters[stage_mot_item.item_id] = (cur_m // n_req_m) * n_req_m + (n_req_m - rem_cnt)
+            stage_mental_conc_item = next(
+                (
+                    it for it in (sim.config.p_items or ())
+                    if it.mode == "stage" and int(getattr(it, "trigger_every_n_mental_cards", 0) or 0) > 0
+                ),
+                None,
+            )
+            if stage_mental_conc_item is not None:
+                n_req_mc = int(stage_mental_conc_item.trigger_every_n_mental_cards)
+                if 1 <= rem_cnt <= n_req_mc:
+                    cur_mc = int(sim.p_item_mental_conc_counters.get(stage_mental_conc_item.item_id, 0) or 0)
+                    sim.p_item_mental_conc_counters[stage_mental_conc_item.item_id] = (cur_mc // n_req_mc) * n_req_mc + (n_req_mc - rem_cnt)
 
         # Strictly conserve existing CardInstances while matching live hand to obs.cards
         if obs.cards:

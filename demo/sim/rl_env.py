@@ -355,7 +355,7 @@ class GakumasActionCodec:
 class GakumasFeatureEncoder:
     """Strictly information-set-safe state encoder (invariant to draw_pile order)."""
 
-    SCALAR_DIMS = 17 + 22 + 29 + 8 + 7 + 7 + 5 + 5 + 3 + 3
+    SCALAR_DIMS = 17 + 22 + 29 + 8 + 7 + 7 + 5 + 5 + 3 + 3 + 6
 
     def __init__(self, codec: GakumasActionCodec):
         self.codec = codec
@@ -802,6 +802,38 @@ class GakumasFeatureEncoder:
         )
         obs[idx + 2] = min(10.0, float(buff_cost_procs)) / 10.0
         idx += 3
+
+        # 3i. New Sense idols (#164/#166/#167 氷渡香名江・雨夜燕: Metamorphosis, ScoreDebuff, #520/#521, #929/#930) (6 dims)
+        tsubame167_item_rem = 0
+        tsubame167_parity = 0.0
+        mc_counters = getattr(sim, "p_item_mental_conc_counters", None) or {}
+        for it in (sim.config.p_items or ()):
+            n_mc = int(getattr(it, "trigger_every_n_mental_cards", 0) or 0)
+            if it.mode == "stage" and n_mc > 0:
+                lim = it.max_triggers if it.max_triggers is not None else 3
+                rem_t = max(0, lim - int(sim.p_item_trigger_counts.get(it.item_id, 0) or 0))
+                tsubame167_item_rem += rem_t
+                if rem_t > 0:
+                    cur_mc = int(mc_counters.get(it.item_id, 0) or 0) % n_mc
+                    tsubame167_parity = max(tsubame167_parity, float(cur_mc) / float(max(1, n_mc - 1)))
+        c929_recasts_left = 0.0
+        for tr in sim.triggers:
+            if tr.limit is not None and tr.triggers_count >= tr.limit:
+                continue
+            if tr.ttl is not None and tr.ttl < 0:
+                continue
+            owner = all_inst.get(tr.owner_uid)
+            if owner is not None and owner.cfg.base_id == 929 and tr.phase == "goodConditionTurnsIncreased" and tr.limit is not None:
+                c929_recasts_left = max(c929_recasts_left, float(tr.limit - tr.triggers_count))
+
+        meta_state = getattr(sim, "metamorphosis", "none")
+        obs[idx] = 1.0 if meta_state == "metamorphosisPreparation" else 0.0
+        obs[idx + 1] = 1.0 if meta_state == "metamorphosisPerformance" else 0.0
+        obs[idx + 2] = min(1.0, float(sim.total_score_debuff()))
+        obs[idx + 3] = min(3.0, float(tsubame167_item_rem)) / 3.0
+        obs[idx + 4] = tsubame167_parity
+        obs[idx + 5] = min(2.0, float(c929_recasts_left)) / 2.0
+        idx += 6
 
         # 4. Drink counts
         for dr in sim.available_drinks:

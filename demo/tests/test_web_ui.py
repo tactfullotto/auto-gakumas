@@ -246,12 +246,12 @@ def test_hif_catalog_and_idol_selection(web_server):
     assert js_status == 200
     assert b"/api/hif/catalog" in js_bytes
 
-    # H.I.F catalog exposes 3 professions, 165 P-Idols, P-items, and memory catalog
+    # H.I.F catalog exposes 3 professions, 168 P-Idols, P-items, and memory catalog
     c_status, _, c_raw = _get_bytes(f"{base_url}/api/hif/catalog")
     assert c_status == 200
     cat = json.loads(c_raw.decode("utf-8"))
     assert set(cat["plans"].keys()) == {"sense", "logic", "anomaly"}
-    assert len(cat["p_idols"]) == 165
+    assert len(cat["p_idols"]) == 168
     assert any(p["icon_url"] for p in cat["p_idols"])
     assert len(cat["p_items"]) >= 8
     mem_cat = cat["memory_catalog"]
@@ -536,7 +536,7 @@ def test_full_library_card_pool_and_card_customizations_roundtrip(web_server):
     assert sw_res["state"]["p_items"][0]["canonical_name"] == "夢を創るステッキ+"
     assert sw_res["state"]["p_items"][0].get("upgraded") is True
 
-    # 6. Selecting #141 [ガラクタロード] 葛城リーリヤ seeds Vo > Da > Vi stats, #820 & #822 signature cards,
+    # 6. Selecting #141 [ガラクタロード] 葛城リーリヤ seeds Vi > Da > Vo stats, #820 & #822 signature cards,
     #    and un-upgraded 強い意志の輝き (445) paired with 強い意志の輝き+ (446) in catalog for manual toggle
     assert 445 in p_items_cat and 446 in p_items_cat
     assert p_items_cat[445]["upgrade_pair_id"] == 446 and p_items_cat[445]["upgraded"] is False
@@ -545,7 +545,7 @@ def test_full_library_card_pool_and_card_customizations_roundtrip(web_server):
     lil_st, lil_res = _post_json(f"{base_url}/api/hif/select-idol", {"p_idol_id": 141, "auto_seed_signature": True})
     assert lil_st == 200
     l_stats = lil_res["state"]["idol_stats"]
-    assert l_stats["vocal"] > l_stats["dance"] > l_stats["visual"]
+    assert l_stats["visual"] > l_stats["dance"] > l_stats["vocal"]
     l_deck = set(int(c) for c in lil_res["state"]["deck_ids"])
     assert {820, 822}.issubset(l_deck)
     l_items = lil_res["state"]["p_items"]
@@ -559,7 +559,7 @@ def test_full_library_card_pool_and_card_customizations_roundtrip(web_server):
     assert l_sw_res["state"]["p_items"][0]["canonical_name"] == "強い意志の輝き+"
     assert l_sw_res["state"]["p_items"][0].get("upgraded") is True
 
-    # 7. Selecting #138 [ガラクタロード] 月村手毬 seeds Vo > Vi > Da stats, #808 & #810 signature cards,
+    # 7. Selecting #138 [ガラクタロード] 月村手毬 seeds Vo > Da > Vi stats, #808 & #810 signature cards,
     #    and un-upgraded 太陽を超える輝き (422) paired with 太陽を超える輝き+ (423) in catalog for manual toggle
     assert 422 in p_items_cat and 423 in p_items_cat
     assert p_items_cat[422]["upgrade_pair_id"] == 423 and p_items_cat[422]["upgraded"] is False
@@ -568,7 +568,7 @@ def test_full_library_card_pool_and_card_customizations_roundtrip(web_server):
     tem_st, tem_res = _post_json(f"{base_url}/api/hif/select-idol", {"p_idol_id": 138, "auto_seed_signature": True})
     assert tem_st == 200
     t_stats = tem_res["state"]["idol_stats"]
-    assert t_stats["vocal"] > t_stats["visual"] > t_stats["dance"]
+    assert t_stats["vocal"] > t_stats["dance"] > t_stats["visual"]
     t_deck = set(int(c) for c in tem_res["state"]["deck_ids"])
     assert {808, 810}.issubset(t_deck)
     t_items = tem_res["state"]["p_items"]
@@ -582,7 +582,7 @@ def test_full_library_card_pool_and_card_customizations_roundtrip(web_server):
     assert t_sw_res["state"]["p_items"][0]["canonical_name"] == "太陽を超える輝き+"
     assert t_sw_res["state"]["p_items"][0].get("upgraded") is True
 
-    # 8. Selecting #155 [ガラクタロード] 十王星南 seeds Vo > Vi > Da stats, #872 & #874 signature cards,
+    # 8. Selecting #155 [ガラクタロード] 十王星南 seeds Vi > Vo > Da stats, #872 & #874 signature cards,
     #    and un-upgraded 頂点の輝き (485) paired with 頂点の輝き+ (486) in catalog for manual toggle
     assert 485 in p_items_cat and 486 in p_items_cat
     assert p_items_cat[485]["upgrade_pair_id"] == 486 and p_items_cat[485]["upgraded"] is False
@@ -591,7 +591,7 @@ def test_full_library_card_pool_and_card_customizations_roundtrip(web_server):
     sena2_st, sena2_res = _post_json(f"{base_url}/api/hif/select-idol", {"p_idol_id": 155, "auto_seed_signature": True})
     assert sena2_st == 200
     s2_stats = sena2_res["state"]["idol_stats"]
-    assert s2_stats["vocal"] > s2_stats["visual"] > s2_stats["dance"]
+    assert s2_stats["visual"] > s2_stats["vocal"] > s2_stats["dance"]
     s2_deck = set(int(c) for c in sena2_res["state"]["deck_ids"])
     assert {872, 874}.issubset(s2_deck)
     s2_items = sena2_res["state"]["p_items"]
@@ -650,6 +650,33 @@ def test_full_library_card_pool_and_card_customizations_roundtrip(web_server):
     assert int(h_sw_res["state"]["p_items"][0]["item_id"]) == 387
     assert h_sw_res["state"]["p_items"][0]["canonical_name"] == "みちなるシグナル+"
     assert h_sw_res["state"]["p_items"][0].get("upgraded") is True
+
+    # 11. Selecting new Sense P-Idols #164/#165/#166 (氷渡 香名江: Vi > Vo > Da) & #167 (雨夜 燕: Da > Vo > Vi)
+    #     and toggling their P-item upgrade pairs (#512<->#513, #514<->#515, #518<->#519, #520<->#521)
+    for base_iid, plus_iid, pid, expected_sig, is_kanae in (
+        (512, 513, 164, 924, True),
+        (514, 515, 165, 926, True),
+        (518, 519, 166, 928, True),
+        (520, 521, 167, 930, False),
+    ):
+        assert base_iid in p_items_cat and plus_iid in p_items_cat
+        assert p_items_cat[base_iid]["upgrade_pair_id"] == plus_iid and p_items_cat[base_iid]["upgraded"] is False
+        assert p_items_cat[plus_iid]["upgrade_pair_id"] == base_iid and p_items_cat[plus_iid]["upgraded"] is True
+
+        st_s, res_s = _post_json(f"{base_url}/api/hif/select-idol", {"p_idol_id": pid, "auto_seed_signature": True})
+        assert st_s == 200
+        s_stats = res_s["state"]["idol_stats"]
+        if is_kanae:
+            assert s_stats["visual"] > s_stats["vocal"] > s_stats["dance"]
+        else:
+            assert s_stats["dance"] > s_stats["vocal"] > s_stats["visual"]
+        assert expected_sig in {int(c) for c in res_s["state"]["deck_ids"]}
+        assert int(res_s["state"]["p_items"][0]["item_id"]) == base_iid
+
+        sw_st, sw_res = _post_json(f"{base_url}/api/hif/loadout", {"p_items": [p_items_cat[plus_iid]]})
+        assert sw_st == 200
+        assert int(sw_res["state"]["p_items"][0]["item_id"]) == plus_iid
+        assert sw_res["state"]["p_items"][0].get("upgraded") is True
 
 
 def test_unlimited_preferences_and_pref_search_filters(web_server):

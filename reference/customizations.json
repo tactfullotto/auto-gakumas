@@ -1064,7 +1064,7 @@
   {
     "id": 24,
     "alias": "halfCostTurns1",
-    "name": "消費軽減+",
+    "name": "消費体力減少+",
     "type": "buff",
     "prices": [
       70
@@ -1109,7 +1109,7 @@
   {
     "id": 58,
     "alias": "halfCostTurns2",
-    "name": "消費軽減+",
+    "name": "消費体力減少+",
     "type": "buff",
     "prices": [
       40,
@@ -1177,7 +1177,7 @@
   {
     "id": 74,
     "alias": "halfCostTurns3",
-    "name": "消費軽減+",
+    "name": "消費体力減少+",
     "type": "buff",
     "prices": [
       40,

@@ -495,7 +495,7 @@
     "limit": 1,
     "contestPower": 3,
     "hidden": false,
-    "description": "強気に変更\nパラメータ+3（2回）\n[成長]強気効果のスキルカード使用後、このスキルカードのパラメータ値増加+10・コスト値増加+1（レッスン中2回）\nレッスン中1回 重複不可",
+    "description": "強気に変更\nパラメータ+3（2回）\n成長：強気効果のスキルカード使用後、自身のパラメータ値増加+10・コスト値増加+1（2回まで）\nレッスン中1回 重複不可",
     "dsl": {
       "conditions": "",
       "cost": "cost-=6",
@@ -654,7 +654,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": "強気に変更\nパラメータ+6（2回）\n[成長]強気効果のスキルカード使用後、このスキルカードのパラメータ値増加+15・コスト値増加+1（レッスン中2回）\nレッスン中1回 重複不可",
+    "description": "強気に変更\nパラメータ+6（2回）\n成長：強気効果のスキルカード使用後、自身のパラメータ値増加+15・コスト値増加+1（2回まで）\nレッスン中1回 重複不可",
     "dsl": {
       "conditions": "",
       "cost": "cost-=6",
@@ -1435,7 +1435,7 @@
     "limit": 1,
     "contestPower": 3,
     "hidden": false,
-    "description": "全力になった回数が1回以上の場合、使用可\nパラメータ+20\n成長：全力になった時、このスキルカードのパラメータ上昇回数増加+1（レッスン中4回）\n重複不可 レッスン中1回",
+    "description": "全力になった回数が1回以上の場合、使用可\nパラメータ+20\n成長：全力になった時、自身のパラメータ上昇回数増加+1（4回まで）\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "if:fullPowerTimes>=1",
       "cost": "cost-=3",
@@ -1575,7 +1575,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": "全力になった回数が1回以上の場合、使用可\nパラメータ+25\n成長：全力になった時、このスキルカードのパラメータ上昇回数増加+1（レッスン中4回）\n重複不可 レッスン中1回",
+    "description": "全力になった回数が1回以上の場合、使用可\nパラメータ+25\n成長：全力になった時、自身のパラメータ上昇回数増加+1（4回まで）\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "if:fullPowerTimes>=1",
       "cost": "cost-=2",
@@ -2213,7 +2213,7 @@
     "id": 494,
     "baseId": 494,
     "upgradedId": 495,
-    "name": "受け取ってくれる?",
+    "name": "受け取ってくれる？",
     "rarity": "SSR",
     "type": "mental",
     "plan": "anomaly",
@@ -2353,7 +2353,7 @@
     "id": 495,
     "baseId": 494,
     "upgradedId": null,
-    "name": "受け取ってくれる?+",
+    "name": "受け取ってくれる？+",
     "rarity": "SSR",
     "type": "mental",
     "plan": "anomaly",
@@ -2493,7 +2493,7 @@
     "id": 504,
     "baseId": 504,
     "upgradedId": 505,
-    "name": "おてつき注意!",
+    "name": "おてつき注意！",
     "rarity": "SSR",
     "type": "active",
     "plan": "anomaly",
@@ -2605,7 +2605,7 @@
     "id": 505,
     "baseId": 504,
     "upgradedId": null,
-    "name": "おてつき注意!+",
+    "name": "おてつき注意！+",
     "rarity": "SSR",
     "type": "active",
     "plan": "anomaly",
@@ -3392,7 +3392,7 @@
     "limit": 1,
     "contestPower": 3,
     "hidden": false,
-    "description": "全力値+2\n次のターン、パラメータ+8（このレッスン中に増加した全力値の300%分、パラメータ上昇量増加）\n重複不可 レッスン中1回",
+    "description": "全力値+2\n次のターン、パラメータ+8（累積全力値の300%分、パラメータ上昇量増加）\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=7",
@@ -3521,7 +3521,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": "全力値+5\n次のターン、パラメータ+8（このレッスン中に増加した全力値の300%分、パラメータ上昇量増加）\n重複不可 レッスン中1回",
+    "description": "全力値+5\n次のターン、パラメータ+8（累積全力値の300%分、パラメータ上昇量増加）\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=6",
@@ -4107,7 +4107,7 @@
     "limit": 1,
     "contestPower": 3,
     "hidden": false,
-    "description": "全力値+1\n以降、ターン開始時、温存の場合、のんびりに変更\n重複不可 レッスン中1回",
+    "description": "全力値+1\n以降、ターン開始後、温存の場合、のんびりに変更\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=5",
@@ -4227,7 +4227,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": "全力値+3\n以降、ターン開始時、温存の場合、のんびりに変更\n重複不可 レッスン中1回",
+    "description": "全力値+3\n以降、ターン開始後、温存の場合、のんびりに変更\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=5",
@@ -4347,7 +4347,7 @@
     "limit": 1,
     "contestPower": 3,
     "hidden": false,
-    "description": "レッスン開始時手札に入る\n温存に変更\n以降、ターン開始時、温存の場合、のんびりに変更\n重複不可 レッスン中1回",
+    "description": "レッスン開始時手札に入る\n温存に変更\n以降、ターン開始後、温存の場合、のんびりに変更\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=6",
@@ -4469,7 +4469,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": "レッスン開始時手札に入る\n温存に変更\n以降、ターン開始時、温存の場合、のんびりに変更\n重複不可 レッスン中1回",
+    "description": "レッスン開始時手札に入る\n温存に変更\n以降、ターン開始後、温存の場合、のんびりに変更\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=3",
@@ -4591,7 +4591,7 @@
     "limit": 1,
     "contestPower": 3,
     "hidden": false,
-    "description": "レッスン開始時手札に入る\n全力値+2\n全力効果のスキルカードのパラメータ値増加+4\n以降、ターン開始時、温存の場合、のんびりに変更\n重複不可 レッスン中1回",
+    "description": "レッスン開始時手札に入る\n全力値+2\n全力効果のスキルカードのパラメータ値増加+4\n以降、ターン開始後、温存の場合、のんびりに変更\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=7",
@@ -4737,7 +4737,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": "レッスン開始時手札に入る\n全力値+3\n全力効果のスキルカードのパラメータ値増加+9\n以降、ターン開始時、温存の場合、のんびりに変更\n重複不可 レッスン中1回",
+    "description": "レッスン開始時手札に入る\n全力値+3\n全力効果のスキルカードのパラメータ値増加+9\n以降、ターン開始後、温存の場合、のんびりに変更\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=7",
@@ -11707,7 +11707,7 @@
     "limit": 1,
     "contestPower": 3,
     "hidden": false,
-    "description": "全力値消費2\nこのレッスン中の累計全力値が10以上の場合、使用可\n強気に変更\n体力回復4\nこのターンのターン終了時、熱意延長（1ターン）\n再演：ターン開始時、自身を再使用（1回まで・ターン内1回まで）\n重複不可 レッスン中1回",
+    "description": "全力値消費2\nこのレッスン中の累計全力値が10以上の場合、使用可\n強気に変更\n体力回復4\nこのターンのターン終了時、熱意延長（1ターン）\n再演：ターン開始後、自身を再使用（1回まで・ターン内1回まで）\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "if:cumulativeFullPowerCharge>=10",
       "cost": "fullPowerCharge-=2",
@@ -11905,7 +11905,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": "全力値消費2\nこのレッスン中の累計全力値が10以上の場合、使用可\n強気に変更\n体力回復7\nこのターンのターン終了時、熱意延長（1ターン）\n再演：ターン開始時、自身を再使用（1回まで・ターン内1回まで）\n重複不可 レッスン中1回",
+    "description": "全力値消費2\nこのレッスン中の累計全力値が10以上の場合、使用可\n強気に変更\n体力回復7\nこのターンのターン終了時、熱意延長（1ターン）\n再演：ターン開始後、自身を再使用（1回まで・ターン内1回まで）\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "if:cumulativeFullPowerCharge>=10",
       "cost": "fullPowerCharge-=2",
@@ -12993,6 +12993,493 @@
       "iconVariants": {},
       "repoIcon": "cards/anomaly/signature/images/icons/918.png",
       "repoDetails": "cards/anomaly/signature/images/details/918.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 931,
+    "baseId": 931,
+    "upgradedId": 932,
+    "name": "噛み合わないプライド",
+    "rarity": "SSR",
+    "type": "active",
+    "plan": "anomaly",
+    "planZh": "异常",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": false,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 168,
+    "pIdol": {
+      "id": 168,
+      "idolId": 4,
+      "idolName": "有村 麻央",
+      "title": "アンバランス",
+      "rarity": "SSR",
+      "plan": "anomaly",
+      "planZh": "异常",
+      "recommendedEffect": "strength"
+    },
+    "relatedPIdolId": 168,
+    "relatedPIdol": {
+      "id": 168,
+      "idolId": 4,
+      "idolName": "有村 麻央",
+      "title": "アンバランス",
+      "rarity": "SSR",
+      "plan": "anomaly",
+      "planZh": "异常",
+      "recommendedEffect": "strength"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 3,
+    "hidden": false,
+    "description": "強気に変更\nパラメータ+8\n温存の場合、スキルカードを引く\n成長：全力になった時、自身のパラメータ上昇回数増加+1・パラメータ値増加+10（1回まで）\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "cost-=4",
+      "actions": "setStance(strength); score+=8; if:isPreservation { drawCard }",
+      "effects": "at:stanceChanged { if:isFullPower { target:this { g.scoreTimes+=1; g.score+=10 } }; limit:1 }"
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 4
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "call",
+              "name": "setStance",
+              "target": null,
+              "args": [
+                {
+                  "type": "identifier",
+                  "name": "strength"
+                }
+              ]
+            },
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 8
+              }
+            }
+          ]
+        },
+        {
+          "conditions": [
+            {
+              "type": "identifier",
+              "name": "isPreservation"
+            }
+          ],
+          "actions": [
+            {
+              "type": "identifier",
+              "name": "drawCard"
+            }
+          ]
+        }
+      ],
+      "effects": [
+        {
+          "phase": "stanceChanged",
+          "conditions": [
+            {
+              "type": "identifier",
+              "name": "isFullPower"
+            }
+          ],
+          "targets": [
+            "this"
+          ],
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "g.scoreTimes",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "g.score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 10
+              }
+            }
+          ],
+          "limit": 1
+        }
+      ]
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/931.png",
+      "details": "images/details/931.png",
+      "iconVariants": {},
+      "repoIcon": "cards/anomaly/signature/images/icons/931.png",
+      "repoDetails": "cards/anomaly/signature/images/details/931.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 932,
+    "baseId": 931,
+    "upgradedId": null,
+    "name": "噛み合わないプライド+",
+    "rarity": "SSR",
+    "type": "active",
+    "plan": "anomaly",
+    "planZh": "异常",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": true,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 168,
+    "pIdol": {
+      "id": 168,
+      "idolId": 4,
+      "idolName": "有村 麻央",
+      "title": "アンバランス",
+      "rarity": "SSR",
+      "plan": "anomaly",
+      "planZh": "异常",
+      "recommendedEffect": "strength"
+    },
+    "relatedPIdolId": 168,
+    "relatedPIdol": {
+      "id": 168,
+      "idolId": 4,
+      "idolName": "有村 麻央",
+      "title": "アンバランス",
+      "rarity": "SSR",
+      "plan": "anomaly",
+      "planZh": "异常",
+      "recommendedEffect": "strength"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 15,
+    "hidden": false,
+    "description": "強気に変更\nパラメータ+13\n温存の場合、スキルカードを引く\n成長：全力になった時、自身のパラメータ上昇回数増加+1・パラメータ値増加+15（1回まで）\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "cost-=4",
+      "actions": "setStance(strength); score+=13; if:isPreservation { drawCard }",
+      "effects": "at:stanceChanged { if:isFullPower { target:this { g.scoreTimes+=1; g.score+=15 } }; limit:1 }"
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 4
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "call",
+              "name": "setStance",
+              "target": null,
+              "args": [
+                {
+                  "type": "identifier",
+                  "name": "strength"
+                }
+              ]
+            },
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 13
+              }
+            }
+          ]
+        },
+        {
+          "conditions": [
+            {
+              "type": "identifier",
+              "name": "isPreservation"
+            }
+          ],
+          "actions": [
+            {
+              "type": "identifier",
+              "name": "drawCard"
+            }
+          ]
+        }
+      ],
+      "effects": [
+        {
+          "phase": "stanceChanged",
+          "conditions": [
+            {
+              "type": "identifier",
+              "name": "isFullPower"
+            }
+          ],
+          "targets": [
+            "this"
+          ],
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "g.scoreTimes",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "g.score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 15
+              }
+            }
+          ],
+          "limit": 1
+        }
+      ]
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/932.png",
+      "details": "images/details/932.png",
+      "iconVariants": {},
+      "repoIcon": "cards/anomaly/signature/images/icons/932.png",
+      "repoDetails": "cards/anomaly/signature/images/details/932.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 935,
+    "baseId": 935,
+    "upgradedId": null,
+    "name": "恩に報いる一番星",
+    "rarity": "L",
+    "type": "mental",
+    "plan": "anomaly",
+    "planZh": "异常",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": false,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 147,
+    "pIdol": {
+      "id": 147,
+      "idolId": 13,
+      "idolName": "雨夜 燕",
+      "title": "クライアイ",
+      "rarity": "SSR",
+      "plan": "anomaly",
+      "planZh": "异常",
+      "recommendedEffect": "fullPower"
+    },
+    "relatedPIdolId": 147,
+    "relatedPIdol": {
+      "id": 147,
+      "idolId": 13,
+      "idolName": "雨夜 燕",
+      "title": "クライアイ",
+      "rarity": "SSR",
+      "plan": "anomaly",
+      "planZh": "异常",
+      "recommendedEffect": "fullPower"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 3,
+    "hidden": false,
+    "description": null,
+    "dsl": {
+      "conditions": "",
+      "cost": "cost-=0",
+      "actions": "cardUsesRemaining+=1; at:stanceChanged { if:isFullPower & fullPowerCharge>=10 { target:selectUpto[!removed](2) { g.scoreTimes+=1; g.score+=10; g.staminaCost-=5 } }; limit:1 }",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 0
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cardUsesRemaining",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            }
+          ]
+        },
+        {
+          "phase": "stanceChanged",
+          "conditions": [
+            {
+              "type": "binary",
+              "op": "&",
+              "left": {
+                "type": "identifier",
+                "name": "isFullPower"
+              },
+              "right": {
+                "type": "comparison",
+                "op": ">=",
+                "left": {
+                  "type": "identifier",
+                  "name": "fullPowerCharge"
+                },
+                "right": {
+                  "type": "number",
+                  "value": 10
+                }
+              }
+            }
+          ],
+          "targets": [
+            {
+              "type": "call",
+              "name": "selectUpto",
+              "target": {
+                "type": "unary",
+                "op": "!",
+                "operand": {
+                  "type": "identifier",
+                  "name": "removed"
+                }
+              },
+              "args": [
+                {
+                  "type": "number",
+                  "value": 2
+                }
+              ]
+            }
+          ],
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "g.scoreTimes",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "g.score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 10
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "g.staminaCost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 5
+              }
+            }
+          ],
+          "limit": 1
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/935.png",
+      "details": "images/details/935.png",
+      "iconVariants": {},
+      "repoIcon": "cards/anomaly/signature/images/icons/935.png",
+      "repoDetails": "cards/anomaly/signature/images/details/935.png",
       "repoIconVariants": {}
     }
   }

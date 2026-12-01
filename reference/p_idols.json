@@ -1648,5 +1648,35 @@
     "plan": "sense",
     "planZh": "感性",
     "recommendedEffect": "goodConditionTurns"
+  },
+  {
+    "id": 166,
+    "idolId": 15,
+    "idolName": "氷渡 香名江",
+    "title": "学園生活",
+    "rarity": "R",
+    "plan": "sense",
+    "planZh": "感性",
+    "recommendedEffect": "concentration"
+  },
+  {
+    "id": 167,
+    "idolId": 13,
+    "idolName": "雨夜 燕",
+    "title": "アンバランス",
+    "rarity": "SSR",
+    "plan": "sense",
+    "planZh": "感性",
+    "recommendedEffect": "concentration"
+  },
+  {
+    "id": 168,
+    "idolId": 4,
+    "idolName": "有村 麻央",
+    "title": "アンバランス",
+    "rarity": "SSR",
+    "plan": "anomaly",
+    "planZh": "异常",
+    "recommendedEffect": "strength"
   }
 ]

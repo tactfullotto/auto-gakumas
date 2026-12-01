@@ -719,12 +719,13 @@ _MICHINARU_HIRO_GUIDE = PIdolGuide(
         "《みちなるシグナル(+)》开场压血 80%（换取开局护盾与干劲），随后无论用 #741/#742《心が跳ねるままに(+)》、#96/#97《みんな大好き(+)》（耗干劲）、还是 #138/#139《ゆめみごこち(+)》（耗好印象），"
         "只要费用消耗好印象或干劲即触发回血 20% + 永久好印象强化 +10%（无次数上限！）。",
         "【满血线与低血期节奏】前4次强化状态消耗把体力从 9 抬回 44 (100%)：低于 80% 时优先用低费过牌/耗状态组件稳步回血并叠加好印象与干劲；"
-        "满血后《心が跳ねるままに(+)》每次兼顾 +4 好印象 + 抽2 + 320% 高倍爆发，同时推进好印象强化雪球。",
+        "满血后《心が跳ねるままに(+)》每次兼顾 +4 好印象 + 抽2 + 320% 高倍爆发，同时推进好印象强化雪球。"
+        "（机制说明：#386/#387 赋予的「好印象强化 +10%」仅加成回合末好印象自动结算得分，与《心が跳ねるままに(+)》满血 220%/320% 等『好印象×XX%参数上升』相互独立、互不乘算。）",
     ),
     battle_pacing_rules=(
         "开局由于最大体力被扣 80%（留约 20% 血 + 7/8 护盾 + 4/5 干劲），优先补盾护血并多选消耗干劲/好印象的组件（#741/#742、#96/#97、#138/#139）以最快触发 4 次回血 20% 与 40%+ 永续好印象强化。",
         "#741/#742 在 50%/80%/100% 血线分档增益，满血后配合高好印象与《びしっとキメ顔+》《オトメゴコロ+》能循环打出高额直伤与回合末多倍收割。",
-        "[みちなるひろがる] 篠澤 広 本卡育成属性顺位为 Vo(28.0%) > Da(24.5%) > Vi(10.0%)（区别于常规光景广 Vi > Da > Vo）。",
+        "篠澤 広全版本属性顺位统一为 Vo > Da > Vi。",
     ),
     drink_synergies=(
         "特製ハツボシエキス(#25)：配满血后的《心が跳ねるままに+》或《びしっとキメ顔+》打双倍 320% 爆发。",
@@ -740,10 +741,10 @@ _MICHINARU_HIRO_GUIDE = PIdolGuide(
         97: "★T0免费Active+触发强化消耗+(A+·耗2干劲·+1使用数)·白嫖#386/#387回血+强化",
         138: "★T0免费干劲+消耗2好印象触发#386/#387(M·+1使用数)",
         139: "★T0免费干劲+消耗1好印象触发#386/#387(M+·+1使用数)",
-        777: "★T0好印象核心爆发(A·限1)·吃满#386/#387叠层好印象强化",
-        778: "★T0好印象核心爆发+(A+·限1)·吃满#386/#387叠层好印象强化",
-        304: "★T0核心持续伤(+1使用数·A·限1)·吃高好印象强化",
-        305: "★T0核心持续伤+(+1使用数·A+·限1)·吃高好印象强化",
+        777: "★T0好印象核心爆发(A·限1)·赋予3T好印象强化+200%(回合末结算)且后续直接加好印象追伤100%",
+        778: "★T0好印象核心爆发+(A+·限1)·赋予4T好印象强化+200%(回合末结算)且后续直接加好印象追伤100%",
+        304: "★T0核心持续伤(+1使用数·A·限1)·出牌按当前好印象×30%直伤(独立于回合末好印象强化)",
+        305: "★T0核心持续伤+(+1使用数·A+·限1)·出牌按当前好印象×50%直伤(独立于回合末好印象强化)",
         298: "★T0免费好印象卡(M·+1使用数)",
         299: "★T0免费好印象卡+(M+·+1使用数)",
         126: "★T1M卡追加好印象(M·限1)",
@@ -771,6 +772,206 @@ _MICHINARU_HIRO_GUIDE = PIdolGuide(
 )
 
 
+_METAMORPHOSIS_KANAE_GUIDE = PIdolGuide(
+    p_idol_id=164,
+    idol_name="氷渡 香名江",
+    title="メタモルフォーゼ",
+    rarity="SSR",
+    plan="sense",
+    recommended_effect="concentration",
+    source_urls=("https://seesaawiki.jp/gakumasu/",),
+    unique_p_item={
+        "name": "なにかが変わる予感",
+        "trigger": "开场（afterStartOfStage，限1次）：激活『メタモルフォーゼ（支度）』，并在前半回合结束时自动切换为『披露』",
+        "effect": (
+            "『支度』（前半回合）：集中+1、开场+1（强化+为好调+1），每次直接/间接获取集中/好调/绝好调时额外+1，"
+            "参数得分-25%；『披露』（后半回合）：参数得分+25%，获取集中/好调/绝好调时额外-1。"
+        ),
+    },
+    signature_cards=(
+        "#923/#924 柔らかな光の中で / +(Active·限1·需集中>=3·+1使用数): 消费5(4)；"
+        "强化+即时+2分；下回合末(T+1)造成2段各+2基础分，再下回合末(T+2)造成3段各+2基础分，吃全额集中加成！",
+    ),
+    core_mechanics=(
+        "【核心循环：前半『支度』疯狂叠集中/好调 -> 后半『披露』+25% 得分倍率多段爆分】"
+        "前半回合每次加集中/好调/绝好调都额外+1（哪怕小卡也多叠1点集中与1回合好调），但得分-25%应专注养引擎；"
+        "过半后自动进入『披露』获得永久+25%参数加成，配合高集中+多段主动卡与《柔らかな光の中で(+)》5段预约伤害爆发。",
+    ),
+    battle_pacing_rules=(
+        "前半『支度』优先高频出『集中』『好調』『絶好調』M/A 卡（《表情の基本》《静かな意志》《大声援》《演出計画》），借+1加成快速拉高集中与好调。",
+        "中后盘凑齐集中>=3且算好T+1/T+2已进入后半高倍率/『披露』阶段再交《柔らかな光の中で(+)》，让2+3共5段伤害吃满『披露』+25%与高集中。",
+        "氷渡 香名江全版本属性顺位统一为 Vi > Vo > Da。",
+    ),
+    drink_synergies=(
+        "初星ホエイプロテイン / ビタミン剤：前半助推好调/集中叠层，后半配多段主动卡与《国民的アイドル》冲刺上限。",
+    ),
+    anti_synergies=(
+        "后半『披露』期+1点数值卡会因额外-1归零，尽量在前『支度』期完成核心叠层，末盘专注多段大招。",
+    ),
+    recommended_cards={
+        923: "★164固有(A·限1·+1使用数·需集中>=3)·T+1两段/T+2三段全额吃集中",
+        924: "★164固有+(A+·限1·+1使用数·需集中>=3)·降费且即时+2分",
+        933: "★Sense强力辅助SSR(M·限1)·集中+5且每2张M卡赋予集中+10%(2T,限3次)",
+        934: "★Sense强力辅助SSR+(M+·限1)·低费集中+5且每2张M卡集中+10%",
+        106: "★绝好调3T+每张Active回固定元气(M)",
+        111: "★集中+4&好调+3(M+)",
+        158: "★+1使用数&护盾过牌(M·限1)",
+        159: "★+1使用数&全手牌强化(M+·限1)",
+        162: "★下张效果翻倍+1使用数(M·限1)",
+        163: "★下张效果翻倍+1使用数+元气8(M+·限1)",
+        301: "★至高エンタメ+(A+·+1抽·Active联动)",
+        785: "★Legend强力终结技(A)",
+        786: "★Legend绝好调连击引擎(A)",
+    },
+    recommended_card_names={
+        "柔らかな光の中で": "★164固有(A·限1·+1使用数)·T+1两段/T+2三段多段爆发",
+        "勝たしてもらうで！": "★集中+5且每2张M卡赋予集中+10%",
+        "国民的アイドル": "★效果翻倍核心",
+    },
+    caution_cards={},
+    caution_card_names={},
+)
+
+
+_AKOGARE_KANAE_GUIDE = PIdolGuide(
+    p_idol_id=165,
+    idol_name="氷渡 香名江",
+    title="憧れを抱いて一歩ずつ",
+    rarity="SR",
+    plan="sense",
+    recommended_effect="goodConditionTurns",
+    source_urls=("https://seesaawiki.jp/gakumasu/",),
+    unique_p_item={
+        "name": "お返しの髪飾り",
+        "trigger": "剩余回合 <= 2 的回合结束时（限2次）",
+        "effect": "额外获得参数+3（强化+ `#515` 为+5），享受当前集中/好调/绝好调与属性倍率加成。",
+    },
+    signature_cards=(
+        "#925/#926 忠義を胸に / +(Mental·限1): 消耗4(1)；好調+4回合、集中+1、絶好調+1回合。",
+    ),
+    core_mechanics=(
+        "【好調+絶好調双修节奏】固有《忠義を胸に(+)》一次兼顾好调4T+集中1+绝好调1T，配合P道具『お返しの髪飾り(+)』在最后2回合末稳定自动补2发带倍率追伤。",
+    ),
+    battle_pacing_rules=(
+        "前中期叠稳好调与集中，保留好调层数跨入最后2回合以让『お返しの髪飾り(+)』两次回合末追伤吃满好调+绝好调+高属性倍率。",
+        "氷渡 香名江全版本属性顺位统一为 Vi > Vo > Da。",
+    ),
+    drink_synergies=("初星ホエイプロテイン / センブリソーダ：助推好调持续覆盖终盘。",),
+    anti_synergies=("避免好调断档导致最后2回合P道具追伤失去好调加成。",),
+    recommended_cards={
+        925: "★165固有(M·限1)·好调4T+集中1+绝好调1T",
+        926: "★165固有+(M+·限1)·1费启动好调4T+集中1+绝好调1T",
+        105: "★大声援+(M+·好调+4&元气8)",
+        106: "★演出計画(M·绝好调3T)",
+        113: "★始まりの合図+(M+·好调+7)",
+        159: "★アイドル魂+(M+·+1使用数&全强化)",
+        163: "★国民的アイドル+(M+·双倍核心)",
+        886: "★なりきりデビル+(M+·好调每次获得+2)",
+    },
+    recommended_card_names={"忠義を胸に": "★165固有·好调4T+集中1+绝好调1T"},
+    caution_cards={},
+    caution_card_names={},
+)
+
+
+_GAKUEN_KANAE_GUIDE = PIdolGuide(
+    p_idol_id=166,
+    idol_name="氷渡 香名江",
+    title="学園生活",
+    rarity="R",
+    plan="sense",
+    recommended_effect="concentration",
+    source_urls=("https://seesaawiki.jp/gakumasu/",),
+    unique_p_item={
+        "name": "従者の必需品",
+        "trigger": "开场（afterStartOfStage，限1次）",
+        "effect": "集中+2（强化+ `#519` 为+3），并在第1~2回合附加パラメータ上昇量減少10%（2回合）。",
+    },
+    signature_cards=(
+        "#927/#928 一途な従者 / +(Active·限1): 消耗5(2)；立即+3分，并在下回合末(T+1)造成2段各+3基础分，吃集中加成。",
+    ),
+    core_mechanics=(
+        "【开局集中抢启动 -> 避开前2回合-10%减伤期】开局自带集中+2/+3，第1~2回合优先出M卡拉集中/好调，《一途な従者(+)》留待第3回合起打出以吃满多段收益。",
+    ),
+    battle_pacing_rules=(
+        "T1~T2专注垫集中与好调（避开-10%参数减伤窗口）；T3起打出主力多段Active与《一途な従者(+)》。",
+        "氷渡 香名江全版本属性顺位统一为 Vi > Vo > Da。",
+    ),
+    drink_synergies=("センブリソーダ / プロテイン：提升初期叠集中速度。",),
+    anti_synergies=("前2回合带有-10%参数减伤debuff，非必要不急于第1~2回合交出限1核心输出大招。",),
+    recommended_cards={
+        927: "★166固有(A·限1)·即时+3且T+1两段各+3分",
+        928: "★166固有+(A+·限1)·2费高性价比三段输出",
+        933: "★集中+5&每2张M卡集中+10%(M)",
+        934: "★集中+5&每2张M卡集中+10%(M+)",
+        111: "★静かな意志+(M+·集中+4&好调+3)",
+        159: "★アイドル魂+(M+)",
+        163: "★国民的アイドル+(M+)",
+    },
+    recommended_card_names={"一途な従者": "★166固有·T+1双段追击"},
+    caution_cards={},
+    caution_card_names={},
+)
+
+
+_UNBALANCE_TSUBAME_GUIDE = PIdolGuide(
+    p_idol_id=167,
+    idol_name="雨夜 燕",
+    title="アンバランス",
+    rarity="SSR",
+    plan="sense",
+    recommended_effect="concentration",
+    source_urls=("https://seesaawiki.jp/gakumasu/",),
+    unique_p_item={
+        "name": "乖離する美学",
+        "trigger": "当前集中 >= 13 时，每使用 3 张メンタル(Mental)卡（限3次）",
+        "effect": "集中+6（不视作直接增加）；强化+ `#521` 额外元気+5。",
+    },
+    signature_cards=(
+        "#929/#930 噛み合わない理屈 / +(Mental·限1·红血-3/-1·+1使用数): "
+        "后续2次以内，当通过直接效果单次增加好调 >= 7 时，自动追加好调+6回合、集中-1。",
+    ),
+    core_mechanics=(
+        "【核心循环：堆满集中>=13激活M卡被动 -> #929/#930 抓『单次+7好调』直接触发+6好调雪球】"
+        "开局先通过《勝たしてもらうで！(+)》《静かな意志+》《情熱ターン+》迅速突破集中 13 门槛，"
+        "随后靠频繁打出 M 卡每 3 张回滚 +6 集中；打出《噛み合わない理屈(+)》后用《始まりの合図+》(+7)、《大声援+》配《なりきりデビル+》等单次>=7直加触发2次+6好调！",
+    ),
+    battle_pacing_rules=(
+        "优先保证集中尽快达到 13（使用卡片前的快照集中>=13才会计入『乖離する美学』3张M卡计数！）。",
+        "手牌同时有《噛み合わない理屈(+)》和《始まりの合図+》(+7)时，务必【先打《噛み合わない理屈(+)》】(+1使用数，不耗行动点)，紧接着出单次>=7直接加好调卡立刻兑现 +6 好调。",
+        "雨夜 燕全版本属性顺位统一为 Da > Vo > Vi。",
+    ),
+    drink_synergies=(
+        "初星ホエイプロテイン / 厳選ミックスジュース：速拉集中破13线；搭配好调直接加层道具更佳。",
+    ),
+    anti_synergies=(
+        "《噛み合わない理屈(+)》每次触发好调追加时会扣1点集中，注意在集中刚好卡13边线时别因-1掉出13门槛。",
+    ),
+    recommended_cards={
+        929: "★167固有(M·限1·+1使用数·红血-3)·单次直接好调>=7触发2次+6好调(-1集中)",
+        930: "★167固有+(M+·限1·+1使用数·红血-1)·低血费触发大好调连携",
+        933: "★167最佳拍档SSR(M·限1)·集中+5且每2张M卡集中+10%(加速破13线&垫M卡数)",
+        934: "★167最佳拍档SSR+(M+·限1)·1费+5集中&M卡10%叠加",
+        112: "★始まりの合図(M·+5；配好调加算或强化可直接破7触发#929)",
+        113: "★始まりの合図+(M+·直接好调+7! 完美单卡触发#929/#930的>=7门槛)",
+        885: "★なりきりデビル(M·直加好调+2/T,让+5直加破7)",
+        886: "★なりきりデビル+(M+·直加好调+2×3T)",
+        111: "★静かな意志+(M+·集中+4&好调+3)",
+        159: "★アイドル魂+(M+·+1使用数&全手牌强化)",
+        163: "★国民的アイドル+(M+·双倍核心)",
+        722: "★Legend完全無欠(M·+25%好调&集中且抽2)",
+        785: "★Legend舞台の支配者(A·高倍好调+集中终结技)",
+    },
+    recommended_card_names={
+        "噛み合わない理屈": "★167固有(+1使用数)·单次好调+7触发+6好调",
+        "勝たしてもらうで！": "★+5集中且每2张M卡集中+10%(破13线神器)",
+        "始まりの合図": "★直接好调+7触发#929/#930核心",
+    },
+    caution_cards={},
+    caution_card_names={},
+)
+
+
 P_IDOL_GUIDE_REGISTRY: Dict[int, PIdolGuide] = {
     _SEKIRARA_SENA_GUIDE.p_idol_id: _SEKIRARA_SENA_GUIDE,
     _GARAKUTA_MISUZU_GUIDE.p_idol_id: _GARAKUTA_MISUZU_GUIDE,
@@ -780,28 +981,29 @@ P_IDOL_GUIDE_REGISTRY: Dict[int, PIdolGuide] = {
     _GARAKUTA_SENA_GUIDE.p_idol_id: _GARAKUTA_SENA_GUIDE,
     _GMW_UME_GUIDE.p_idol_id: _GMW_UME_GUIDE,
     _MICHINARU_HIRO_GUIDE.p_idol_id: _MICHINARU_HIRO_GUIDE,
+    _METAMORPHOSIS_KANAE_GUIDE.p_idol_id: _METAMORPHOSIS_KANAE_GUIDE,
+    _AKOGARE_KANAE_GUIDE.p_idol_id: _AKOGARE_KANAE_GUIDE,
+    _GAKUEN_KANAE_GUIDE.p_idol_id: _GAKUEN_KANAE_GUIDE,
+    _UNBALANCE_TSUBAME_GUIDE.p_idol_id: _UNBALANCE_TSUBAME_GUIDE,
 }
 
 # Authoritative per-idol 3D stat specialty order: (primary, secondary, tertiary) from high -> low.
-# Keyed by `p_idols.idol_id` (character ID).
+# Keyed by `p_idols.idol_id` (character ID); every P-Idol version of the same character shares the same order.
 IDOL_STAT_SPECIALTY_ORDER: Dict[int, Tuple[str, str, str]] = {
-    1: ("vocal", "dance", "visual"),    # 花海 咲季: Vo -> Da -> Vi
-    2: ("vocal", "visual", "dance"),    # 月村 手毬: Vo -> Vi -> Da
+    1: ("visual", "dance", "vocal"),    # 花海 咲季: Vi -> Da -> Vo
+    2: ("vocal", "dance", "visual"),    # 月村 手毬: Vo -> Da -> Vi
     3: ("dance", "visual", "vocal"),    # 藤田 ことね: Da -> Vi -> Vo
-    4: ("visual", "vocal", "dance"),    # 有村 麻央: Vi -> Vo -> Da
-    5: ("vocal", "dance", "visual"),    # 葛城 リーリヤ: Vo -> Da -> Vi
-    6: ("vocal", "visual", "dance"),    # 倉本 千奈: Vo -> Vi -> Da
+    4: ("vocal", "visual", "dance"),    # 有村 麻央: Vo -> Vi -> Da
+    5: ("visual", "dance", "vocal"),    # 葛城 リーリヤ: Vi -> Da -> Vo
+    6: ("dance", "visual", "vocal"),    # 倉本 千奈: Da -> Vi -> Vo
     7: ("dance", "visual", "vocal"),    # 紫雲 清夏: Da -> Vi -> Vo
-    8: ("visual", "dance", "vocal"),    # 篠澤 広: Vi -> Da -> Vo
+    8: ("vocal", "dance", "visual"),    # 篠澤 広: Vo -> Da -> Vi
     9: ("visual", "dance", "vocal"),    # 姫崎 莉波: Vi -> Da -> Vo
     10: ("dance", "vocal", "visual"),   # 花海 佑芽: Da -> Vo -> Vi
-    11: ("vocal", "visual", "dance"),   # 十王 星南: Vo -> Vi -> Da
+    11: ("visual", "vocal", "dance"),   # 十王 星南: Vi -> Vo -> Da
     12: ("vocal", "visual", "dance"),   # 秦谷 美鈴: Vo -> Vi -> Da
-    13: ("vocal", "dance", "visual"),   # 雨夜 燕: Vo -> Da -> Vi
-}
-
-P_IDOL_STAT_SPECIALTY_OVERRIDES: Dict[int, Tuple[str, str, str]] = {
-    125: ("vocal", "dance", "visual"),  # [みちなるひろがる] 篠澤 広: Vo 28.0% > Da 24.5% > Vi 10.0%
+    13: ("dance", "vocal", "visual"),   # 雨夜 燕: Da -> Vo -> Vi
+    15: ("visual", "vocal", "dance"),   # 氷渡 香名江: Vi -> Vo -> Da
 }
 
 
@@ -813,8 +1015,6 @@ def get_idol_stat_order(
     """Return `(primary, secondary, tertiary)` stat keys (high -> low) for a P-Idol."""
     if p_idol_id is not None:
         pid = int(p_idol_id)
-        if pid in P_IDOL_STAT_SPECIALTY_OVERRIDES:
-            return P_IDOL_STAT_SPECIALTY_OVERRIDES[pid]
         if db is not None and hasattr(db, "get_p_idol_by_id"):
             try:
                 p_row = db.get_p_idol_by_id(pid)
@@ -883,6 +1083,14 @@ _SIGNATURE_CARD_TO_P_IDOL: Dict[int, int] = {
     920: 163,
     921: 163,
     922: 163,
+    923: 164,
+    924: 164,
+    925: 165,
+    926: 165,
+    927: 166,
+    928: 166,
+    929: 167,
+    930: 167,
 }
 
 
@@ -1159,7 +1367,12 @@ def format_idol_system_snippet(guide: PIdolGuide) -> str:
             f"- 高速除外压缩→终盘循环：开局前1~3T尽早打出《ありのままのわたし》(#919/#920)激活【再演】(+50%×3)，全速把【限1】卡送进除外压缩牌库(绝不无故SKIP)，终盘靠《オトメゴコロ+》→《みんな大好き+》→《認めてくれるひと+》(除外>=11打280%且回弃牌)无限循环。\n"
             f"- 药水与商店铁律：《特製ハツボシエキス》(#25)头号优先配《びしっとキメ顔+》(#778，双发4T+400%强化+200%双倍追击；次选《認めてくれるひと+》/《キセキの魔法+》；无适配主动A卡严禁空喝)；进商店尽量不加新卡，优先买强力饮料、走『セレクトチェンジ/チェンジ』换牌，余钱投『強化/カスタマイズ』强化自定义主力卡！"
         )
-    axis = "好印象轴" if guide.recommended_effect == "goodImpressionTurns" else "干劲轴"
+    axis = {
+        "goodImpressionTurns": "好印象轴",
+        "motivation": "干劲轴",
+        "concentration": "集中轴",
+        "goodConditionTurns": "好調轴",
+    }.get(guide.recommended_effect, guide.recommended_effect or "综合轴")
     mechs = "；".join(guide.core_mechanics[:2])
     return (
         f"【P卡专属操作指导 · [{guide.title}] {guide.idol_name} (#{guide.p_idol_id} · {guide.plan.upper()}/{axis})】\n"

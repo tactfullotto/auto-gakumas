@@ -280,11 +280,9 @@ def test_offline_e2e_round_trip(shared_db):
 
 
 @pytest.mark.parametrize("card_id,expected_plan", [
-    (550, "anomaly"),
-    (551, "anomaly"),
-    (723, "sense"),
-    (728, "anomaly"),
     (758, "logic"),
+    (833, "logic"),
+    (935, "anomaly"),
 ])
 def test_null_description_cards_synthesis_and_recognition(shared_db, card_id, expected_plan):
     """

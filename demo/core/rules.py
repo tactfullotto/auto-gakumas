@@ -125,6 +125,21 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
             summaries.append(f"绿血消耗减半+{m_hc.group(1)}回合" if m_hc else "消耗体力减半")
         elif "doubleCostTurns" in action:
             summaries.append("消耗体力加倍")
+        elif "setMetamorphosis" in action:
+            summaries.append("变形(支度→披露)")
+        elif re.search(r"setScoreDebuff\(([\d\.]+)(?:,(\d+))?\)", action):
+            m_sd = re.search(r"setScoreDebuff\(([\d\.]+)(?:,(\d+))?\)", action)
+            pct_sd = int(round(float(m_sd.group(1)) * 100))
+            dur_sd = m_sd.group(2)
+            summaries.append(f"得分-{pct_sd}%({dur_sd}T)" if dur_sd else f"得分-{pct_sd}%")
+        elif re.search(r"setConcentrationBuff\(([\d\.]+)(?:,(\d+))?\)", action):
+            m_cb = re.search(r"setConcentrationBuff\(([\d\.]+)(?:,(\d+))?\)", action)
+            pct_cb = int(round(float(m_cb.group(1)) * 100))
+            dur_cb = m_cb.group(2)
+            summaries.append(f"集中强化+{pct_cb}%({dur_cb}T)" if dur_cb else f"集中强化+{pct_cb}%")
+        elif "goodConditionTurnsDelta" in action:
+            m_gd = re.search(r"goodConditionTurnsDelta\s*>=\s*(\d+)", action)
+            summaries.append(f"单次好调+{m_gd.group(1)}以上" if m_gd else "单次好调增量触发")
         else:
             # Fallback to truncated raw action
             clean = re.sub(r"[\{\}\[\]]", "", action).strip()
@@ -272,6 +287,8 @@ def _describe_single_condition_zh(cond_expr: str, context: Optional[Dict[str, An
                 desc = f"需好印象{op_zh}{rhs}层"
             elif lhs == "goodConditionTurns":
                 desc = f"需好调{op_zh}{rhs}回合"
+            elif lhs == "goodConditionTurnsDelta":
+                desc = f"单次直接好调+{op_zh}{rhs}"
             elif lhs == "perfectConditionTurns":
                 desc = f"需绝好调{op_zh}{rhs}回合"
             elif lhs == "concentration":
@@ -365,6 +382,8 @@ def format_card_conditions_zh(
         parts.append("高血量阶梯爆发: 消耗2干劲(触发#386/#387强化状态消耗回20%血+10%好印象强化)，下回合抽2；体力≥50%/≥80%额外+1/+2好印象，满血(100%)追加好印象×220%(320%)可重复爆发")
     elif "addCardToTopOfDeck(757)" in act_s or ("cardHasEffect(genki)" in act_s and "at:cardUsed" in act_s):
         parts.append("触发机制: 本场后续每打出2张带元气(盾)效果的卡(第1、3、5…张)，自动在【牌堆】顶生成《私を超えて(翔)》")
+    elif "goodConditionTurnsDelta>=" in act_s:
+        parts.append("触发机制: 后续直接单次好调增量达标时追加好调(限2次)")
     elif "at:goodImpressionTurnsIncreased" in act_s:
         parts.append("触发机制: 后续直接效果增加好印象后自动触发追加效果")
     elif "at:cardUsed[mental]" in act_s:

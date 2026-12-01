@@ -20,14 +20,26 @@ def test_get_cards_for_plan_counts_and_exclusion_of_hidden():
         logic_cards = db.get_cards_for_plan("logic")
         anomaly_cards = db.get_cards_for_plan("anomaly")
 
-        assert len(sense_cards) == 358
+        assert len(sense_cards) == 366
         assert len(logic_cards) == 380
-        assert len(anomaly_cards) == 316
+        assert len(anomaly_cards) == 319
 
-        # Confirm hidden cards (IDs 923, 925) are excluded
+        # Confirm previously hidden cards (IDs 923, 925) are now un-hidden and newly synced IDs 927..935 exist
         sense_ids = {c["id"] for c in sense_cards}
-        assert 923 not in sense_ids
-        assert 925 not in sense_ids
+        assert 923 in sense_ids
+        assert 925 in sense_ids
+        for cid in (923, 924, 925, 926, 927, 928, 929, 930, 933, 934):
+            assert cid in sense_ids
+            c_row = db.get_card_by_id(cid)
+            assert c_row is not None and c_row["hidden"] == 0 and c_row["dsl_actions"]
+            assert c_row["icon_path"] and c_row["details_path"]
+
+        anomaly_ids = {c["id"] for c in anomaly_cards}
+        for cid in (931, 932, 935):
+            assert cid in anomaly_ids
+
+        all_p_idols = db.get_p_idols()
+        assert len(all_p_idols) == 168
 
         # Spot check card structure
         first_card = sense_cards[0]

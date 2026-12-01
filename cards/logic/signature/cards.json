@@ -3071,7 +3071,7 @@
     "limit": 1,
     "contestPower": 3,
     "hidden": false,
-    "description": "体力消費3\n元気+2（レッスン中に使用したスキルカード1枚ごとに、元気増加量+3）\nレッスン中1回 重複不可",
+    "description": "体力消費3\n元気+2（レッスン中に使用したスキルカード1枚につき、元気増加量+3）\nレッスン中1回 重複不可",
     "dsl": {
       "conditions": "",
       "cost": "stamina-=3",
@@ -3185,7 +3185,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": "体力消費3\n元気+4（レッスン中に使用したスキルカード1枚ごとに、元気増加量+4）\nレッスン中1回 重複不可",
+    "description": "体力消費3\n元気+4（レッスン中に使用したスキルカード1枚につき、元気増加量+4）\nレッスン中1回 重複不可",
     "dsl": {
       "conditions": "",
       "cost": "stamina-=3",
@@ -3521,7 +3521,7 @@
     "limit": 1,
     "contestPower": 3,
     "hidden": false,
-    "description": "体力消費3\n元気+2（レッスン中に使用したスキルカード1枚ごとに、元気増加量+5）\nレッスン中1回 重複不可",
+    "description": "体力消費3\n元気+2（レッスン中に使用したスキルカード1枚につき、元気増加量+5）\nレッスン中1回 重複不可",
     "dsl": {
       "conditions": "",
       "cost": "stamina-=3",
@@ -3635,7 +3635,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": "体力消費3\n元気+2（レッスン中に使用したスキルカード1枚ごとに、元気増加量+8）\nレッスン中1回 重複不可",
+    "description": "体力消費3\n元気+2（レッスン中に使用したスキルカード1枚につき、元気増加量+8）\nレッスン中1回 重複不可",
     "dsl": {
       "conditions": "",
       "cost": "stamina-=3",
@@ -10526,7 +10526,7 @@
     "limit": 1,
     "contestPower": 3,
     "hidden": false,
-    "description": "元気+2（レッスン中に使用したスキルカード1枚ごとに、元気増加量+5）\n好印象+2\n重複不可 レッスン中1回",
+    "description": "元気+2（レッスン中に使用したスキルカード1枚につき、元気増加量+5）\n好印象+2\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=7",
@@ -10649,7 +10649,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": "元気+2（レッスン中に使用したスキルカード1枚ごとに、元気増加量+8）\n好印象+2\n重複不可 レッスン中1回",
+    "description": "元気+2（レッスン中に使用したスキルカード1枚につき、元気増加量+8）\n好印象+2\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=7",
@@ -11339,7 +11339,7 @@
     "limit": 1,
     "contestPower": 3,
     "hidden": false,
-    "description": "体力消費7\n好印象が10以上の場合、使用可\n元気+2\nやる気+2\n山札か捨札にあるスキルカード1枚ごとに、好印象+2\nスキルカード使用数追加+1\n重複不可 レッスン中1回",
+    "description": "体力消費7\n好印象が10以上の場合、使用可\n元気+2\nやる気+2\n山札か捨札にあるスキルカード1枚につき、好印象+2\nスキルカード使用数追加+1\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "if:goodImpressionTurns>=10",
       "cost": "stamina-=7",
@@ -11502,7 +11502,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": "体力消費5\n好印象が10以上の場合、使用可\n元気+6\nやる気+4\n山札か捨札にあるスキルカード1枚ごとに、好印象+2\nスキルカード使用数追加+1\n重複不可 レッスン中1回",
+    "description": "体力消費5\n好印象が10以上の場合、使用可\n元気+6\nやる気+4\n山札か捨札にあるスキルカード1枚につき、好印象+2\nスキルカード使用数追加+1\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "if:goodImpressionTurns>=10",
       "cost": "stamina-=5",
@@ -13529,7 +13529,7 @@
     "id": 757,
     "baseId": 757,
     "upgradedId": 758,
-    "name": "私を超えて(翔)",
+    "name": "私を超えて（翔）",
     "rarity": "SSR",
     "type": "active",
     "plan": "logic",
@@ -13659,7 +13659,7 @@
     "id": 758,
     "baseId": 757,
     "upgradedId": null,
-    "name": "私を超えて(翔)+",
+    "name": "私を超えて（翔）+",
     "rarity": "SSR",
     "type": "active",
     "plan": "logic",
@@ -14699,7 +14699,7 @@
     "limit": 1,
     "contestPower": 3,
     "hidden": false,
-    "description": "元気+2\nやる気+1\n以降3回まで、ターン開始時、元気が0の場合、レッスン中に消費した元気の80%分元気上昇\n重複不可 レッスン中1回",
+    "description": "元気+2\nやる気+1\n以降3回まで、ターン開始時、元気が0の場合、レッスン中に消費した元気の80%分元気増加\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=6",
@@ -14843,7 +14843,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": "元気+2\nやる気+3\n以降3回まで、ターン開始時、元気が0の場合、レッスン中に消費した元気の80%分元気上昇\n重複不可 レッスン中1回",
+    "description": "元気+2\nやる気+3\n以降3回まで、ターン開始時、元気が0の場合、レッスン中に消費した元気の80%分元気増加\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=5",

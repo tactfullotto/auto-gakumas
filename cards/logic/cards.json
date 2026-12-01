@@ -3071,7 +3071,7 @@
     "limit": 1,
     "contestPower": 3,
     "hidden": false,
-    "description": "体力消費3\n元気+2（レッスン中に使用したスキルカード1枚ごとに、元気増加量+3）\nレッスン中1回 重複不可",
+    "description": "体力消費3\n元気+2（レッスン中に使用したスキルカード1枚につき、元気増加量+3）\nレッスン中1回 重複不可",
     "dsl": {
       "conditions": "",
       "cost": "stamina-=3",
@@ -3185,7 +3185,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": "体力消費3\n元気+4（レッスン中に使用したスキルカード1枚ごとに、元気増加量+4）\nレッスン中1回 重複不可",
+    "description": "体力消費3\n元気+4（レッスン中に使用したスキルカード1枚につき、元気増加量+4）\nレッスン中1回 重複不可",
     "dsl": {
       "conditions": "",
       "cost": "stamina-=3",
@@ -3521,7 +3521,7 @@
     "limit": 1,
     "contestPower": 3,
     "hidden": false,
-    "description": "体力消費3\n元気+2（レッスン中に使用したスキルカード1枚ごとに、元気増加量+5）\nレッスン中1回 重複不可",
+    "description": "体力消費3\n元気+2（レッスン中に使用したスキルカード1枚につき、元気増加量+5）\nレッスン中1回 重複不可",
     "dsl": {
       "conditions": "",
       "cost": "stamina-=3",
@@ -3635,7 +3635,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": "体力消費3\n元気+2（レッスン中に使用したスキルカード1枚ごとに、元気増加量+8）\nレッスン中1回 重複不可",
+    "description": "体力消費3\n元気+2（レッスン中に使用したスキルカード1枚につき、元気増加量+8）\nレッスン中1回 重複不可",
     "dsl": {
       "conditions": "",
       "cost": "stamina-=3",
@@ -10526,7 +10526,7 @@
     "limit": 1,
     "contestPower": 3,
     "hidden": false,
-    "description": "元気+2（レッスン中に使用したスキルカード1枚ごとに、元気増加量+5）\n好印象+2\n重複不可 レッスン中1回",
+    "description": "元気+2（レッスン中に使用したスキルカード1枚につき、元気増加量+5）\n好印象+2\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=7",
@@ -10649,7 +10649,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": "元気+2（レッスン中に使用したスキルカード1枚ごとに、元気増加量+8）\n好印象+2\n重複不可 レッスン中1回",
+    "description": "元気+2（レッスン中に使用したスキルカード1枚につき、元気増加量+8）\n好印象+2\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=7",
@@ -11339,7 +11339,7 @@
     "limit": 1,
     "contestPower": 3,
     "hidden": false,
-    "description": "体力消費7\n好印象が10以上の場合、使用可\n元気+2\nやる気+2\n山札か捨札にあるスキルカード1枚ごとに、好印象+2\nスキルカード使用数追加+1\n重複不可 レッスン中1回",
+    "description": "体力消費7\n好印象が10以上の場合、使用可\n元気+2\nやる気+2\n山札か捨札にあるスキルカード1枚につき、好印象+2\nスキルカード使用数追加+1\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "if:goodImpressionTurns>=10",
       "cost": "stamina-=7",
@@ -11502,7 +11502,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": "体力消費5\n好印象が10以上の場合、使用可\n元気+6\nやる気+4\n山札か捨札にあるスキルカード1枚ごとに、好印象+2\nスキルカード使用数追加+1\n重複不可 レッスン中1回",
+    "description": "体力消費5\n好印象が10以上の場合、使用可\n元気+6\nやる気+4\n山札か捨札にあるスキルカード1枚につき、好印象+2\nスキルカード使用数追加+1\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "if:goodImpressionTurns>=10",
       "cost": "stamina-=5",
@@ -13529,7 +13529,7 @@
     "id": 757,
     "baseId": 757,
     "upgradedId": 758,
-    "name": "私を超えて(翔)",
+    "name": "私を超えて（翔）",
     "rarity": "SSR",
     "type": "active",
     "plan": "logic",
@@ -13659,7 +13659,7 @@
     "id": 758,
     "baseId": 757,
     "upgradedId": null,
-    "name": "私を超えて(翔)+",
+    "name": "私を超えて（翔）+",
     "rarity": "SSR",
     "type": "active",
     "plan": "logic",
@@ -14699,7 +14699,7 @@
     "limit": 1,
     "contestPower": 3,
     "hidden": false,
-    "description": "元気+2\nやる気+1\n以降3回まで、ターン開始時、元気が0の場合、レッスン中に消費した元気の80%分元気上昇\n重複不可 レッスン中1回",
+    "description": "元気+2\nやる気+1\n以降3回まで、ターン開始時、元気が0の場合、レッスン中に消費した元気の80%分元気増加\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=6",
@@ -14843,7 +14843,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": "元気+2\nやる気+3\n以降3回まで、ターン開始時、元気が0の場合、レッスン中に消費した元気の80%分元気上昇\n重複不可 レッスン中1回",
+    "description": "元気+2\nやる気+3\n以降3回まで、ターン開始時、元気が0の場合、レッスン中に消費した元気の80%分元気増加\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=5",
@@ -23684,7 +23684,7 @@
     "limit": 1,
     "contestPower": 105,
     "hidden": false,
-    "description": "体力消費3\n元気を半分にして、減少前の元気の130%分パラメータ上昇\nレッスン中1回",
+    "description": "体力消費3\n元気の130%分パラメータ上昇させ、元気を半分にする\nレッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "stamina-=3",
@@ -23809,7 +23809,7 @@
     "limit": 1,
     "contestPower": 141,
     "hidden": false,
-    "description": "体力消費3\n元気を半分にして、減少前の元気の180%分パラメータ上昇\nレッスン中1回",
+    "description": "体力消費3\n元気の180%分パラメータ上昇させ、元気を半分にする\nレッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "stamina-=3",
@@ -29381,7 +29381,7 @@
     "limit": 1,
     "contestPower": 150,
     "hidden": false,
-    "description": "好印象+1\n以降、ターン終了時好印象が3以上の場合、好印象+3\nレッスン中1回 重複不可",
+    "description": "好印象+1\n以降、ターン終了時、好印象が3以上の場合、好印象+3\nレッスン中1回 重複不可",
     "dsl": {
       "conditions": "",
       "cost": "cost-=9",
@@ -29489,7 +29489,7 @@
     "limit": 1,
     "contestPower": 204,
     "hidden": false,
-    "description": "好印象+4\n以降、ターン終了時好印象が3以上の場合、好印象+3\nレッスン中1回 重複不可",
+    "description": "好印象+4\n以降、ターン終了時、好印象が3以上の場合、好印象+3\nレッスン中1回 重複不可",
     "dsl": {
       "conditions": "",
       "cost": "cost-=9",
@@ -32201,7 +32201,7 @@
     "id": 366,
     "baseId": 366,
     "upgradedId": 367,
-    "name": "こうかい……?",
+    "name": "こうかい……？",
     "rarity": "SR",
     "type": "active",
     "plan": "logic",
@@ -32298,7 +32298,7 @@
     "id": 367,
     "baseId": 366,
     "upgradedId": null,
-    "name": "こうかい……?+",
+    "name": "こうかい……？+",
     "rarity": "SR",
     "type": "active",
     "plan": "logic",
@@ -34250,7 +34250,7 @@
     "limit": 1,
     "contestPower": 96,
     "hidden": false,
-    "description": "元気+6\n好印象強化+100%（3ターン）\n好印象が10以上の場合、以降の3ターンの間、ターン開始時、スキルカードを引く\n重複不可 レッスン中1回",
+    "description": "元気+6\n好印象強化+100%（3ターン）\n好印象が10以上の場合、以降の3ターンの間、ターン開始後、スキルカードを引く\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=4",
@@ -34373,7 +34373,7 @@
     "limit": 1,
     "contestPower": 126,
     "hidden": false,
-    "description": "元気+6\n好印象強化+100%（3ターン）\n好印象が10以上の場合、以降の3ターンの間、ターン開始時、スキルカードを引く\n重複不可 レッスン中1回",
+    "description": "元気+6\n好印象強化+100%（3ターン）\n好印象が10以上の場合、以降の3ターンの間、ターン開始後、スキルカードを引く\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=2",
@@ -42668,7 +42668,7 @@
       {
         "id": 74,
         "alias": "halfCostTurns3",
-        "name": "消費軽減+",
+        "name": "消費体力減少+",
         "type": "buff",
         "prices": [
           40,
@@ -43479,7 +43479,7 @@
       {
         "id": 24,
         "alias": "halfCostTurns1",
-        "name": "消費軽減+",
+        "name": "消費体力減少+",
         "type": "buff",
         "prices": [
           70
@@ -43777,7 +43777,7 @@
       {
         "id": 58,
         "alias": "halfCostTurns2",
-        "name": "消費軽減+",
+        "name": "消費体力減少+",
         "type": "buff",
         "prices": [
           40,
@@ -44437,7 +44437,7 @@
     "limit": 1,
     "contestPower": 204,
     "hidden": false,
-    "description": "レッスン開始時手札に入る\n元気+6\n低下状態無効1回\n次のターン、手札をすべてレッスン中強化\nスキルカード使用数追加+1\nレッスン中1回 重複不可",
+    "description": "レッスン開始時手札に入る\n元気+6\n低下状態無効1回\nスキルカード使用数追加+1\n次のターン、手札をすべてレッスン中強化\nレッスン中1回 重複不可",
     "dsl": {
       "conditions": "",
       "cost": "cost-=2",
@@ -44812,7 +44812,7 @@
       {
         "id": 24,
         "alias": "halfCostTurns1",
-        "name": "消費軽減+",
+        "name": "消費体力減少+",
         "type": "buff",
         "prices": [
           70
@@ -45367,7 +45367,7 @@
       {
         "id": 58,
         "alias": "halfCostTurns2",
-        "name": "消費軽減+",
+        "name": "消費体力減少+",
         "type": "buff",
         "prices": [
           40,
@@ -45684,7 +45684,7 @@
     "id": 242,
     "baseId": 242,
     "upgradedId": 243,
-    "name": "ストレッチ談義",
+    "name": "ストレッチ談議",
     "rarity": "SR",
     "type": "active",
     "plan": "free",
@@ -45800,7 +45800,7 @@
     "id": 243,
     "baseId": 242,
     "upgradedId": null,
-    "name": "ストレッチ談義+",
+    "name": "ストレッチ談議+",
     "rarity": "SR",
     "type": "active",
     "plan": "free",
@@ -45921,7 +45921,7 @@
       {
         "id": 58,
         "alias": "halfCostTurns2",
-        "name": "消費軽減+",
+        "name": "消費体力減少+",
         "type": "buff",
         "prices": [
           40,
@@ -47401,7 +47401,7 @@
       {
         "id": 24,
         "alias": "halfCostTurns1",
-        "name": "消費軽減+",
+        "name": "消費体力減少+",
         "type": "buff",
         "prices": [
           70

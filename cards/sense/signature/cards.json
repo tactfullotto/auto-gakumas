@@ -16537,30 +16537,134 @@
     },
     "generatedByCardIds": [],
     "forceInitialHand": false,
-    "limit": null,
+    "limit": 1,
     "contestPower": 3,
-    "hidden": true,
-    "description": null,
+    "hidden": false,
+    "description": "集中が3以上の場合、使用可\nスキルカード使用数追加+1\n次のターンのターン終了時、パラメータ+2（2回）\n2ターン後のターン終了時、パラメータ+2（3回）\n重複不可 レッスン中1回",
     "dsl": {
-      "conditions": "",
-      "cost": "",
-      "actions": "",
+      "conditions": "if:concentration>=3",
+      "cost": "cost-=5",
+      "actions": "cardUsesRemaining+=1; at:endOfTurn { score+=2; score+=2; limit:1; delay:0 }; at:endOfTurn { score+=2; score+=2; score+=2; limit:1; delay:1 }",
       "effects": ""
     },
     "parsedEffects": {
-      "conditions": [],
-      "cost": [],
-      "actions": [],
+      "conditions": [
+        {
+          "conditions": [
+            {
+              "type": "comparison",
+              "op": ">=",
+              "left": {
+                "type": "identifier",
+                "name": "concentration"
+              },
+              "right": {
+                "type": "number",
+                "value": 3
+              }
+            }
+          ]
+        }
+      ],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 5
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cardUsesRemaining",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            }
+          ]
+        },
+        {
+          "phase": "endOfTurn",
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            }
+          ],
+          "limit": 1,
+          "delay": 0
+        },
+        {
+          "phase": "endOfTurn",
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            }
+          ],
+          "limit": 1,
+          "delay": 1
+        }
+      ],
       "effects": []
     },
     "availableCustomizationIds": [],
     "availableCustomizations": [],
     "images": {
-      "icon": null,
-      "details": null,
+      "icon": "images/icons/923.png",
+      "details": "images/details/923.png",
       "iconVariants": {},
-      "repoIcon": null,
-      "repoDetails": null,
+      "repoIcon": "cards/sense/signature/images/icons/923.png",
+      "repoDetails": "cards/sense/signature/images/details/923.png",
       "repoIconVariants": {}
     }
   },
@@ -16610,7 +16714,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": null,
+    "description": "集中が3以上の場合、使用可\nスキルカード使用数追加+1\nパラメータ+2\n次のターンのターン終了時、パラメータ+2（2回）\n2ターン後のターン終了時、パラメータ+2（3回）\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "if:concentration>=3",
       "cost": "cost-=4",
@@ -16739,11 +16843,11 @@
     "availableCustomizationIds": [],
     "availableCustomizations": [],
     "images": {
-      "icon": null,
-      "details": null,
+      "icon": "images/icons/924.png",
+      "details": "images/details/924.png",
       "iconVariants": {},
-      "repoIcon": null,
-      "repoDetails": null,
+      "repoIcon": "cards/sense/signature/images/icons/924.png",
+      "repoDetails": "cards/sense/signature/images/details/924.png",
       "repoIconVariants": {}
     }
   },
@@ -16790,30 +16894,76 @@
     },
     "generatedByCardIds": [],
     "forceInitialHand": false,
-    "limit": null,
+    "limit": 1,
     "contestPower": 3,
-    "hidden": true,
-    "description": null,
+    "hidden": false,
+    "description": "好調4ターン\n集中+1\n絶好調1ターン\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
-      "cost": "",
-      "actions": "",
+      "cost": "cost-=4",
+      "actions": "goodConditionTurns+=4; concentration+=1; perfectConditionTurns+=1",
       "effects": ""
     },
     "parsedEffects": {
       "conditions": [],
-      "cost": [],
-      "actions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 4
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "goodConditionTurns",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 4
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "concentration",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "perfectConditionTurns",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            }
+          ]
+        }
+      ],
       "effects": []
     },
     "availableCustomizationIds": [],
     "availableCustomizations": [],
     "images": {
-      "icon": null,
-      "details": null,
+      "icon": "images/icons/925.png",
+      "details": "images/details/925.png",
       "iconVariants": {},
-      "repoIcon": null,
-      "repoDetails": null,
+      "repoIcon": "cards/sense/signature/images/icons/925.png",
+      "repoDetails": "cards/sense/signature/images/details/925.png",
       "repoIconVariants": {}
     }
   },
@@ -16863,7 +17013,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": null,
+    "description": "好調4ターン\n集中+1\n絶好調1ターン\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=1",
@@ -16925,11 +17075,545 @@
     "availableCustomizationIds": [],
     "availableCustomizations": [],
     "images": {
-      "icon": null,
-      "details": null,
+      "icon": "images/icons/926.png",
+      "details": "images/details/926.png",
       "iconVariants": {},
-      "repoIcon": null,
-      "repoDetails": null,
+      "repoIcon": "cards/sense/signature/images/icons/926.png",
+      "repoDetails": "cards/sense/signature/images/details/926.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 927,
+    "baseId": 927,
+    "upgradedId": 928,
+    "name": "一途な従者",
+    "rarity": "R",
+    "type": "active",
+    "plan": "sense",
+    "planZh": "感性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": false,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 166,
+    "pIdol": {
+      "id": 166,
+      "idolId": 15,
+      "idolName": "氷渡 香名江",
+      "title": "学園生活",
+      "rarity": "R",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "concentration"
+    },
+    "relatedPIdolId": 166,
+    "relatedPIdol": {
+      "id": 166,
+      "idolId": 15,
+      "idolName": "氷渡 香名江",
+      "title": "学園生活",
+      "rarity": "R",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "concentration"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 3,
+    "hidden": false,
+    "description": "パラメータ+3\n次のターンのターン終了時、パラメータ+3（2回）\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "cost-=5",
+      "actions": "score+=3; at:endOfTurn { score+=3; score+=3; limit:1; delay:0 }",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 5
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 3
+              }
+            }
+          ]
+        },
+        {
+          "phase": "endOfTurn",
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 3
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 3
+              }
+            }
+          ],
+          "limit": 1,
+          "delay": 0
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/927.png",
+      "details": "images/details/927.png",
+      "iconVariants": {},
+      "repoIcon": "cards/sense/signature/images/icons/927.png",
+      "repoDetails": "cards/sense/signature/images/details/927.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 928,
+    "baseId": 927,
+    "upgradedId": null,
+    "name": "一途な従者+",
+    "rarity": "R",
+    "type": "active",
+    "plan": "sense",
+    "planZh": "感性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": true,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 166,
+    "pIdol": {
+      "id": 166,
+      "idolId": 15,
+      "idolName": "氷渡 香名江",
+      "title": "学園生活",
+      "rarity": "R",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "concentration"
+    },
+    "relatedPIdolId": 166,
+    "relatedPIdol": {
+      "id": 166,
+      "idolId": 15,
+      "idolName": "氷渡 香名江",
+      "title": "学園生活",
+      "rarity": "R",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "concentration"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 15,
+    "hidden": false,
+    "description": "パラメータ+3\n次のターンのターン終了時、パラメータ+3（2回）\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "cost-=2",
+      "actions": "score+=3; at:endOfTurn { score+=3; score+=3; limit:1; delay:0 }",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 3
+              }
+            }
+          ]
+        },
+        {
+          "phase": "endOfTurn",
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 3
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 3
+              }
+            }
+          ],
+          "limit": 1,
+          "delay": 0
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/928.png",
+      "details": "images/details/928.png",
+      "iconVariants": {},
+      "repoIcon": "cards/sense/signature/images/icons/928.png",
+      "repoDetails": "cards/sense/signature/images/details/928.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 929,
+    "baseId": 929,
+    "upgradedId": 930,
+    "name": "噛み合わない理屈",
+    "rarity": "SSR",
+    "type": "mental",
+    "plan": "sense",
+    "planZh": "感性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": false,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 167,
+    "pIdol": {
+      "id": 167,
+      "idolId": 13,
+      "idolName": "雨夜 燕",
+      "title": "アンバランス",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "concentration"
+    },
+    "relatedPIdolId": 167,
+    "relatedPIdol": {
+      "id": 167,
+      "idolId": 13,
+      "idolName": "雨夜 燕",
+      "title": "アンバランス",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "concentration"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 3,
+    "hidden": false,
+    "description": "体力消費3\nスキルカード使用数追加+1\n以降2回まで、直接効果で好調が7以上増加後、好調6ターン・集中消費1\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "stamina-=3",
+      "actions": "cardUsesRemaining+=1; at:goodConditionTurnsIncreased { if:isDirectEffect & goodConditionTurnsDelta>=7 { goodConditionTurns+=6; concentration-=1 }; limit:2 }",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "stamina",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 3
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cardUsesRemaining",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            }
+          ]
+        },
+        {
+          "phase": "goodConditionTurnsIncreased",
+          "conditions": [
+            {
+              "type": "binary",
+              "op": "&",
+              "left": {
+                "type": "identifier",
+                "name": "isDirectEffect"
+              },
+              "right": {
+                "type": "comparison",
+                "op": ">=",
+                "left": {
+                  "type": "identifier",
+                  "name": "goodConditionTurnsDelta"
+                },
+                "right": {
+                  "type": "number",
+                  "value": 7
+                }
+              }
+            }
+          ],
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "goodConditionTurns",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 6
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "concentration",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            }
+          ],
+          "limit": 2
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/929.png",
+      "details": "images/details/929.png",
+      "iconVariants": {},
+      "repoIcon": "cards/sense/signature/images/icons/929.png",
+      "repoDetails": "cards/sense/signature/images/details/929.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 930,
+    "baseId": 929,
+    "upgradedId": null,
+    "name": "噛み合わない理屈+",
+    "rarity": "SSR",
+    "type": "mental",
+    "plan": "sense",
+    "planZh": "感性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": true,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 167,
+    "pIdol": {
+      "id": 167,
+      "idolId": 13,
+      "idolName": "雨夜 燕",
+      "title": "アンバランス",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "concentration"
+    },
+    "relatedPIdolId": 167,
+    "relatedPIdol": {
+      "id": 167,
+      "idolId": 13,
+      "idolName": "雨夜 燕",
+      "title": "アンバランス",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "concentration"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 15,
+    "hidden": false,
+    "description": "体力消費1\nスキルカード使用数追加+1\n以降2回まで、直接効果で好調が7以上増加後、好調6ターン・集中消費1\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "stamina-=1",
+      "actions": "cardUsesRemaining+=1; at:goodConditionTurnsIncreased { if:isDirectEffect & goodConditionTurnsDelta>=7 { goodConditionTurns+=6; concentration-=1 }; limit:2 }",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "stamina",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cardUsesRemaining",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            }
+          ]
+        },
+        {
+          "phase": "goodConditionTurnsIncreased",
+          "conditions": [
+            {
+              "type": "binary",
+              "op": "&",
+              "left": {
+                "type": "identifier",
+                "name": "isDirectEffect"
+              },
+              "right": {
+                "type": "comparison",
+                "op": ">=",
+                "left": {
+                  "type": "identifier",
+                  "name": "goodConditionTurnsDelta"
+                },
+                "right": {
+                  "type": "number",
+                  "value": 7
+                }
+              }
+            }
+          ],
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "goodConditionTurns",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 6
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "concentration",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            }
+          ],
+          "limit": 2
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/930.png",
+      "details": "images/details/930.png",
+      "iconVariants": {},
+      "repoIcon": "cards/sense/signature/images/icons/930.png",
+      "repoDetails": "cards/sense/signature/images/details/930.png",
       "repoIconVariants": {}
     }
   }

@@ -231,7 +231,7 @@ def test_root_assets_read_only_integrity():
     conn = sqlite3.connect((root / "gakumas_library.db").as_uri() + "?mode=ro", uri=True)
     try:
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-        assert conn.execute("SELECT COUNT(*) FROM cards").fetchone()[0] == 926
+        assert conn.execute("SELECT COUNT(*) FROM cards").fetchone()[0] == 935
         assert conn.execute("SELECT COUNT(*) FROM drinks").fetchone()[0] == 28
     finally:
         conn.close()

@@ -4747,7 +4747,7 @@
       {
         "id": 58,
         "alias": "halfCostTurns2",
-        "name": "消費軽減+",
+        "name": "消費体力減少+",
         "type": "buff",
         "prices": [
           40,
@@ -7044,7 +7044,7 @@
     "limit": 1,
     "contestPower": 150,
     "hidden": false,
-    "description": "全力値+3\nパラメータ+10（このレッスン中に増加した全力値の100%分、パラメータ上昇量増加）\n[成長]全力になった時、このスキルカードのパラメータ値増加+20（レッスン中1回）\nレッスン中1回 重複不可",
+    "description": "全力値+3\nパラメータ+10（累積全力値の100%分、パラメータ上昇量増加）\n成長：全力になった時、自身のパラメータ値増加+20（1回まで）\nレッスン中1回 重複不可",
     "dsl": {
       "conditions": "",
       "cost": "cost-=6",
@@ -7174,7 +7174,7 @@
     "limit": 1,
     "contestPower": 204,
     "hidden": false,
-    "description": "全力値+4\nパラメータ+10（このレッスン中に増加した全力値の150%分、パラメータ上昇量増加）\n[成長]全力になった時、このスキルカードのパラメータ値増加+30（レッスン中1回）\nレッスン中1回 重複不可",
+    "description": "全力値+4\nパラメータ+10（累積全力値の150%分、パラメータ上昇量増加）\n成長：全力になった時、自身のパラメータ値増加+30（1回まで）\nレッスン中1回 重複不可",
     "dsl": {
       "conditions": "",
       "cost": "cost-=5",
@@ -7336,7 +7336,7 @@
     "limit": null,
     "contestPower": 150,
     "hidden": false,
-    "description": "いずれかの指針の場合、使用可\n強気に変更\nパラメータ+7\n[成長]指針を変更するたび、このスキルカードのパラメータ値増加+15（レッスン中4回）\n重複不可",
+    "description": "いずれかの指針の場合、使用可\n強気に変更\nパラメータ+7\n成長：直接効果で指針を変更するたび、自身のパラメータ値増加+15（4回まで）\n重複不可",
     "dsl": {
       "conditions": "if:stance!=none",
       "cost": "cost-=7",
@@ -7469,7 +7469,7 @@
     "limit": null,
     "contestPower": 204,
     "hidden": false,
-    "description": "いずれかの指針の場合、使用可\n強気に変更\nパラメータ+10\n[成長]指針を変更するたび、このスキルカードのパラメータ値増加+20（レッスン中4回）\n重複不可",
+    "description": "いずれかの指針の場合、使用可\n強気に変更\nパラメータ+10\n成長：直接効果で指針を変更するたび、自身のパラメータ値増加+20（4回まで）\n重複不可",
     "dsl": {
       "conditions": "if:stance!=none",
       "cost": "cost-=7",
@@ -11710,7 +11710,7 @@
     "limit": null,
     "contestPower": 105,
     "hidden": false,
-    "description": null,
+    "description": "全力値消費2\n自身を保留に移動\n非全力状態の場合、スキルカード使用数追加+1\n全力の場合、パラメータ+3（累積全力値の50%分、パラメータ上昇量増加・2回）\n成長：自身使用後、全力の場合、自身のパラメータ値増加+5・全力値コスト値増加+1（4回まで）\n重複不可",
     "dsl": {
       "conditions": "",
       "cost": "fullPowerCharge-=2",
@@ -11950,7 +11950,7 @@
     "limit": null,
     "contestPower": 141,
     "hidden": false,
-    "description": null,
+    "description": "全力値消費2\n自身を保留に移動\n非全力状態の場合、スキルカード使用数追加+1\n全力の場合、パラメータ+10（累積全力値の100%分、パラメータ上昇量増加・2回）\n成長：自身使用後、全力の場合、自身のパラメータ値増加+5・全力値コスト値増加+1（4回まで）\n重複不可",
     "dsl": {
       "conditions": "",
       "cost": "fullPowerCharge-=2",
@@ -17856,10 +17856,10 @@
     "limit": 1,
     "contestPower": 0,
     "hidden": false,
-    "description": null,
+    "description": "スキルカード使用数追加+1\nスキルカードを2枚引く\n温存になった回数が2回以上の場合、ターン追加+1\n強気になった回数が2回以上の場合、ターン追加+1\n全力になった回数が2回以上の場合、ターン追加+1\n以降3回まで、残り3ターン以内の場合、全力になった時、パラメータ上昇量増加150%（1ターン）\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
-      "cost": "cost-=6",
+      "cost": "cost-=7",
       "actions": "cardUsesRemaining+=1; drawCard(2); if:preservationTimes>=2 { turnsRemaining+=1 }; if:strengthTimes>=2 { turnsRemaining+=1 }; if:fullPowerTimes>=2 { turnsRemaining+=1 }; at:stanceChanged { if:isFullPower & turnsRemaining<=3 { setScoreBuff(1.5,1) }; limit:3 }",
       "effects": ""
     },
@@ -17874,7 +17874,7 @@
               "op": "-=",
               "rhs": {
                 "type": "number",
-                "value": 6
+                "value": 7
               }
             }
           ]
@@ -20213,7 +20213,7 @@
     "limit": 1,
     "contestPower": 0,
     "hidden": false,
-    "description": "パラメータ+50（累積全力値の350%分、パラメータ上昇量増加）\n最大体力の100%分体力消費\n[移動時効果]保留に移動した時、保留にあるスキルカードのパラメータ上昇回数増加+1\n重複不可 レッスン中1回",
+    "description": "パラメータ+50（累積全力値の350%分、パラメータ上昇量増加）\n最大体力の100%分固定体力消費\n移動時効果：保留に移動した時、\n保留にあるスキルカードのパラメータ上昇回数増加+1\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=0",
@@ -22942,7 +22942,7 @@
       {
         "id": 74,
         "alias": "halfCostTurns3",
-        "name": "消費軽減+",
+        "name": "消費体力減少+",
         "type": "buff",
         "prices": [
           40,
@@ -23753,7 +23753,7 @@
       {
         "id": 24,
         "alias": "halfCostTurns1",
-        "name": "消費軽減+",
+        "name": "消費体力減少+",
         "type": "buff",
         "prices": [
           70
@@ -24051,7 +24051,7 @@
       {
         "id": 58,
         "alias": "halfCostTurns2",
-        "name": "消費軽減+",
+        "name": "消費体力減少+",
         "type": "buff",
         "prices": [
           40,
@@ -24711,7 +24711,7 @@
     "limit": 1,
     "contestPower": 204,
     "hidden": false,
-    "description": "レッスン開始時手札に入る\n元気+6\n低下状態無効1回\n次のターン、手札をすべてレッスン中強化\nスキルカード使用数追加+1\nレッスン中1回 重複不可",
+    "description": "レッスン開始時手札に入る\n元気+6\n低下状態無効1回\nスキルカード使用数追加+1\n次のターン、手札をすべてレッスン中強化\nレッスン中1回 重複不可",
     "dsl": {
       "conditions": "",
       "cost": "cost-=2",
@@ -25086,7 +25086,7 @@
       {
         "id": 24,
         "alias": "halfCostTurns1",
-        "name": "消費軽減+",
+        "name": "消費体力減少+",
         "type": "buff",
         "prices": [
           70
@@ -25641,7 +25641,7 @@
       {
         "id": 58,
         "alias": "halfCostTurns2",
-        "name": "消費軽減+",
+        "name": "消費体力減少+",
         "type": "buff",
         "prices": [
           40,
@@ -25958,7 +25958,7 @@
     "id": 242,
     "baseId": 242,
     "upgradedId": 243,
-    "name": "ストレッチ談義",
+    "name": "ストレッチ談議",
     "rarity": "SR",
     "type": "active",
     "plan": "free",
@@ -26074,7 +26074,7 @@
     "id": 243,
     "baseId": 242,
     "upgradedId": null,
-    "name": "ストレッチ談義+",
+    "name": "ストレッチ談議+",
     "rarity": "SR",
     "type": "active",
     "plan": "free",
@@ -26195,7 +26195,7 @@
       {
         "id": 58,
         "alias": "halfCostTurns2",
-        "name": "消費軽減+",
+        "name": "消費体力減少+",
         "type": "buff",
         "prices": [
           40,
@@ -27675,7 +27675,7 @@
       {
         "id": 24,
         "alias": "halfCostTurns1",
-        "name": "消費軽減+",
+        "name": "消費体力減少+",
         "type": "buff",
         "prices": [
           70
