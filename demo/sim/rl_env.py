@@ -355,7 +355,7 @@ class GakumasActionCodec:
 class GakumasFeatureEncoder:
     """Strictly information-set-safe state encoder (invariant to draw_pile order)."""
 
-    SCALAR_DIMS = 17 + 22 + 29 + 8 + 7 + 7 + 5 + 5 + 3 + 3 + 6 + 6
+    SCALAR_DIMS = 17 + 22 + 29 + 8 + 7 + 7 + 5 + 5 + 3 + 3 + 6 + 6 + 3 + 2 + 3 + 3 + 4
 
     def __init__(self, codec: GakumasActionCodec):
         self.codec = codec
@@ -870,6 +870,109 @@ class GakumasFeatureEncoder:
         obs[idx + 4] = c815_eff_mod
         obs[idx + 5] = min(2.0, float(c815_recasts_left)) / 2.0
         idx += 6
+
+        # 3k. #151 秦谷 美鈴 (#475/#476 夏の足音(+)) & concentration effect buff (3 dims)
+        has_misuzu151_item = any(
+            it.mode == "stage"
+            and bool(getattr(it, "trigger_on_buff_cost_consumed", False))
+            and int(getattr(it, "require_min_conc", 0) or 0) >= 13
+            for it in (sim.config.p_items or ())
+        )
+        obs[idx] = 1.0 if conc >= 13 else 0.0
+        obs[idx + 1] = min(1.0, float(sim.total_conc_effect_buff()))
+        obs[idx + 2] = 1.0 if has_misuzu151_item else 0.0
+        idx += 3
+
+        # 3l. #114 倉本 千奈 (#346/#347/#27092 届けたい想い(+), #618/#619 世界一の勇気(+)) (2 dims)
+        china114_item_rem = 0
+        for it in (sim.config.p_items or ()):
+            if it.mode == "stage" and int(getattr(it, "trigger_turns_remaining_lte", 0) or 0) > 0:
+                lim = it.max_triggers if it.max_triggers is not None else 3
+                china114_item_rem += max(0, lim - int(sim.p_item_trigger_counts.get(it.item_id, 0) or 0))
+        has_618_unexhausted = 1.0 if any(
+            c.cfg.base_id == 618
+            for z in (sim.hand, sim.draw_pile, sim.discard_pile)
+            for c in z
+        ) else 0.0
+        obs[idx] = min(3.0, float(china114_item_rem)) / 3.0
+        obs[idx + 1] = has_618_unexhausted
+        idx += 2
+
+        # 3m. #106 藤田 ことね (#319/#320 しゅきしゅきはーと(+), #588/#589 自己肯定感爆上げ↑↑(+)) (3 dims)
+        kotone106_item_rem = sum(
+            max(0, (it.max_triggers if it.max_triggers is not None else 1) - int(sim.p_item_trigger_counts.get(it.item_id, 0) or 0))
+            for it in (sim.config.p_items or ())
+            if it.mode == "stage" and bool(getattr(it, "trigger_after_mental_card", False))
+        )
+        c588_passive_active = 1.0 if any(
+            tr.phase == "mentalCardUsed"
+            and (tr.limit is None or tr.triggers_count < tr.limit)
+            and (tr.ttl is None or tr.ttl >= 0)
+            and all_inst.get(tr.owner_uid) is not None
+            and all_inst[tr.owner_uid].cfg.base_id == 588
+            for tr in sim.triggers
+        ) else 0.0
+        obs[idx] = 1.0 if kotone106_item_rem > 0 else 0.0
+        obs[idx + 1] = 1.0 if sim.has_armed_mental_retrigger() else 0.0
+        obs[idx + 2] = c588_passive_active
+        idx += 3
+
+        # 3n. #130 花海 咲季 (#402/#403 すべてを超えた先へ(+), #783/#784 鮮やかに咲く花(+)) (3 dims)
+        c783_active = 0.0
+        c783_uid: Optional[int] = None
+        for tr in sim.triggers:
+            if tr.limit is not None and tr.triggers_count >= tr.limit:
+                continue
+            if tr.ttl is not None and tr.ttl < 0:
+                continue
+            owner = all_inst.get(tr.owner_uid)
+            if owner is not None and owner.cfg.base_id == 783 and tr.phase == "cardUsed":
+                c783_active = 1.0
+                c783_uid = owner.uid
+                break
+        c783_counter = int(sim.card_effect_counters.get(c783_uid, 0) or 0) if c783_uid is not None else 0
+        fired_ms = getattr(sim, "p_item_milestones_fired", ()) or ()
+        saki130_milestones_rem = sum(
+            sum(
+                1
+                for t_el, _m, _g, _c in (getattr(it, "turn_milestone_triggers", ()) or ())
+                if (it.item_id, int(t_el)) not in fired_ms
+            )
+            for it in (sim.config.p_items or ())
+            if it.mode == "stage" and (getattr(it, "turn_milestone_triggers", ()) or ())
+        )
+        obs[idx] = c783_active
+        obs[idx + 1] = float(c783_counter % 3) / 2.0
+        obs[idx + 2] = min(2.0, float(saki130_milestones_rem)) / 2.0
+        idx += 3
+
+        # 3o. #127 (#393/#394), #134 (#409/#410, #795/#796), #124 (#384/#385) (4 dims)
+        ume127_item_cnt = 0
+        has_lilja134_item = False
+        has_china124_item = False
+        for it in (sim.config.p_items or ()):
+            if it.mode != "stage":
+                continue
+            if int(getattr(it, "trigger_every_n_effect_cards", 0) or 0) > 0:
+                ume127_item_cnt = int(sim.p_item_effect_card_counters.get(it.item_id, 0) or 0)
+            if int(getattr(it, "trigger_on_direct_gc_delta_min", 0) or 0) > 0:
+                has_lilja134_item = True
+            if bool(getattr(it, "trigger_on_buff_cost_consumed", False)) and int(getattr(it, "require_min_gc", 0) or 0) >= 3:
+                has_china124_item = True
+        gc_cur = int(buffs.get("goodConditionTurns", 0) or 0)
+        c795_turn_pending = 1.0 if any(
+            tr.phase == "turn"
+            and (tr.limit is None or tr.triggers_count < tr.limit)
+            and (tr.ttl is None or tr.ttl >= 0)
+            and all_inst.get(tr.owner_uid) is not None
+            and all_inst[tr.owner_uid].cfg.base_id == 795
+            for tr in sim.triggers
+        ) else 0.0
+        obs[idx] = float(ume127_item_cnt % 3) / 2.0
+        obs[idx + 1] = 1.0 if (has_lilja134_item and conc >= 13) else 0.0
+        obs[idx + 2] = c795_turn_pending
+        obs[idx + 3] = 1.0 if (has_china124_item and gc_cur >= 3) else 0.0
+        idx += 4
 
         # 4. Drink counts
         for dr in sim.available_drinks:

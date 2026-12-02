@@ -226,7 +226,7 @@ def test_misuzu_rules_and_tracker_gi_recast_and_removed_thresholds():
         assert tr.signature_gi_recasts_remaining == 1
         assert tr.signature_gi_recast_used_turn is True
         assert tr.genki == 16  # 30 - 3*6 + 4 (再演) = 16
-        assert tr.buffs.get("goodImpressionTurns", 0) >= 12  # 3 * floor(3 * 1.5) = 12
+        assert tr.buffs.get("goodImpressionTurns", 0) >= 12  # 3 * ceil(3 * 1.5) = 15
 
         # Further 3 GI increases same turn must wait until next turn for 2nd recast
         for _ in range(3):

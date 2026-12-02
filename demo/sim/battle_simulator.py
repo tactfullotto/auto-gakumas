@@ -12,7 +12,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from demo.core.db import GakumasDB
-from demo.core.rules import has_immediate_card_uses_gain
+from demo.core.rules import ceil_int, has_immediate_card_uses_gain
 from demo.sim.plan_rules import (
     COMMON_RULES,
     LOGIC_RULES,
@@ -23,12 +23,7 @@ from demo.sim.plan_rules import (
 )
 
 
-def _safe_ceil(value: float) -> int:
-    """Round up with float-precision tolerance matching gakumas-engine safeCeil."""
-    rounded = round(value)
-    if abs(value - rounded) < 1e-9:
-        return int(rounded)
-    return math.ceil(value)
+_safe_ceil = ceil_int
 
 
 EOT_DECREMENT_FIELDS = (
@@ -76,6 +71,67 @@ class TurnMultiplierSpec:
     multiplier: float
 
 
+def _action_effect_name(action: Dict[str, Any]) -> Optional[str]:
+    if not isinstance(action, dict):
+        return None
+    atype = action.get("type")
+    if atype == "assignment":
+        return str(action.get("lhs") or "") or None
+    if atype == "call":
+        cname = str(action.get("name") or "")
+        if cname == "setStance":
+            args = action.get("args") or []
+            if args:
+                arg0 = args[0]
+                raw_s = str((arg0.get("name") or arg0.get("value") or "") if isinstance(arg0, dict) else arg0)
+                return re.sub(r"\d", "", raw_s) or None
+        return cname or None
+    if atype == "identifier":
+        return str(action.get("name") or "") or None
+    return None
+
+
+def _is_reduction_action(action: Dict[str, Any]) -> bool:
+    if not isinstance(action, dict) or action.get("type") != "assignment":
+        return False
+    op = action.get("op")
+    if op in ("-=", "/="):
+        return True
+    if op == "=":
+        rhs = action.get("rhs")
+        if isinstance(rhs, dict) and rhs.get("type") == "number":
+            return float(rhs.get("value") or 0) == 0.0
+        return rhs == 0
+    return False
+
+
+def _collect_card_effect_names(parsed_effects: Dict[str, Any]) -> frozenset[str]:
+    """Mirror CardManager.getCardEffects: walk parsed actions + nested effects, skipping reductions."""
+    if not isinstance(parsed_effects, dict):
+        return frozenset()
+    names: set[str] = set()
+
+    def _walk(entries: Any) -> None:
+        if not isinstance(entries, list):
+            return
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            for act in entry.get("actions") or ():
+                if _is_reduction_action(act):
+                    continue
+                nm = _action_effect_name(act)
+                if nm:
+                    names.add(nm)
+                    if nm == "leisure":
+                        names.add("preservation")
+            if entry.get("effects"):
+                _walk(entry["effects"])
+
+    _walk(parsed_effects.get("actions") or ())
+    return frozenset(names)
+
+
 @dataclass
 class CardConfig:
     """Deck card configuration with optional H.I.F memory/custom battle hooks."""
@@ -110,9 +166,11 @@ class CardConfig:
     _has_card_uses_gain: bool = field(init=False, repr=False, compare=False)
     _exiles_deck_or_discard_trouble_dsl: bool = field(init=False, repr=False, compare=False)
     _trouble_synergy_min_count: int = field(init=False, repr=False, compare=False)
+    _effect_names: frozenset[str] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         pe = self.parsed_effects if isinstance(self.parsed_effects, dict) else {}
+        self._effect_names = _collect_card_effect_names(pe)
         self._conditions = tuple(pe.get("conditions") or ())
         cost_clauses = pe.get("cost") or ()
         act_list = cost_clauses[0].get("actions") or () if cost_clauses else ()
@@ -222,8 +280,22 @@ class PItemConfig:
     trigger_every_n_mental_cards: int = 0
     require_min_conc: int = 0
     grant_indirect_conc: int = 0
+    grant_conc_effect_buff: float = 0.0
+    grant_conc_effect_ttl: Optional[int] = None
     trigger_on_pidol_card_min_stamina_pct: float = 0.0
     grant_cost_reduction: int = 0
+    trigger_after_mental_card: bool = False
+    grant_mental_double_card_effect_ttl: int = 0
+    start_of_stage_score_debuff: float = 0.0
+    start_of_stage_score_debuff_ttl: int = 0
+    turn_milestone_triggers: Tuple[Tuple[int, int, int, int], ...] = ()
+    trigger_every_n_effect_cards: int = 0
+    trigger_effect_card_name: str = ""
+    grant_conc_per_removed: float = 0.0
+    trigger_on_direct_gc_delta_min: int = 0
+    grant_gc_pct_of_conc: float = 0.0
+    divide_conc_on_trigger: float = 0.0
+    lose_gc_on_trigger: int = 0
 
 
 def generate_stage_turn_schedule(
@@ -370,6 +442,7 @@ class ConditionSnapshot:
     consumed_genki: int = 0
     consumed_good_impression_turns: int = 0
     good_condition_turns_delta: int = 0
+    used_card_effect_names: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -1334,6 +1407,283 @@ def _build_hiro_140_hif_p_items(*, include_upgraded: bool = True) -> List[PItemC
     return items
 
 
+def _build_misuzu_151_hif_p_items(*, include_upgraded: bool = True) -> List[PItemConfig]:
+    """Build Sense p_idol_id=151 ([「ねえ、言っちゃうよ。」] 秦谷 美鈴) unique P-items."""
+    items = [
+        PItemConfig(
+            item_id=475,
+            name="夏の足音",
+            rarity="SSR",
+            mode="stage",
+            source_type="pIdol",
+            description="スキルカードコストで強化状態を消費した時、集中が13以上の場合、集中+2・集中効果増加5%（1ターン）・元気+1",
+            dsl_effects="at:buffCostConsumed { if:concentration>=13 { concentration+=2; setConcentrationEffectBuff(0.05,1); genki+=1 } }",
+            trigger_on_buff_cost_consumed=True,
+            require_min_conc=13,
+            grant_indirect_conc=2,
+            grant_conc_effect_buff=0.05,
+            grant_conc_effect_ttl=1,
+            grant_genki=1,
+            max_triggers=None,
+        ),
+    ]
+    if include_upgraded:
+        items.append(
+            PItemConfig(
+                item_id=476,
+                name="夏の足音+",
+                rarity="SSR",
+                mode="stage",
+                source_type="pIdol",
+                description="スキルカードコストで強化状態を消費した時、集中が13以上の場合、集中+3・集中効果増加5%（1ターン）・元気+1",
+                dsl_effects="at:buffCostConsumed { if:concentration>=13 { concentration+=3; setConcentrationEffectBuff(0.05,1); genki+=1 } }",
+                trigger_on_buff_cost_consumed=True,
+                require_min_conc=13,
+                grant_indirect_conc=3,
+                grant_conc_effect_buff=0.05,
+                grant_conc_effect_ttl=1,
+                grant_genki=1,
+                max_triggers=None,
+            )
+        )
+    return items
+
+
+def _build_china_114_hif_p_items(*, include_upgraded: bool = True) -> List[PItemConfig]:
+    """Build Sense p_idol_id=114 ([空と約束] 倉本 千奈) unique P-items."""
+    items = [
+        PItemConfig(
+            item_id=346,
+            name="届けたい想い",
+            rarity="SSR",
+            mode="stage",
+            source_type="pIdol",
+            description="残り3ターン以内のターン開始後、ランダムな山札か捨札のSSRスキルカードを手札に移動・好調の20%分集中増加・固定体力消費1（レッスン内3回）",
+            dsl_effects="at:afterStartOfTurn { if:turnsRemaining<=3 { moveRandomToHand[SSR & (deck | discarded)]; concentration+=goodConditionTurns*0.2; fixedStamina-=1 }; limit:3 }",
+            trigger_turns_remaining_lte=3,
+            move_random_ssr_to_hand=1,
+            grant_conc_pct_of_gc=0.20,
+            stamina_cost_on_trigger=1,
+            max_triggers=3,
+        ),
+    ]
+    if include_upgraded:
+        items.append(
+            PItemConfig(
+                item_id=347,
+                name="届けたい想い+",
+                rarity="SSR",
+                mode="stage",
+                source_type="pIdol",
+                description="残り3ターン以内のターン開始後、ランダムな山札か捨札のSSRスキルカードを手札に移動・好調の30%分集中増加・固定体力消費1（レッスン内3回）",
+                dsl_effects="at:afterStartOfTurn { if:turnsRemaining<=3 { moveRandomToHand[SSR & (deck | discarded)]; concentration+=goodConditionTurns*0.3; fixedStamina-=1 }; limit:3 }",
+                trigger_turns_remaining_lte=3,
+                move_random_ssr_to_hand=1,
+                grant_conc_pct_of_gc=0.30,
+                stamina_cost_on_trigger=1,
+                max_triggers=3,
+            )
+        )
+    return items
+
+
+def _build_kotone_106_hif_p_items(*, include_upgraded: bool = True) -> List[PItemConfig]:
+    """Build Sense p_idol_id=106 ([自己肯定感爆上げ↑↑しゅきしゅきソング] 藤田 ことね) unique P-items."""
+    items = [
+        PItemConfig(
+            item_id=319,
+            name="しゅきしゅきはーと",
+            rarity="SSR",
+            mode="stage",
+            source_type="pIdol",
+            description="メンタルスキルカード使用後、集中が13以上の場合、元気+2・スキルカードを引く・スキルカード使用数追加+1・次のメンタルスキルカード(Lを除く)効果追加発動（レッスン内1回）",
+            dsl_effects="at:afterCardUsed[mental] { if:concentration>=13 { genki+=2; drawCard; cardUsesRemaining+=1; at:cardUsed[mental] { if:cardRarity!=L { doubleCardEffectCards+=1 }; limit:1; ttl:1 } } limit:1 }",
+            trigger_after_mental_card=True,
+            require_min_conc=13,
+            grant_genki=2,
+            grant_draw_cards=1,
+            grant_card_uses=1,
+            grant_mental_double_card_effect_ttl=1,
+            max_triggers=1,
+        ),
+    ]
+    if include_upgraded:
+        items.append(
+            PItemConfig(
+                item_id=320,
+                name="しゅきしゅきはーと+",
+                rarity="SSR",
+                mode="stage",
+                source_type="pIdol",
+                description="メンタルスキルカード使用後、集中が13以上の場合、元気+10・スキルカードを2枚引く・スキルカード使用数追加+1・次のメンタルスキルカード(Lを除く)効果追加発動（レッスン内1回）",
+                dsl_effects="at:afterCardUsed[mental] { if:concentration>=13 { genki+=10; drawCard(2); cardUsesRemaining+=1; at:cardUsed[mental] { if:cardRarity!=L { doubleCardEffectCards+=1 }; limit:1; ttl:1 } } limit:1 }",
+                trigger_after_mental_card=True,
+                require_min_conc=13,
+                grant_genki=10,
+                grant_draw_cards=2,
+                grant_card_uses=1,
+                grant_mental_double_card_effect_ttl=1,
+                max_triggers=1,
+            )
+        )
+    return items
+
+
+def _build_saki_130_hif_p_items(*, include_upgraded: bool = True) -> List[PItemConfig]:
+    """Build Logic p_idol_id=130 ([Wildest Flower] 花海 咲季) unique P-items."""
+    items = [
+        PItemConfig(
+            item_id=402,
+            name="すべてを超えた先へ",
+            rarity="SSR",
+            mode="stage",
+            source_type="pIdol",
+            description="ステージ開始時、パラメータ上昇量減少20%（4ターン）・3ターン目やる気+2＆スキルカード使用数追加+1・6ターン目好印象+4（各レッスン内1回）",
+            dsl_effects="at:startOfStage { setScoreDebuff(0.2,4); limit:1 }; at:turn { if:turnsElapsed==2 { motivation+=2; cardUsesRemaining+=1 }; limit:1 }; at:turn { if:turnsElapsed==5 { goodImpressionTurns+=4 }; limit:1 }",
+            start_of_stage_score_debuff=0.2,
+            start_of_stage_score_debuff_ttl=4,
+            turn_milestone_triggers=((2, 2, 0, 1), (5, 0, 4, 0)),
+            max_triggers=None,
+        ),
+    ]
+    if include_upgraded:
+        items.append(
+            PItemConfig(
+                item_id=403,
+                name="すべてを超えた先へ+",
+                rarity="SSR",
+                mode="stage",
+                source_type="pIdol",
+                description="ステージ開始時、パラメータ上昇量減少20%（4ターン）・3ターン目やる気+2＆スキルカード使用数追加+1・6ターン目好印象+4＆スキルカード使用数追加+1（各レッスン内1回）",
+                dsl_effects="at:startOfStage { setScoreDebuff(0.2,4); limit:1 }; at:turn { if:turnsElapsed==2 { motivation+=2; cardUsesRemaining+=1 }; limit:1 }; at:turn { if:turnsElapsed==5 { goodImpressionTurns+=4; cardUsesRemaining+=1 }; limit:1 }",
+                start_of_stage_score_debuff=0.2,
+                start_of_stage_score_debuff_ttl=4,
+                turn_milestone_triggers=((2, 2, 0, 1), (5, 0, 4, 1)),
+                max_triggers=None,
+            )
+        )
+    return items
+
+
+def _build_ume_127_hif_p_items(*, include_upgraded: bool = True) -> List[PItemConfig]:
+    """Build Sense p_idol_id=127 ([ENDLESS DANCE] 花海 佑芽) unique P-items."""
+    items = [
+        PItemConfig(
+            item_id=393,
+            name="知らない世界へ",
+            rarity="SSR",
+            mode="stage",
+            source_type="pIdol",
+            description="集中効果のスキルカードを3回使用するごとに、集中+除外にあるスキルカード数の50%",
+            dsl_effects="at:cardUsed { if:cardHasEffect(concentration) { effectCounter+=1; if:effectCounter%3==2 { concentration+=countCards[removed]*0.5 } } }",
+            trigger_every_n_effect_cards=3,
+            trigger_effect_card_name="concentration",
+            grant_conc_per_removed=0.5,
+            max_triggers=None,
+        ),
+    ]
+    if include_upgraded:
+        items.append(
+            PItemConfig(
+                item_id=394,
+                name="知らない世界へ+",
+                rarity="SSR",
+                mode="stage",
+                source_type="pIdol",
+                description="集中効果のスキルカードを3回使用するごとに、集中+除外にあるスキルカード数の50%・元気+2",
+                dsl_effects="at:cardUsed { if:cardHasEffect(concentration) { effectCounter+=1; if:effectCounter%3==2 { concentration+=countCards[removed]*0.5; genki+=2 } } }",
+                trigger_every_n_effect_cards=3,
+                trigger_effect_card_name="concentration",
+                grant_conc_per_removed=0.5,
+                grant_genki=2,
+                max_triggers=None,
+            )
+        )
+    return items
+
+
+def _build_lilja_134_hif_p_items(*, include_upgraded: bool = True) -> List[PItemConfig]:
+    """Build Sense p_idol_id=134 ([ときめきエモーション] 葛城 リーリヤ) unique P-items."""
+    items = [
+        PItemConfig(
+            item_id=409,
+            name="わたしたちの約束",
+            rarity="SSR",
+            mode="stage",
+            source_type="pIdol",
+            description="直接効果で好調が7ターン以上増加した時、集中が13以上の場合、好調が集中の75%分増加・集中半分・絶好調1ターン・元気+2",
+            dsl_effects="at:goodConditionTurnsIncreased { if:isDirectEffect & goodConditionTurnsDelta>=7 & concentration>=13 { goodConditionTurns+=concentration*0.75; concentration/=2; perfectConditionTurns+=1; genki+=2 } }",
+            trigger_on_direct_gc_delta_min=7,
+            require_min_conc=13,
+            grant_gc_pct_of_conc=0.75,
+            divide_conc_on_trigger=2.0,
+            grant_perfect_condition=1,
+            grant_genki=2,
+            max_triggers=None,
+        ),
+    ]
+    if include_upgraded:
+        items.append(
+            PItemConfig(
+                item_id=410,
+                name="わたしたちの約束+",
+                rarity="SSR",
+                mode="stage",
+                source_type="pIdol",
+                description="直接効果で好調が7ターン以上増加した時、集中が13以上の場合、好調が集中の75%分増加・集中半分・絶好調2ターン・元気+2",
+                dsl_effects="at:goodConditionTurnsIncreased { if:isDirectEffect & goodConditionTurnsDelta>=7 & concentration>=13 { goodConditionTurns+=concentration*0.75; concentration/=2; perfectConditionTurns+=2; genki+=2 } }",
+                trigger_on_direct_gc_delta_min=7,
+                require_min_conc=13,
+                grant_gc_pct_of_conc=0.75,
+                divide_conc_on_trigger=2.0,
+                grant_perfect_condition=2,
+                grant_genki=2,
+                max_triggers=None,
+            )
+        )
+    return items
+
+
+def _build_china_124_hif_p_items(*, include_upgraded: bool = True) -> List[PItemConfig]:
+    """Build Sense p_idol_id=124 ([みちなるひろがる] 倉本 千奈) unique P-items."""
+    items = [
+        PItemConfig(
+            item_id=384,
+            name="ひろがる未来へ",
+            rarity="SSR",
+            mode="stage",
+            source_type="pIdol",
+            description="スキルカードコストで強化状態を消費した時、好調が3ターン以上の場合、集中+2・好調-1ターン・次のターン、スキルカードを引く",
+            dsl_effects="at:buffCostConsumed { if:goodConditionTurns>=3 { concentration+=2; goodConditionTurns-=1; at:turn { drawCard; limit:1 } } }",
+            trigger_on_buff_cost_consumed=True,
+            require_min_gc=3,
+            grant_indirect_conc=2,
+            lose_gc_on_trigger=1,
+            grant_next_turn_draw=1,
+            max_triggers=None,
+        ),
+    ]
+    if include_upgraded:
+        items.append(
+            PItemConfig(
+                item_id=385,
+                name="ひろがる未来へ+",
+                rarity="SSR",
+                mode="stage",
+                source_type="pIdol",
+                description="スキルカードコストで強化状態を消費した時、好調が3ターン以上の場合、集中+2・好調-1ターン・次のターン、スキルカードを2枚引く",
+                dsl_effects="at:buffCostConsumed { if:goodConditionTurns>=3 { concentration+=2; goodConditionTurns-=1; at:turn { drawCard(2); limit:1 } } }",
+                trigger_on_buff_cost_consumed=True,
+                require_min_gc=3,
+                grant_indirect_conc=2,
+                lose_gc_on_trigger=1,
+                grant_next_turn_draw=2,
+                max_triggers=None,
+            )
+        )
+    return items
+
+
 def build_last_run_hif_preset(
     db: Optional[GakumasDB] = None,
     stage: str = "round2",
@@ -1594,7 +1944,9 @@ class HeadlessBattleSimulator:
         self.p_item_active_gi_counters: Dict[int, int] = {it.item_id: 0 for it in config.p_items}
         self.p_item_sense_gc_counters: Dict[int, int] = {it.item_id: 0 for it in config.p_items}
         self.p_item_mental_conc_counters: Dict[int, int] = {it.item_id: 0 for it in config.p_items}
+        self.p_item_effect_card_counters: Dict[int, int] = {it.item_id: 0 for it in config.p_items}
         self.p_item_trigger_counts: Dict[int, int] = {it.item_id: 0 for it in config.p_items}
+        self.p_item_milestones_fired: set[Tuple[int, int]] = set()
         # Once-per-memory-card-instance (uid) and stage-wide base_id tracking
         self.memory_extra_used_uids: set[int] = set()
         self.memory_exile_used_uids: set[int] = set()
@@ -1912,14 +2264,23 @@ class HeadlessBattleSimulator:
     def total_conc_addition_buff(self) -> int:
         return sum(int(v) for v, _, _ in self.timed_conc_addition_buffs)
 
-    def _compute_concentration_gain(self, base_amount: int) -> int:
-        amt = int(base_amount)
-        if amt <= 0:
+    def _compute_concentration_gain(self, base_amount: float) -> int:
+        amt = float(base_amount)
+        if amt <= 0.0:
             return 0
-        raw_c = max(0, amt + self._metamorphosis_addition(amt)) + self.total_conc_addition_buff()
-        if raw_c <= 0:
+        raw_c = max(0.0, amt + float(self._metamorphosis_addition(amt)) + float(self.total_conc_addition_buff()))
+        if raw_c <= 0.0:
             return 0
         return _safe_ceil(raw_c * (1.0 + max(0.0, self.total_conc_gain_buff())))
+
+    def _grant_p_item_genki(self, base_genki: int) -> None:
+        if base_genki <= 0 or int(self.buffs.get("nullifyGenkiTurns", 0) or 0) > 0:
+            return
+        mot_now = max(0, int(self.buffs.get("motivation", 0) or 0))
+        raw_g = float(base_genki) + float(mot_now) * float(self.motivation_multiplier)
+        if int(self.buffs.get("uneaseTurns", 0) or 0) > 0:
+            raw_g *= 0.67
+        self.genki += _safe_ceil(raw_g)
 
     def total_mot_addition_buff(self) -> int:
         return sum(int(v) for v, _, _ in self.timed_mot_addition_buffs)
@@ -1930,8 +2291,8 @@ class HeadlessBattleSimulator:
     def total_score_debuff(self) -> float:
         return sum(float(v) for v, _, _ in self.timed_score_debuffs)
 
-    def _metamorphosis_addition(self, amount: int) -> int:
-        if amount <= 0:
+    def _metamorphosis_addition(self, amount: float) -> int:
+        if amount <= 0.0:
             return 0
         if self.metamorphosis == "metamorphosisPreparation":
             return 1
@@ -2045,6 +2406,7 @@ class HeadlessBattleSimulator:
             consumed_genki=self.consumed_genki,
             consumed_good_impression_turns=self.consumed_good_impression_turns,
             good_condition_turns_delta=self.good_condition_turns_delta,
+            used_card_effect_names=ref_card.cfg._effect_names if ref_card is not None else frozenset(),
         )
 
     def draw_cards(self, count: int = 1) -> int:
@@ -2086,19 +2448,19 @@ class HeadlessBattleSimulator:
                 return ("cost", 0, None)
             act = act_list[0]
             lhs = str(act.get("lhs") or "cost")
-            amt = int(float(self._eval_expr(act.get("rhs", 0))))
+            amt = _safe_ceil(float(self._eval_expr(act.get("rhs", 0))))
         if lhs in ("cost", "stamina"):
             if amt > 0:
                 if cfg.card_type == "active" and int(self.buffs.get("nullifyCostActiveCards", 0) or 0) > 0:
                     return (lhs, 0, "nullifyCostActiveCards")
                 if int(self.buffs.get("nullifyCostCards", 0) or 0) > 0:
                     return (lhs, 0, "nullifyCostCards")
-            eff_float = -float(amt)
+            eff_float = float(amt)
             if self.buffs.get("halfCostTurns", 0) > 0:
                 eff_float *= 0.5
             if self.buffs.get("doubleCostTurns", 0) > 0:
                 eff_float *= 2.0
-            eff = -math.floor(eff_float)
+            eff = _safe_ceil(eff_float)
             if lhs == "cost":
                 eff -= int(self.buffs.get("costReduction", 0) or 0)
                 eff += int(self.buffs.get("costIncrease", 0) or 0)
@@ -2289,6 +2651,20 @@ class HeadlessBattleSimulator:
             return True
         for tr in self.triggers:
             if not tr.grants_double_card_effect or tr.phase != "activeCardUsed":
+                continue
+            if tr.limit is not None and tr.triggers_count >= tr.limit:
+                continue
+            if tr.ttl is not None and tr.ttl < 0:
+                continue
+            if same_turn_only and tr.ttl != 1:
+                continue
+            return True
+        return False
+
+    def has_armed_mental_retrigger(self, *, same_turn_only: bool = False) -> bool:
+        """Return True if a Mental-only double-effect trigger is armed (optionally same-turn ttl==1 only)."""
+        for tr in self.triggers:
+            if not tr.grants_double_card_effect or tr.phase != "mentalCardUsed":
                 continue
             if tr.limit is not None and tr.triggers_count >= tr.limit:
                 continue
@@ -2653,6 +3029,9 @@ class HeadlessBattleSimulator:
             return False
         # Do not force a lower-value Active card to consume #25 Active-only retrigger
         if self.has_armed_active_retrigger() and cfg_c.card_type == "active" and cfg_c.rarity != "L":
+            return False
+        # Do not force a non-L Mental card to consume a Mental-only retrigger (#319/#320 しゅきしゅきはーと(+))
+        if self.has_armed_mental_retrigger() and cfg_c.card_type == "mental" and cfg_c.rarity != "L":
             return False
         # Never auto-force plan double-effect enablers or resource-zeroing finishers prematurely
         rules_free = self.plan_rules
@@ -3133,6 +3512,38 @@ class HeadlessBattleSimulator:
                     if it.grant_indirect_gi > 0:
                         self._add_good_impression_indirect(it.grant_indirect_gi)
 
+                # Stage P-items firing every N cards having a specific effect (#393/#394 知らない世界へ(+))
+                used_effs = (
+                    cond_snap.used_card_effect_names
+                    if cond_snap is not None
+                    else (self.used_card.cfg._effect_names if self.used_card is not None else frozenset())
+                )
+                for it in self.config.p_items:
+                    trig_n = int(getattr(it, "trigger_every_n_effect_cards", 0) or 0)
+                    eff_name = str(getattr(it, "trigger_effect_card_name", "") or "")
+                    if it.mode != "stage" or trig_n <= 0 or not eff_name:
+                        continue
+                    if eff_name not in used_effs:
+                        continue
+                    if it.max_triggers is not None and self.p_item_trigger_counts[it.item_id] >= it.max_triggers:
+                        continue
+                    new_cnt = self.p_item_effect_card_counters.get(it.item_id, 0) + 1
+                    self.p_item_effect_card_counters[it.item_id] = new_cnt
+                    if new_cnt % trig_n == 0:
+                        self.p_item_trigger_counts[it.item_id] += 1
+                        conc_per_rem = float(getattr(it, "grant_conc_per_removed", 0.0) or 0.0)
+                        if conc_per_rem > 0.0:
+                            raw_c = float(len(self.exhaust_pile)) * conc_per_rem
+                            if raw_c > 0.0:
+                                gained_c = self._compute_concentration_gain(raw_c)
+                                if gained_c > 0:
+                                    self._set_buff_value(
+                                        "concentration",
+                                        int(self.buffs.get("concentration", 0) or 0) + gained_c,
+                                    )
+                        if it.grant_genki > 0:
+                            self._grant_p_item_genki(int(it.grant_genki))
+
             # Stage P-items firing at activeCardUsed (#459/#460 アイドル博士の必需品(+))
             if phase == "activeCardUsed":
                 gi_for_cond = int(
@@ -3245,6 +3656,54 @@ class HeadlessBattleSimulator:
                         if it.stamina_cost_on_trigger > 0:
                             self.stamina = max(0, self.stamina - it.stamina_cost_on_trigger)
 
+            # Stage P-items firing at direct goodConditionTurnsIncreased (#409/#410 わたしたちの約束(+))
+            if phase == "goodConditionTurnsIncreased" and self._current_change_is_direct:
+                delta_val = int(
+                    cond_snap.good_condition_turns_delta
+                    if cond_snap is not None
+                    else self.good_condition_turns_delta
+                )
+                conc_cond = int(
+                    (cond_snap.buffs if cond_snap is not None else self.buffs).get("concentration", 0) or 0
+                )
+                for it in self.config.p_items:
+                    min_delta = int(getattr(it, "trigger_on_direct_gc_delta_min", 0) or 0)
+                    if it.mode != "stage" or min_delta <= 0:
+                        continue
+                    if delta_val < min_delta or conc_cond < int(getattr(it, "require_min_conc", 0) or 0):
+                        continue
+                    if it.max_triggers is not None and self.p_item_trigger_counts[it.item_id] >= it.max_triggers:
+                        continue
+                    self.p_item_trigger_counts[it.item_id] += 1
+                    cur_conc = int(self.buffs.get("concentration", 0) or 0)
+                    gc_pct = float(getattr(it, "grant_gc_pct_of_conc", 0.0) or 0.0)
+                    if gc_pct > 0.0:
+                        raw_gc = float(cur_conc) * gc_pct
+                        if raw_gc > 0.0:
+                            base_gc = max(0.0, raw_gc + float(self._metamorphosis_addition(raw_gc)))
+                            gained_gc = _safe_ceil(base_gc * (1.0 + max(0.0, self.total_gc_gain_buff())))
+                            if gained_gc > 0:
+                                self._set_buff_value(
+                                    "goodConditionTurns",
+                                    int(self.buffs.get("goodConditionTurns", 0) or 0) + gained_gc,
+                                )
+                    div_c = float(getattr(it, "divide_conc_on_trigger", 0.0) or 0.0)
+                    if div_c > 0.0:
+                        self._set_buff_value("concentration", _safe_ceil(float(cur_conc) / div_c))
+                    if it.grant_perfect_condition > 0:
+                        pc_base = max(
+                            0,
+                            int(it.grant_perfect_condition)
+                            + self._metamorphosis_addition(float(it.grant_perfect_condition)),
+                        )
+                        if pc_base > 0:
+                            self._set_buff_value(
+                                "perfectConditionTurns",
+                                int(self.buffs.get("perfectConditionTurns", 0) or 0) + pc_base,
+                            )
+                    if it.grant_genki > 0:
+                        self._grant_p_item_genki(int(it.grant_genki))
+
             # Stage P-items firing at startOfTurn (e.g. 包まれるやさしさ: Vi turn & 好調>=10)
             if phase == "startOfTurn":
                 for it in self.config.p_items:
@@ -3297,7 +3756,7 @@ class HeadlessBattleSimulator:
                     if it.stamina_cost_on_trigger > 0:
                         self.stamina = max(0, self.stamina - it.stamina_cost_on_trigger)
 
-            # Stage P-items firing at afterStartOfTurn (e.g. #27092 届けたい想い: 残り3T以内 SSR移動 + 好調20%集中 + 固定体力-1)
+            # Stage P-items firing at afterStartOfTurn (e.g. #346/#347/#27092 届けたい想い(+): 残り3T以内 SSR移動 + 好調20%/30%集中 + 固定体力-1)
             if phase == "afterStartOfTurn":
                 for it in self.config.p_items:
                     if it.mode != "stage" or it.trigger_turns_remaining_lte <= 0:
@@ -3306,11 +3765,7 @@ class HeadlessBattleSimulator:
                         continue
                     if it.max_triggers is not None and self.p_item_trigger_counts[it.item_id] >= it.max_triggers:
                         continue
-                    if it.stamina_cost_on_trigger > 0 and self.stamina < it.stamina_cost_on_trigger:
-                        continue
                     self.p_item_trigger_counts[it.item_id] += 1
-                    if it.stamina_cost_on_trigger > 0:
-                        self.stamina = max(0, self.stamina - it.stamina_cost_on_trigger)
                     if it.move_random_ssr_to_hand > 0 and len(self.hand) < self.MAX_HAND_SIZE:
                         ssr_cands = [
                             (zlist, inst)
@@ -3322,20 +3777,26 @@ class HeadlessBattleSimulator:
                             if not ssr_cands or len(self.hand) >= self.MAX_HAND_SIZE:
                                 break
                             zlist, moved_inst = ssr_cands.pop(self.rng.randrange(len(ssr_cands)))
+                            if zlist is self.draw_pile:
+                                old_idx = self.draw_pile.index(moved_inst)
+                                if old_idx < self.pinned_top_deck_count:
+                                    self.pinned_top_deck_count = max(0, self.pinned_top_deck_count - 1)
                             zlist.remove(moved_inst)
                             self.hand.append(moved_inst)
                             self.moved_card = moved_inst
                             self._fire_phase("cardMovedToHand", is_direct=True)
                     if it.grant_conc_pct_of_gc > 0:
                         cur_gc = int(self.buffs.get("goodConditionTurns", 0) or 0)
-                        add_c = _safe_ceil(cur_gc * it.grant_conc_pct_of_gc)
-                        if add_c > 0:
-                            gained = self._compute_concentration_gain(add_c)
+                        raw_add_c = float(cur_gc) * float(it.grant_conc_pct_of_gc)
+                        if raw_add_c > 0.0:
+                            gained = self._compute_concentration_gain(raw_add_c)
                             if gained > 0:
                                 self._set_buff_value(
                                     "concentration",
                                     int(self.buffs.get("concentration", 0) or 0) + gained,
                                 )
+                    if it.stamina_cost_on_trigger > 0:
+                        self.stamina = max(0, self.stamina - it.stamina_cost_on_trigger)
 
             # Stage P-items firing at afterCardUsed (e.g. 憧れ続けた輝き: 好調>=8, every 4th 好調 card; #442/#443 すべてを賭けた輝き(+))
             if phase == "afterCardUsed" and self.used_card is not None:
@@ -3396,6 +3857,59 @@ class HeadlessBattleSimulator:
                                 self.card_uses_remaining += it.grant_card_uses
                             if it.grant_draw_cards > 0:
                                 self.draw_cards(it.grant_draw_cards)
+
+            # Stage P-items firing strictly at afterMentalCardUsed (#319/#320 しゅきしゅきはーと(+))
+            if phase == "afterMentalCardUsed":
+                conc_for_cond = int(
+                    (cond_snap.buffs if cond_snap is not None else self.buffs).get("concentration", 0) or 0
+                )
+                for it in self.config.p_items:
+                    if it.mode != "stage" or not bool(getattr(it, "trigger_after_mental_card", False)):
+                        continue
+                    if conc_for_cond < int(getattr(it, "require_min_conc", 0) or 0):
+                        continue
+                    if it.max_triggers is not None and self.p_item_trigger_counts[it.item_id] >= it.max_triggers:
+                        continue
+                    self.p_item_trigger_counts[it.item_id] += 1
+                    if it.grant_genki > 0 and int(self.buffs.get("nullifyGenkiTurns", 0) or 0) <= 0:
+                        mot_now = max(0, int(self.buffs.get("motivation", 0) or 0))
+                        raw_g = float(it.grant_genki) + float(mot_now) * float(self.motivation_multiplier)
+                        if int(self.buffs.get("uneaseTurns", 0) or 0) > 0:
+                            raw_g *= 0.67
+                        self.genki += _safe_ceil(raw_g)
+                    if it.grant_draw_cards > 0:
+                        self.draw_cards(it.grant_draw_cards)
+                    if it.grant_card_uses > 0:
+                        self.card_uses_remaining += int(it.grant_card_uses)
+                    mental_dbl_ttl = int(getattr(it, "grant_mental_double_card_effect_ttl", 0) or 0)
+                    if mental_dbl_ttl > 0:
+                        self.triggers.append(
+                            ActiveTrigger(
+                                owner_name=it.name,
+                                owner_uid=-it.item_id,
+                                phase="mentalCardUsed",
+                                conditions=[
+                                    {
+                                        "type": "comparison",
+                                        "op": "!=",
+                                        "left": {"type": "identifier", "name": "cardRarity"},
+                                        "right": {"type": "identifier", "name": "L"},
+                                    }
+                                ],
+                                actions=[
+                                    {
+                                        "type": "assignment",
+                                        "lhs": "doubleCardEffectCards",
+                                        "op": "+=",
+                                        "rhs": {"type": "number", "value": 1},
+                                    }
+                                ],
+                                limit=1,
+                                ttl=mental_dbl_ttl,
+                                is_passive_card_effect=False,
+                                grants_double_card_effect=True,
+                            )
+                        )
 
             # Stage P-items firing at endOfTurn (e.g. #9136 夢を創るステッキ; #514/#515 お返しの髪飾り(+))
             if phase == "endOfTurn":
@@ -3488,15 +4002,17 @@ class HeadlessBattleSimulator:
                             ttl_d = max(1, int(getattr(it, "after_start_of_stage_score_debuff_ttl", 0) or 2))
                             self.timed_score_debuffs.append((s_debuff, ttl_d, not self.in_unfresh_phase))
 
-            # Stage P-items firing at startOfStage (e.g. #386/#387 みちなるシグナル(+): +genki, +mot, -80% maxStamina)
+            # Stage P-items firing at startOfStage (#386/#387 みちなるシグナル(+); #402/#403 すべてを超えた先へ(+))
             if phase == "startOfStage" and not self.config.skip_start_of_stage_stat_items:
                 for it in self.config.p_items:
                     if it.mode != "stage":
                         continue
+                    s_debuff = float(getattr(it, "start_of_stage_score_debuff", 0.0) or 0.0)
                     has_s_eff = (
                         int(getattr(it, "start_of_stage_genki", 0) or 0) > 0
                         or int(getattr(it, "start_of_stage_motivation", 0) or 0) > 0
                         or float(getattr(it, "start_of_stage_lose_stamina_pct", 0.0) or 0.0) > 0.0
+                        or s_debuff > 0.0
                     )
                     if not has_s_eff:
                         continue
@@ -3519,11 +4035,52 @@ class HeadlessBattleSimulator:
                             0,
                             _safe_ceil(float(self.stamina) - float(self.max_stamina) * lose_pct),
                         )
+                    if s_debuff > 0.0:
+                        self.p_item_trigger_counts[it.item_id] += 1
+                        if int(self.buffs.get("nullifyDebuff", 0) or 0) > 0:
+                            self.buffs["nullifyDebuff"] -= 1
+                        else:
+                            ttl_sd = max(1, int(getattr(it, "start_of_stage_score_debuff_ttl", 0) or 4))
+                            self.timed_score_debuffs.append((s_debuff, ttl_sd, not self.in_unfresh_phase))
 
-            # Stage P-items firing at buffCostConsumed (e.g. #386/#387 みちなるシグナル(+): +20% maxStamina, +10% GI effect buff)
+            # Stage P-items firing at turn milestones (#402/#403 すべてを超えた先へ(+))
+            if phase == "turn":
+                for it in self.config.p_items:
+                    if it.mode != "stage":
+                        continue
+                    milestones = getattr(it, "turn_milestone_triggers", ()) or ()
+                    for t_el, m_add, gi_add, cu_add in milestones:
+                        ms_key = (it.item_id, int(t_el))
+                        if ms_key in self.p_item_milestones_fired or self.turns_elapsed != int(t_el):
+                            continue
+                        if it.max_triggers is not None and self.p_item_trigger_counts[it.item_id] >= it.max_triggers:
+                            continue
+                        self.p_item_milestones_fired.add(ms_key)
+                        self.p_item_trigger_counts[it.item_id] += 1
+                        if int(m_add) > 0:
+                            gained_m = _safe_ceil(float(m_add) * (1.0 + max(0.0, self.total_mot_gain_buff())))
+                            if gained_m > 0:
+                                self._set_buff_value(
+                                    "motivation",
+                                    int(self.buffs.get("motivation", 0) or 0) + gained_m,
+                                )
+                        if int(gi_add) > 0:
+                            self._add_good_impression_indirect(float(gi_add))
+                        if int(cu_add) > 0:
+                            self.card_uses_remaining += int(cu_add)
+
+            # Stage P-items firing at buffCostConsumed (e.g. #384/#385 ひろがる未来へ(+); #386/#387 みちなるシグナル(+); #475/#476 夏の足音(+))
             if phase == "buffCostConsumed":
+                snap_buffs = cond_snap.buffs if cond_snap is not None else self.buffs
+                conc_for_cond = int(snap_buffs.get("concentration", 0) or 0)
+                gc_for_cond = int(snap_buffs.get("goodConditionTurns", 0) or 0)
+                is_fresh = not self.in_unfresh_phase
                 for it in self.config.p_items:
                     if it.mode != "stage" or not bool(getattr(it, "trigger_on_buff_cost_consumed", False)):
+                        continue
+                    if conc_for_cond < int(getattr(it, "require_min_conc", 0) or 0):
+                        continue
+                    if gc_for_cond < int(getattr(it, "require_min_gc", 0) or 0):
                         continue
                     if it.max_triggers is not None and self.p_item_trigger_counts[it.item_id] >= it.max_triggers:
                         continue
@@ -3536,6 +4093,50 @@ class HeadlessBattleSimulator:
                         )
                     if float(getattr(it, "grant_perm_gi_effect_buff", 0.0) or 0.0) > 0.0:
                         self.perm_gi_effect_buff += float(it.grant_perm_gi_effect_buff)
+                    c_add = int(getattr(it, "grant_indirect_conc", 0) or 0)
+                    if c_add > 0:
+                        gained_c = self._compute_concentration_gain(c_add)
+                        if gained_c > 0:
+                            self._set_buff_value(
+                                "concentration",
+                                int(self.buffs.get("concentration", 0) or 0) + gained_c,
+                            )
+                    lose_gc = int(getattr(it, "lose_gc_on_trigger", 0) or 0)
+                    if lose_gc > 0:
+                        self._set_buff_value(
+                            "goodConditionTurns",
+                            int(self.buffs.get("goodConditionTurns", 0) or 0) - lose_gc,
+                        )
+                    if int(getattr(it, "grant_next_turn_draw", 0) or 0) > 0:
+                        self.triggers.append(
+                            ActiveTrigger(
+                                owner_name=it.name,
+                                owner_uid=-it.item_id,
+                                phase="turn",
+                                conditions=[],
+                                actions=[
+                                    {
+                                        "type": "call",
+                                        "name": "drawCard",
+                                        "args": [{"type": "number", "value": int(it.grant_next_turn_draw)}],
+                                    }
+                                ],
+                                limit=1,
+                            )
+                        )
+                    c_eff = float(getattr(it, "grant_conc_effect_buff", 0.0) or 0.0)
+                    if c_eff > 0.0:
+                        c_eff_ttl = getattr(it, "grant_conc_effect_ttl", None)
+                        if c_eff_ttl is None:
+                            self.perm_conc_effect_buff += c_eff
+                        else:
+                            self.timed_conc_effect_buffs.append((c_eff, max(1, int(c_eff_ttl)), is_fresh))
+                    if it.grant_genki > 0 and int(self.buffs.get("nullifyGenkiTurns", 0) or 0) <= 0:
+                        mot_now = max(0, int(self.buffs.get("motivation", 0) or 0))
+                        raw_g = float(it.grant_genki) + float(mot_now) * float(self.motivation_multiplier)
+                        if int(self.buffs.get("uneaseTurns", 0) or 0) > 0:
+                            raw_g *= 0.67
+                        self.genki += _safe_ceil(raw_g)
 
             for tr in snapshot_triggers:
                 if tr.phase != phase:
@@ -3656,34 +4257,33 @@ class HeadlessBattleSimulator:
                 return
 
             if lhs == "fixedGenki" and op == "+=":
-                self.genki = max(0, self.genki + int(val))
+                self.genki = max(0, _safe_ceil(float(self.genki) + float(val)))
                 return
 
             if lhs == "genki":
                 if op == "+=":
                     if self.buffs.get("nullifyGenkiTurns", 0) > 0:
                         return
-                    add_g = _safe_ceil(val)
-                    if add_g > 0:
+                    if float(val) > 0.0:
                         mot_now = max(0, int(self.buffs.get("motivation", 0) or 0))
-                        raw_g = float(add_g) + float(mot_now) * float(self.motivation_multiplier)
+                        raw_g = float(val) + float(mot_now) * float(self.motivation_multiplier)
                         if self.buffs.get("uneaseTurns", 0) > 0:
                             raw_g *= 0.67
                         self.genki += _safe_ceil(raw_g)
                 elif op == "=":
                     prev_g = self.genki
-                    self.genki = max(0, int(val))
+                    self.genki = max(0, _safe_ceil(float(val)))
                     if self.genki < prev_g:
                         self.consumed_genki += prev_g - self.genki
                 elif op == "-=":
                     prev_g = self.genki
-                    self.genki = max(0, self.genki - max(0, int(val)))
+                    self.genki = max(0, _safe_ceil(float(self.genki) - max(0.0, float(val))))
                     if self.genki < prev_g:
                         self.consumed_genki += prev_g - self.genki
                 elif op == "/=":
                     if val > 0:
                         prev_g = self.genki
-                        self.genki = max(0, int(self.genki // val))
+                        self.genki = max(0, _safe_ceil(float(self.genki) / float(val)))
                         if self.genki < prev_g:
                             self.consumed_genki += prev_g - self.genki
                 return
@@ -3700,7 +4300,13 @@ class HeadlessBattleSimulator:
                     self._set_buff_value("goodImpressionTurns", _safe_ceil(cur * val))
                 elif op == "-=":
                     cur = int(self.buffs.get("goodImpressionTurns", 0) or 0)
-                    self._set_buff_value("goodImpressionTurns", cur - int(val))
+                    self._set_buff_value("goodImpressionTurns", _safe_ceil(float(cur) - float(val)))
+                elif op == "=":
+                    self._set_buff_value("goodImpressionTurns", _safe_ceil(float(val)))
+                elif op == "/=":
+                    if val > 0:
+                        cur = int(self.buffs.get("goodImpressionTurns", 0) or 0)
+                        self._set_buff_value("goodImpressionTurns", _safe_ceil(float(cur) / float(val)))
                 return
 
             if lhs == "fixedStamina":
@@ -3712,15 +4318,20 @@ class HeadlessBattleSimulator:
 
             if lhs == "stamina":
                 if op == "-=":
-                    eff_float = -float(val)
+                    eff_float = float(val)
                     if self.buffs.get("halfCostTurns", 0) > 0:
                         eff_float *= 0.5
                     if self.buffs.get("doubleCostTurns", 0) > 0:
                         eff_float *= 2.0
-                    cost_amt = max(0, -math.floor(eff_float))
+                    cost_amt = max(0, _safe_ceil(eff_float))
                     self.stamina = max(0, self.stamina - cost_amt)
                 elif op == "+=":
-                    self.stamina = min(self.max_stamina, self.stamina + int(val))
+                    self.stamina = min(self.max_stamina, _safe_ceil(float(self.stamina) + float(val)))
+                elif op == "=":
+                    self.stamina = max(0, min(self.max_stamina, _safe_ceil(float(val))))
+                elif op == "/=":
+                    if val > 0:
+                        self.stamina = max(0, _safe_ceil(float(self.stamina) / float(val)))
                 return
 
             if lhs == "cardUsesRemaining" and op == "+=":
@@ -3739,13 +4350,13 @@ class HeadlessBattleSimulator:
                 cur = int(self.buffs.get("goodConditionTurns", 0) or 0)
                 is_direct = (self.phase in DIRECT_CHANGE_PHASES) or self._active_reservation_is_card
                 if op == "+=":
-                    amt = int(val)
-                    if amt > 0:
-                        base_v = max(0, amt + self._metamorphosis_addition(amt))
+                    amt = float(val)
+                    if amt > 0.0:
+                        base_v = max(0.0, amt + float(self._metamorphosis_addition(amt)))
                         gain_mult = 1.0 + max(0.0, self.total_gc_gain_buff())
                         add_b = self.total_gc_addition_buff() if is_direct else 0
-                        raw_g = base_v + add_b
-                        gained = _safe_ceil(raw_g * gain_mult) if raw_g > 0 else 0
+                        raw_g = base_v + float(add_b)
+                        gained = _safe_ceil(raw_g * gain_mult) if raw_g > 0.0 else 0
                         new_val = cur + gained
                         self._set_buff_value("goodConditionTurns", new_val)
                         if is_direct and new_val > cur:
@@ -3756,9 +4367,12 @@ class HeadlessBattleSimulator:
                             finally:
                                 self.good_condition_turns_delta = prev_delta
                 elif op == "-=":
-                    self._set_buff_value("goodConditionTurns", cur - int(val))
+                    self._set_buff_value("goodConditionTurns", _safe_ceil(float(cur) - float(val)))
+                elif op == "/=":
+                    if val > 0:
+                        self._set_buff_value("goodConditionTurns", _safe_ceil(float(cur) / float(val)))
                 elif op == "=":
-                    self._set_buff_value("goodConditionTurns", int(val))
+                    self._set_buff_value("goodConditionTurns", _safe_ceil(float(val)))
                 elif op == "*=":
                     new_val = _safe_ceil(cur * val)
                     self._set_buff_value("goodConditionTurns", new_val)
@@ -3775,17 +4389,20 @@ class HeadlessBattleSimulator:
                 cur = int(self.buffs.get("concentration", 0) or 0)
                 is_direct = (self.phase in DIRECT_CHANGE_PHASES) or self._active_reservation_is_card
                 if op == "+=":
-                    amt = int(val)
-                    if amt > 0:
+                    amt = float(val)
+                    if amt > 0.0:
                         gained = self._compute_concentration_gain(amt)
                         new_val = cur + gained
                         self._set_buff_value("concentration", new_val)
                         if is_direct and new_val > cur:
                             self._fire_phase("concentrationIncreased", is_direct=True)
                 elif op == "-=":
-                    self._set_buff_value("concentration", cur - int(val))
+                    self._set_buff_value("concentration", _safe_ceil(float(cur) - float(val)))
+                elif op == "/=":
+                    if val > 0:
+                        self._set_buff_value("concentration", _safe_ceil(float(cur) / float(val)))
                 elif op == "=":
-                    self._set_buff_value("concentration", int(val))
+                    self._set_buff_value("concentration", _safe_ceil(float(val)))
                 elif op == "*=":
                     new_val = _safe_ceil(cur * val)
                     self._set_buff_value("concentration", new_val)
@@ -3795,35 +4412,43 @@ class HeadlessBattleSimulator:
 
             if lhs == "perfectConditionTurns":
                 cur = int(self.buffs.get("perfectConditionTurns", 0) or 0)
-                amt = int(val)
+                amt = float(val)
                 if op == "+=":
-                    if amt > 0:
-                        base_v = max(0, amt + self._metamorphosis_addition(amt))
-                        if base_v > 0:
-                            self._set_buff_value("perfectConditionTurns", cur + base_v)
+                    if amt > 0.0:
+                        base_v = max(0.0, amt + float(self._metamorphosis_addition(amt)))
+                        gained = _safe_ceil(base_v)
+                        if gained > 0:
+                            self._set_buff_value("perfectConditionTurns", cur + gained)
                 elif op == "-=":
-                    self._set_buff_value("perfectConditionTurns", cur - amt)
+                    self._set_buff_value("perfectConditionTurns", _safe_ceil(float(cur) - amt))
+                elif op == "/=":
+                    if amt > 0.0:
+                        self._set_buff_value("perfectConditionTurns", _safe_ceil(float(cur) / amt))
                 elif op == "=":
-                    self._set_buff_value("perfectConditionTurns", amt)
+                    self._set_buff_value("perfectConditionTurns", _safe_ceil(amt))
                 elif op == "*=":
-                    self._set_buff_value("perfectConditionTurns", _safe_ceil(cur * val))
+                    self._set_buff_value("perfectConditionTurns", _safe_ceil(float(cur) * amt))
                 return
 
             if lhs == "motivation":
                 cur = int(self.buffs.get("motivation", 0) or 0)
+                amt = float(val)
                 is_direct = (self.phase in DIRECT_CHANGE_PHASES) or self._active_reservation_is_card
                 if op == "+=":
-                    if int(val) > 0:
+                    if amt > 0.0:
                         add_b = self.total_mot_addition_buff() if is_direct else 0
                         gain_mult = 1.0 + max(0.0, self.total_mot_gain_buff())
-                        gained = _safe_ceil((int(val) + add_b) * gain_mult)
+                        gained = _safe_ceil((amt + float(add_b)) * gain_mult)
                         self._set_buff_value("motivation", cur + gained)
                         if is_direct:
                             self._fire_phase("motivationIncreased", is_direct=True)
                 elif op == "-=":
-                    self._set_buff_value("motivation", cur - int(val))
+                    self._set_buff_value("motivation", _safe_ceil(float(cur) - amt))
+                elif op == "/=":
+                    if amt > 0.0:
+                        self._set_buff_value("motivation", _safe_ceil(float(cur) / amt))
                 elif op == "=":
-                    self._set_buff_value("motivation", int(val))
+                    self._set_buff_value("motivation", _safe_ceil(amt))
                 elif op == "*=":
                     new_v = _safe_ceil(cur * val)
                     self._set_buff_value("motivation", new_v)
@@ -3839,11 +4464,14 @@ class HeadlessBattleSimulator:
             ):
                 cur = int(self.buffs.get(lhs, 0) or 0)
                 if op == "+=":
-                    self._set_buff_value(lhs, cur + int(val))
+                    self._set_buff_value(lhs, _safe_ceil(float(cur) + float(val)))
                 elif op == "-=":
-                    self._set_buff_value(lhs, cur - int(val))
+                    self._set_buff_value(lhs, _safe_ceil(float(cur) - float(val)))
+                elif op == "/=":
+                    if val > 0:
+                        self._set_buff_value(lhs, _safe_ceil(float(cur) / float(val)))
                 elif op == "=":
-                    self._set_buff_value(lhs, int(val))
+                    self._set_buff_value(lhs, _safe_ceil(float(val)))
                 elif op == "*=":
                     self._set_buff_value(lhs, _safe_ceil(cur * val))
                 return
@@ -3866,6 +4494,10 @@ class HeadlessBattleSimulator:
                 b_val = float(args[0])
                 ttl = int(args[1]) if len(args) >= 2 else 999
                 self.timed_gi_gain_buffs.append((b_val, ttl, is_fresh))
+            elif cname == "setGoodImpressionTurnsTimesBuff":
+                b_val_i = _safe_ceil(float(args[0]))
+                ttl = int(args[1]) if len(args) >= 2 else 999
+                self.timed_extra_gi_eot.append((b_val_i, ttl, is_fresh))
             elif cname == "setScoreBuff":
                 b_val = float(args[0])
                 ttl = int(args[1]) if len(args) >= 2 else None
@@ -3888,7 +4520,7 @@ class HeadlessBattleSimulator:
                 else:
                     self.timed_conc_gain_buffs.append((b_val, ttl, is_fresh))
             elif cname == "setConcentrationAdditionBuff":
-                b_val_i = int(round(float(args[0])))
+                b_val_i = _safe_ceil(float(args[0]))
                 ttl = int(args[1]) if len(args) >= 2 else 999
                 self.timed_conc_addition_buffs.append((b_val_i, ttl, is_fresh))
             elif cname == "setGoodConditionTurnsBuff":
@@ -3899,11 +4531,11 @@ class HeadlessBattleSimulator:
                 else:
                     self.timed_gc_gain_buffs.append((b_val, ttl, is_fresh))
             elif cname == "setGoodConditionTurnsAdditionBuff":
-                b_val = int(round(float(args[0])))
+                b_val = _safe_ceil(float(args[0]))
                 ttl = int(args[1]) if len(args) >= 2 else 999
                 self.timed_gc_addition_buffs.append((b_val, ttl, is_fresh))
             elif cname == "setMotivationAdditionBuff":
-                b_val = int(round(float(args[0])))
+                b_val = _safe_ceil(float(args[0]))
                 ttl = int(args[1]) if len(args) >= 2 else 999
                 self.timed_mot_addition_buffs.append((b_val, ttl, is_fresh))
             elif cname == "setMotivationBuff":
@@ -4360,6 +4992,18 @@ class HeadlessBattleSimulator:
             if cname == "floor":
                 args = expr.get("args") or []
                 return float(math.floor(self._eval_expr(args[0], snap=snap, trig=trig))) if args else 0.0
+            if cname == "cardHasEffect":
+                args = expr.get("args") or []
+                if not args:
+                    return 0.0
+                arg0 = args[0]
+                eff_name = str(arg0.get("name") or arg0.get("value") or "") if isinstance(arg0, dict) else str(arg0)
+                eff_set = (
+                    snap.used_card_effect_names
+                    if snap is not None
+                    else (self.used_card.cfg._effect_names if self.used_card is not None else frozenset())
+                )
+                return 1.0 if eff_name in eff_set else 0.0
             return 0.0
 
         if etype == "unary":
@@ -4569,7 +5213,9 @@ class HeadlessBattleSimulator:
         cloned.p_item_active_gi_counters = dict(self.p_item_active_gi_counters)
         cloned.p_item_sense_gc_counters = dict(self.p_item_sense_gc_counters)
         cloned.p_item_mental_conc_counters = dict(self.p_item_mental_conc_counters)
+        cloned.p_item_effect_card_counters = dict(self.p_item_effect_card_counters)
         cloned.p_item_trigger_counts = dict(self.p_item_trigger_counts)
+        cloned.p_item_milestones_fired = set(self.p_item_milestones_fired)
         cloned.memory_extra_used_uids = set(self.memory_extra_used_uids)
         cloned.memory_exile_used_uids = set(self.memory_exile_used_uids)
         cloned.memory_extra_used_base_ids = set(self.memory_extra_used_base_ids)

@@ -27,16 +27,23 @@ from demo.sim.battle_simulator import (
     PItemConfig,
     TurnMultiplierSpec,
     _build_hif_p_items,
+    _build_china_114_hif_p_items,
+    _build_china_124_hif_p_items,
     _build_hiro_125_hif_p_items,
     _build_hiro_140_hif_p_items,
     _build_kanae_164_hif_p_items,
     _build_kanae_165_hif_p_items,
     _build_kanae_166_hif_p_items,
+    _build_kotone_106_hif_p_items,
+    _build_lilja_134_hif_p_items,
     _build_lilja_141_hif_p_items,
+    _build_misuzu_151_hif_p_items,
+    _build_saki_130_hif_p_items,
     _build_sena_155_hif_p_items,
     _build_sense_hif_p_items,
     _build_temari_138_hif_p_items,
     _build_tsubame_167_hif_p_items,
+    _build_ume_127_hif_p_items,
     _build_ume_136_hif_p_items,
     _build_ume_146_hif_p_items,
     _make_card_config,
@@ -53,7 +60,10 @@ _KNOWN_STAGE_P_ITEMS: Dict[int, PItemConfig] = {
     for it in (
         _build_hif_p_items(include_cheering_stick=True)
         + _build_sense_hif_p_items()
+        + _build_china_124_hif_p_items(include_upgraded=True)
         + _build_hiro_125_hif_p_items(include_upgraded=True)
+        + _build_ume_127_hif_p_items(include_upgraded=True)
+        + _build_lilja_134_hif_p_items(include_upgraded=True)
         + _build_ume_136_hif_p_items(include_upgraded=True)
         + _build_lilja_141_hif_p_items(include_upgraded=True)
         + _build_temari_138_hif_p_items(include_upgraded=True)
@@ -64,6 +74,10 @@ _KNOWN_STAGE_P_ITEMS: Dict[int, PItemConfig] = {
         + _build_kanae_166_hif_p_items(include_upgraded=True)
         + _build_tsubame_167_hif_p_items(include_upgraded=True)
         + _build_hiro_140_hif_p_items(include_upgraded=True)
+        + _build_misuzu_151_hif_p_items(include_upgraded=True)
+        + _build_china_114_hif_p_items(include_upgraded=True)
+        + _build_kotone_106_hif_p_items(include_upgraded=True)
+        + _build_saki_130_hif_p_items(include_upgraded=True)
     )
 }
 _BANNED_DRINK_IDS = frozenset({19})  # #19 初星スペシャル青汁 (banned)
@@ -153,8 +167,29 @@ def build_p_items_from_loadout(
     plan_l = (plan or "logic").lower()
     if not equipped_p_items:
         if scenario_id in ("hif_honsen", "hif"):
+            if p_idol_id is not None and int(p_idol_id) == 106:
+                res = [_KNOWN_STAGE_P_ITEMS[319]]
+                if is_r2:
+                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                return res
+            if p_idol_id is not None and int(p_idol_id) == 114:
+                res = [_KNOWN_STAGE_P_ITEMS[346]]
+                if is_r2:
+                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                return res
+            _sense_default_item_by_pid = {124: 384, 127: 393, 134: 409}
+            if p_idol_id is not None and int(p_idol_id) in _sense_default_item_by_pid:
+                res = [_KNOWN_STAGE_P_ITEMS[_sense_default_item_by_pid[int(p_idol_id)]]]
+                if is_r2:
+                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                return res
             if p_idol_id is not None and int(p_idol_id) == 125:
                 res = [_KNOWN_STAGE_P_ITEMS[386]]
+                if is_r2:
+                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                return res
+            if p_idol_id is not None and int(p_idol_id) == 130:
+                res = [_KNOWN_STAGE_P_ITEMS[402]]
                 if is_r2:
                     res.append(_KNOWN_STAGE_P_ITEMS[429])
                 return res
@@ -180,6 +215,11 @@ def build_p_items_from_loadout(
                 return res
             if p_idol_id is not None and int(p_idol_id) == 146:
                 res = [_KNOWN_STAGE_P_ITEMS[459]]
+                if is_r2:
+                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                return res
+            if p_idol_id is not None and int(p_idol_id) == 151:
+                res = [_KNOWN_STAGE_P_ITEMS[475]]
                 if is_r2:
                     res.append(_KNOWN_STAGE_P_ITEMS[429])
                 return res
@@ -411,8 +451,20 @@ def build_live_battle_config(
     plan_l = (plan or "logic").lower()
     if not deck_cfgs:
         # Fallback starter deck if scan wasn't available
-        if p_idol_id is not None and int(p_idol_id) == 125:
+        if p_idol_id is not None and int(p_idol_id) == 106:
+            fallback_ids = (589, 875, 159, 105, 113, 75, 23)
+        elif p_idol_id is not None and int(p_idol_id) == 114:
+            fallback_ids = (619, 835, 159, 105, 113, 75, 23)
+        elif p_idol_id is not None and int(p_idol_id) in (124, 127, 134):
+            fallback_ids = {
+                124: (740, 159, 105, 113, 75, 23),
+                127: (764, 159, 105, 113, 75, 23),
+                134: (796, 159, 105, 113, 75, 23),
+            }[int(p_idol_id)]
+        elif p_idol_id is not None and int(p_idol_id) == 125:
             fallback_ids = (742, 159, 137, 139, 97, 23)
+        elif p_idol_id is not None and int(p_idol_id) == 130:
+            fallback_ids = (784, 853, 159, 137, 129, 23)
         elif p_idol_id is not None and int(p_idol_id) == 136:
             fallback_ids = (799, 854, 159, 137, 23)
         elif p_idol_id is not None and int(p_idol_id) == 141:
@@ -423,6 +475,8 @@ def build_live_battle_config(
             fallback_ids = (816, 818, 159, 105, 113, 75, 23)
         elif p_idol_id is not None and int(p_idol_id) == 146:
             fallback_ids = (846, 159, 137, 129, 23)
+        elif p_idol_id is not None and int(p_idol_id) == 151:
+            fallback_ids = (862, 159, 105, 113, 75, 23)
         elif p_idol_id is not None and int(p_idol_id) == 155:
             fallback_ids = (872, 874, 159, 137, 23)
         elif p_idol_id is not None and int(p_idol_id) == 164:

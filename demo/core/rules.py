@@ -7,6 +7,17 @@ import re
 from typing import Any, Dict, Optional, Set, Tuple
 
 
+def ceil_int(value: float) -> int:
+    """Global Gakumas round-up rule: any positive fractional remainder rounds up
+    (e.g. 1.1 -> 2, 1.6 -> 2, 2.0 -> 2) while suppressing IEEE-754 float noise.
+    """
+    v = float(value)
+    rounded = round(v)
+    if abs(v - rounded) < 1e-9:
+        return int(rounded)
+    return math.ceil(v)
+
+
 _AT_PHASE_PREFIX_RE = re.compile(r"\bat\s*:[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\s*\{")
 
 
@@ -113,6 +124,9 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
             var_sc, mult_sc = m.group(1), m.group(2)
             if var_sc == "genki":
                 summaries.append(f"按护盾(元気)x{mult_sc}得分")
+            elif var_sc == "goodConditionTurns":
+                pct_sc = int(round(float(mult_sc) * 100))
+                summaries.append(f"得分+好调×{pct_sc}%")
             elif var_sc == "goodImpressionTurns":
                 pct_sc = int(round(float(mult_sc) * 100))
                 summaries.append(f"按好印象×{pct_sc}%得分")
@@ -177,6 +191,14 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
             else:
                 summaries.append(f"随机{n_top}张置顶")
             continue
+        m_mstop = re.match(r"^moveSelectedToTopOfDeck\[([^\]]+)\](?:\((\d+)\))?$", action)
+        if m_mstop:
+            n_top = m_mstop.group(2) or "1"
+            summaries.append(f"自选{n_top}张置顶")
+            continue
+        if action.startswith("at:cardUsed") and "cardHasEffect(goodImpressionTurns)" in action and "setGoodImpressionTurnsTimesBuff" in action:
+            summaries.append("好印象≥6每3张好印象卡→好印象追加发动+1(3T)")
+            continue
         if action.startswith("at:afterCardUsed") and "goodConditionTurns<=" in action and "score+=" in action:
             m_gc_le = re.search(r"goodConditionTurns<=(\d+)", action)
             m_sc_p = re.search(r"score\+=(\d+)", action)
@@ -194,6 +216,17 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
                 summaries.append(f"{int(m_del.group(1)) + 1}回合后出牌+{n_cu}")
             else:
                 summaries.append(f"下回合出牌+{n_cu}")
+            continue
+        if action.startswith("at:turn") and "score+=goodConditionTurns" in action:
+            m_del = re.search(r"\bdelay\s*:\s*(\d+)", action)
+            summaries.append(f"{int(m_del.group(1)) + 1}回合后得分+好调×100%" if m_del else "下回合得分+好调×100%")
+            continue
+        m_conc_if = re.match(
+            r"^if:concentration\s*>=\s*(\d+)\s*\{\s*concentrationMultiplier=([\d\.]+)\s*;\s*score\+=(\d+)\s*\}$",
+            action,
+        )
+        if m_conc_if:
+            summaries.append(f"集中≥{m_conc_if.group(1)}→得分+{m_conc_if.group(3)}(集中×{m_conc_if.group(2)})")
             continue
 
         # Genki & Stamina
@@ -222,6 +255,10 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
         m = re.match(r"^motivation\+=(\d+)", action)
         if m:
             summaries.append(f"干劲+{m.group(1)}")
+            continue
+        m = re.match(r"^goodConditionTurns=0\b", action)
+        if m:
+            summaries.append("好调归零")
             continue
         m = re.match(r"^goodConditionTurns\+=(\d+)", action)
         if m:
@@ -277,6 +314,13 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
         elif re.search(r"setConcentrationAdditionBuff\((\d+)(?:,(\d+))?\)", action):
             m_cab = re.search(r"setConcentrationAdditionBuff\((\d+)(?:,(\d+))?\)", action)
             summaries.append(f"集中获得+{m_cab.group(1)}({m_cab.group(2)}T)" if m_cab.group(2) else f"集中获得+{m_cab.group(1)}")
+        elif re.search(r"setGoodImpressionTurnsTimesBuff\((\d+)(?:,(\d+))?\)", action):
+            m_git = re.search(r"setGoodImpressionTurnsTimesBuff\((\d+)(?:,(\d+))?\)", action)
+            summaries.append(
+                f"好印象追加发动+{m_git.group(1)}({m_git.group(2)}T)"
+                if m_git.group(2)
+                else f"好印象追加发动+{m_git.group(1)}"
+            )
         elif re.search(r"setConcentrationBuff\(([\d\.]+)(?:,(\d+))?\)", action):
             m_cb = re.search(r"setConcentrationBuff\(([\d\.]+)(?:,(\d+))?\)", action)
             pct_cb = int(round(float(m_cb.group(1)) * 100))
@@ -529,6 +573,16 @@ def format_card_conditions_zh(
         parts.append("高血量阶梯爆发: 消耗2干劲(触发#386/#387强化状态消耗回20%血+10%好印象强化)，下回合抽2；体力≥50%/≥80%额外+1/+2好印象，满血(100%)追加好印象×220%(320%)可重复爆发")
     elif "addCardToTopOfDeck(757)" in act_s or ("cardHasEffect(genki)" in act_s and "at:cardUsed" in act_s):
         parts.append("触发机制: 本场后续每打出2张带元气(盾)效果的卡(第1、3、5…张)，自动在【牌堆】顶生成《私を超えて(翔)》")
+    elif "cardHasEffect(goodImpressionTurns)" in act_s and "setGoodImpressionTurnsTimesBuff" in act_s:
+        parts.append("触发机制: 好印象≥6时，后续每打出3张含好印象增益效果的卡即赋予3回合【好印象追加发动+1】(回合末额外结算1次好印象得分，可叠加)")
+    elif "at:turn" in act_s and "score+=goodConditionTurns" in act_s:
+        parts.append("延迟爆发: 下回合按当前【好调×100%】自动触发一次参数得分")
+    elif "concentrationMultiplier=5" in act_s and "score+=" in act_s:
+        parts.append("条件爆发: 执行前若集中≥10则按5倍/5.5倍集中加成打出高额参数得分(配合ひろがる未来へ(+)要求耗费前好调≥3)")
+    elif "score+=goodConditionTurns*" in act_s and "goodConditionTurns=0" in act_s:
+        parts.append("终局爆发(清零好调): 按【当前好调×1100%】爆发后将好调归零，务必留至最终回合(且不吃国民的偶像2倍效果)打出")
+    elif "setConcentrationAdditionBuff" in act_s and "concentrationMultiplier=2" in act_s and "drawCard(2)" in act_s:
+        parts.append("持续增益与过牌: 集中×2结算参数并赋予4T集中増加量追加+1，下回合抽2(耗集中≥13可联动夏の足音)")
     elif "goodConditionTurnsDelta>=" in act_s:
         parts.append("触发机制: 后续直接单次好调增量达标时追加好调(限2次)")
     elif "at:goodImpressionTurnsIncreased" in act_s:
@@ -624,7 +678,7 @@ def inspect_card_cost_and_conditions(
                 if buffs.get("nullifyCostCards", 0) > 0:
                     effective_cost = 0
                 elif buffs.get("halfCostTurns", 0) > 0:
-                    effective_cost = math.ceil(raw_cost / 2)
+                    effective_cost = ceil_int(raw_cost / 2.0)
                 elif buffs.get("doubleCostTurns", 0) > 0:
                     effective_cost = raw_cost * 2
                 else:

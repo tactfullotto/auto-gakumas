@@ -235,7 +235,7 @@ function renderRosterStage() {
     topRow.appendChild(makeEl("span", `badge-mini hif-rar-${(idol.rarity || "SSR").toLowerCase()}`, idol.rarity || "SSR"));
     topRow.appendChild(makeEl("span", "muted-note", `#${idol.id}`));
     if (idol.has_guide) {
-      topRow.appendChild(makeEl("span", "hif-guide-tag", "★ 专属攻略"));
+      topRow.appendChild(makeEl("span", "hif-guide-tag", "★ 已适配"));
     }
 
     const nameEl = makeEl("h3", "hif-idol-name", `[${idol.title}] ${idol.idol_name}`);

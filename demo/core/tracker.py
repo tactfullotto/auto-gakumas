@@ -6,6 +6,7 @@ from collections import Counter
 import math
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
+from demo.core.rules import ceil_int
 from demo.schemas import ScreenObservation
 
 
@@ -995,7 +996,7 @@ class GameStateTracker:
                     if int(self.buffs.get("nullifyCostCards", 0) or 0) > 0:
                         eff = 0
                     elif int(self.buffs.get("halfCostTurns", 0) or 0) > 0:
-                        eff = math.ceil(camt / 2)
+                        eff = ceil_int(camt / 2.0)
                     elif int(self.buffs.get("doubleCostTurns", 0) or 0) > 0:
                         eff = camt * 2
                     else:
@@ -1020,7 +1021,7 @@ class GameStateTracker:
             if base_amt <= 0:
                 return
             mult = 1.0 + max(0.0, self.good_impression_effect_buff)
-            gain = int(math.floor(base_amt * mult + 1e-6))
+            gain = ceil_int(base_amt * mult)
             self.buffs["goodImpressionTurns"] = int(self.buffs.get("goodImpressionTurns", 0) or 0) + max(base_amt, gain)
             direct_gi_increases += 1
 
@@ -1033,7 +1034,7 @@ class GameStateTracker:
             if clause.startswith("at:") or "{" in clause:
                 continue
             if re.match(r"^genki/=2\b", clause):
-                self.genki //= 2
+                self.genki = ceil_int(self.genki / 2.0)
             elif re.match(r"^genki\+=(\d+)", clause):
                 base_g = int(re.match(r"^genki\+=(\d+)", clause).group(1))
                 self.genki += base_g + max(0, mot_now)
@@ -1048,7 +1049,7 @@ class GameStateTracker:
             elif re.match(r"^goodImpressionTurns\*=([\d\.]+)", clause):
                 cur_gi = int(self.buffs.get("goodImpressionTurns", 0) or 0)
                 fac_gi = float(re.match(r"^goodImpressionTurns\*=([\d\.]+)", clause).group(1))
-                self.buffs["goodImpressionTurns"] = int(math.floor(cur_gi * fac_gi + 1e-6))
+                self.buffs["goodImpressionTurns"] = ceil_int(cur_gi * fac_gi)
             elif re.match(r"^setGoodImpressionTurnsEffectBuff\(([\d\.]+)", clause):
                 b_val = float(re.match(r"^setGoodImpressionTurnsEffectBuff\(([\d\.]+)", clause).group(1))
                 self.good_impression_effect_buff += b_val
@@ -1120,7 +1121,7 @@ class GameStateTracker:
             if m_gi:
                 base_gi = int(m_gi.group(1))
                 mult = 1.0 + max(0.0, self.good_impression_effect_buff)
-                gain = int(math.floor(base_gi * mult + 1e-6))
+                gain = ceil_int(base_gi * mult)
                 self.buffs["goodImpressionTurns"] = int(self.buffs.get("goodImpressionTurns", 0) or 0) + max(base_gi, gain)
                 continue
             m_s = re.match(r"^fixedStamina\+=(\d+)", clause)

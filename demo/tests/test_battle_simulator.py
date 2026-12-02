@@ -1226,4 +1226,155 @@ def test_trouble_generating_cards_714_715_tracker_and_dominating_guard():
         db.close()
 
 
+def test_global_round_up_ceil_int_rules():
+    """Verify global Gakumas upward ceiling rounding (e.g. 1.1 -> 2, 1.6 -> 2, 2.0 -> 2)."""
+    from demo.core.rules import ceil_int, inspect_card_cost_and_conditions
+    from demo.core.tracker import GameStateTracker
+    from demo.sim.battle_simulator import CardInstance
+
+    # 1. Canonical ceil_int boundary & float-noise handling
+    assert ceil_int(1.1) == 2
+    assert ceil_int(1.6) == 2
+    assert ceil_int(1.0) == 1
+    assert ceil_int(2.0) == 2
+    assert ceil_int(0.01) == 1
+    assert ceil_int(0.0) == 0
+    assert ceil_int(1.0 + 1e-12) == 1
+    assert ceil_int(3.0 - 1e-12) == 3
+
+    with GakumasDB("gakumas_library.db") as db:
+        # 2. #93 ハートの合図+ (genki/=2) rounds up on odd genki (7 -> 4, 3 -> 2)
+        c93 = _make_card_config(db, 93)
+        bcfg = BattleConfig(
+            scenario_id="hif_honsen",
+            stage_name="ceil_unit",
+            p_idol_id=163,
+            idol_name="秦谷 美鈴",
+            plan="logic",
+            idol_stats={"vocal": 1500, "dance": 1500, "visual": 1500},
+            total_turns=8,
+            max_stamina=40,
+            initial_stamina=40,
+            turn_schedule=[TurnMultiplierSpec("Vi", 1.0)] * 8,
+            deck=[c93],
+            p_items=[],
+        )
+        sim93 = HeadlessBattleSimulator(bcfg, db=db, seed=5)
+        inst93 = CardInstance(uid=1, cfg=c93)
+        sim93.hand = [inst93]
+        sim93.genki = 7
+        sim93.card_uses_remaining = 2
+        sim93._use_card(inst93)
+        assert sim93.score == 13  # ceil(7 * 1.8) = 13
+        assert sim93.genki == 4   # ceil(7 / 2) = 4
+        assert sim93.consumed_genki == 3
+
+        sim93.score = 0
+        sim93.genki = 3
+        sim93.hand = [inst93]
+        sim93._use_card(inst93)
+        assert sim93.score == 6   # ceil(3 * 1.8) = 6
+        assert sim93.genki == 2   # ceil(3 / 2) = 2
+        assert sim93.consumed_genki == 4
+
+        # 3. DSL float += (1.1 -> +2, 1.6 -> +2), /= (ceil), and halfCostTurns odd cost (3 -> 2)
+        sim = HeadlessBattleSimulator(
+            BattleConfig(
+                scenario_id="hif_honsen",
+                stage_name="dsl_ceil",
+                p_idol_id=127,
+                idol_name="花海 佑芽",
+                plan="logic",
+                idol_stats={"vocal": 1500, "dance": 1500, "visual": 1500},
+                total_turns=8,
+                max_stamina=40,
+                initial_stamina=10,
+                turn_schedule=[TurnMultiplierSpec("Da", 1.0)] * 8,
+                deck=[_make_card_config(db, 1)],
+                p_items=[],
+            ),
+            db=db,
+            seed=7,
+        )
+        sim._exec_single_action({"type": "assignment", "lhs": "score", "op": "+=", "rhs": {"type": "number", "value": 1.1}})
+        assert sim.score == 2
+        sim._exec_single_action({"type": "assignment", "lhs": "score", "op": "+=", "rhs": {"type": "number", "value": 1.6}})
+        assert sim.score == 4
+
+        sim._exec_single_action({"type": "assignment", "lhs": "genki", "op": "+=", "rhs": {"type": "number", "value": 1.1}})
+        assert sim.genki == 2
+        sim.genki = 7
+        sim._exec_single_action({"type": "assignment", "lhs": "genki", "op": "/=", "rhs": {"type": "number", "value": 2}})
+        assert sim.genki == 4
+
+        sim.genki = 0
+        sim._exec_single_action({"type": "assignment", "lhs": "fixedGenki", "op": "+=", "rhs": {"type": "number", "value": 1.1}})
+        assert sim.genki == 2
+        sim._exec_single_action({"type": "assignment", "lhs": "fixedGenki", "op": "+=", "rhs": {"type": "number", "value": 1.6}})
+        assert sim.genki == 4
+
+        sim.stamina = 10
+        sim._exec_single_action({"type": "assignment", "lhs": "stamina", "op": "+=", "rhs": {"type": "number", "value": 1.1}})
+        assert sim.stamina == 12
+        sim.stamina = 5
+        sim._exec_single_action({"type": "assignment", "lhs": "stamina", "op": "/=", "rhs": {"type": "number", "value": 2}})
+        assert sim.stamina == 3
+        sim._exec_single_action({"type": "assignment", "lhs": "stamina", "op": "-=", "rhs": {"type": "number", "value": 1.1}})
+        assert sim.stamina == 1  # 3 - ceil(1.1) = 1
+
+        for field in (
+            "motivation",
+            "concentration",
+            "goodConditionTurns",
+            "perfectConditionTurns",
+            "goodImpressionTurns",
+        ):
+            sim.buffs[field] = 0
+            sim._exec_single_action({"type": "assignment", "lhs": field, "op": "+=", "rhs": {"type": "number", "value": 1.1}})
+            assert sim.buffs[field] == 2
+            sim.buffs[field] = 0
+            sim._exec_single_action({"type": "assignment", "lhs": field, "op": "+=", "rhs": {"type": "number", "value": 1.6}})
+            assert sim.buffs[field] == 2
+            sim.buffs[field] = 3
+            sim._exec_single_action({"type": "assignment", "lhs": field, "op": "/=", "rhs": {"type": "number", "value": 2}})
+            assert sim.buffs[field] == 2
+
+        odd_cost_cfg = _make_card_config(db, 763)  # cost-=3
+        sim.buffs["halfCostTurns"] = 1
+        assert sim._effective_cost(odd_cost_cfg) == ("cost", 2)
+        insp = inspect_card_cost_and_conditions(
+            db.get_card_by_id(763),
+            stamina=20,
+            genki=5,
+            buffs={"halfCostTurns": 1},
+            card_uses_remaining=1,
+            used_limit_cards=set(),
+        )
+        assert insp["effective_cost"] == 2
+
+        # 4. GameStateTracker upward ceiling rules
+        tr = GameStateTracker(plan="logic")
+        tr.good_impression_effect_buff = 0.5
+        tr.record_card_play(99901, limit_count=None, dsl_actions="goodImpressionTurns+=3")
+        assert tr.buffs["goodImpressionTurns"] == 5  # ceil(3 * 1.5) = 5
+
+        tr.genki = 7
+        tr.record_card_play(99902, limit_count=None, dsl_actions="genki/=2")
+        assert tr.genki == 4  # ceil(7 / 2) = 4
+
+        tr.buffs["goodImpressionTurns"] = 3
+        tr.record_card_play(99903, limit_count=None, dsl_actions="goodImpressionTurns*=1.5")
+        assert tr.buffs["goodImpressionTurns"] == 5  # ceil(3 * 1.5) = 5
+
+        tr.buffs["goodImpressionTurns"] = 0
+        tr.record_drink_use(99904, dsl_actions="goodImpressionTurns+=3")
+        assert tr.buffs["goodImpressionTurns"] == 5  # ceil(3 * 1.5) = 5
+
+        tr.buffs["halfCostTurns"] = 1
+        tr.genki = 10
+        tr.record_card_play(99905, limit_count=None, dsl_cost="cost-=3", dsl_actions="")
+        assert tr.genki == 8  # 10 - ceil(3 / 2) = 8
+
+
+
 
