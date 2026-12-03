@@ -49,7 +49,56 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ALLOWED_ASSET_ROOTS = (
     (PROJECT_ROOT / "cards").resolve(),
     (PROJECT_ROOT / "drinks").resolve(),
+    (PROJECT_ROOT / "p_items").resolve(),
 )
+
+_LEGACY_P_ITEM_ICON_ID_MAP: Dict[int, int] = {
+    9136: 416,
+    91361: 417,
+    9139: 424,
+    9140: 295,
+    9141: 239,
+    9142: 124,
+    27092: 346,
+}
+
+_P_ITEM_NAME_TO_ICON_ID: Dict[str, int] = {
+    "最初の鳥": 390,
+    "最初の鳥+": 391,
+    "星々を統べる輝き": 508,
+    "ほっこりまんぷく": 124,
+    "ほっこりまんぶく": 124,
+}
+_KNOWN_P_ITEM_BY_ID: Dict[int, Dict[str, Any]] = {
+    int(d["item_id"]): d for d in KNOWN_P_ITEM_DEFS
+}
+for _pdef in KNOWN_P_ITEM_DEFS:
+    _pname = str(_pdef.get("name") or "").strip()
+    if _pname and _pname not in _P_ITEM_NAME_TO_ICON_ID:
+        _raw_pid = int(_pdef["item_id"])
+        _icon_id = int(_pdef.get("icon_item_id") or _LEGACY_P_ITEM_ICON_ID_MAP.get(_raw_pid, _raw_pid))
+        _P_ITEM_NAME_TO_ICON_ID[_pname] = _icon_id
+
+
+def _resolve_p_item_icon_url(item_id: Optional[int], canonical_name: str = "") -> Optional[str]:
+    cand_id: Optional[int] = None
+    if item_id is not None:
+        raw_id = int(item_id)
+        pdef = _KNOWN_P_ITEM_BY_ID.get(raw_id)
+        if pdef is not None and pdef.get("icon_item_id") is not None:
+            cand_id = int(pdef["icon_item_id"])
+        elif raw_id in _LEGACY_P_ITEM_ICON_ID_MAP:
+            cand_id = _LEGACY_P_ITEM_ICON_ID_MAP[raw_id]
+        else:
+            cand_id = raw_id
+    if cand_id is not None:
+        url = to_asset_url(f"p_items/icons/{cand_id}.png")
+        if url:
+            return url
+    nm = str(canonical_name or "").strip()
+    if nm and nm in _P_ITEM_NAME_TO_ICON_ID:
+        return to_asset_url(f"p_items/icons/{_P_ITEM_NAME_TO_ICON_ID[nm]}.png")
+    return None
 
 
 def now_hms() -> str:
@@ -351,35 +400,51 @@ class HifWorkbenchSession:
                         entry["icon_url"] = to_asset_url(entry.get("icon_path"))
                         entry["upgraded_icon_url"] = to_asset_url(entry.get("upgraded_icon_path"))
 
-            p_items_catalog: List[Dict[str, Any]] = [
-                {
-                    "item_id": int(d["item_id"]),
-                    "name": str(d["name"]),
-                    "canonical_name": str(d["name"]),
-                    "mode": str(d.get("mode") or "produce"),
-                    "source_type": str(d.get("source_type") or "support"),
-                    "rarity": str(d.get("rarity") or "SSR"),
-                    "description": str(d.get("description") or ""),
-                    "p_idol_id": (
-                        int(d["p_idol_id"])
-                        if d.get("p_idol_id") is not None
-                        else (
-                            163
-                            if int(d["item_id"]) == 509
-                            else (139 if int(d["item_id"]) == 9139 else None)
-                        )
-                    ),
-                    "upgraded": bool(d["upgraded"]) if "upgraded" in d else None,
-                    "upgrade_pair_id": int(d["upgrade_pair_id"]) if d.get("upgrade_pair_id") is not None else None,
-                }
-                for d in KNOWN_P_ITEM_DEFS
-            ]
+            pidol_plan_by_id: Dict[int, str] = {
+                int(p["id"]): str(p.get("plan") or "free").strip().lower() for p in pidols_out
+            }
+
+            p_items_catalog: List[Dict[str, Any]] = []
+            for d in KNOWN_P_ITEM_DEFS:
+                raw_iid = int(d["item_id"])
+                resolved_pid = (
+                    int(d["p_idol_id"])
+                    if d.get("p_idol_id") is not None
+                    else (
+                        163
+                        if raw_iid == 509
+                        else (139 if raw_iid == 9139 else None)
+                    )
+                )
+                resolved_plan = str(
+                    d.get("plan")
+                    or (pidol_plan_by_id.get(resolved_pid) if resolved_pid is not None else None)
+                    or "free"
+                ).strip().lower()
+                nm = str(d["name"])
+                p_items_catalog.append(
+                    {
+                        "item_id": raw_iid,
+                        "name": nm,
+                        "canonical_name": nm,
+                        "mode": str(d.get("mode") or "produce"),
+                        "source_type": str(d.get("source_type") or "support"),
+                        "rarity": str(d.get("rarity") or "SSR"),
+                        "description": str(d.get("description") or ""),
+                        "p_idol_id": resolved_pid,
+                        "plan": resolved_plan,
+                        "icon_url": _resolve_p_item_icon_url(raw_iid, nm),
+                        "upgraded": bool(d["upgraded"]) if "upgraded" in d else None,
+                        "upgrade_pair_id": int(d["upgrade_pair_id"]) if d.get("upgrade_pair_id") is not None else None,
+                    }
+                )
             seen_item_names = {it["canonical_name"] for it in p_items_catalog}
             for g in P_IDOL_GUIDE_REGISTRY.values():
                 up = g.unique_p_item or {}
                 nm = str(up.get("name") or "").strip()
                 if nm and nm not in seen_item_names:
                     seen_item_names.add(nm)
+                    g_plan = str(pidol_plan_by_id.get(g.p_idol_id) or getattr(g, "plan", "") or "free").strip().lower()
                     p_items_catalog.append({
                         "item_id": abs(hash((g.p_idol_id, nm))) % 90000 + 10000,
                         "name": nm,
@@ -389,6 +454,8 @@ class HifWorkbenchSession:
                         "rarity": g.rarity,
                         "description": f"{up.get('trigger', '')}: {up.get('effect', '')}".strip(": "),
                         "p_idol_id": g.p_idol_id,
+                        "plan": g_plan,
+                        "icon_url": _resolve_p_item_icon_url(None, nm),
                     })
 
             customizations_map: Dict[str, Dict[str, Any]] = {}
@@ -499,15 +566,21 @@ class HifWorkbenchSession:
                 None,
             )
             if known is not None:
+                k_iid = int(known["item_id"])
+                k_nm = str(known["name"])
                 entry_it: Dict[str, Any] = {
-                    "item_id": int(known["item_id"]),
-                    "name": str(known["name"]),
-                    "canonical_name": str(known["name"]),
+                    "item_id": k_iid,
+                    "name": k_nm,
+                    "canonical_name": k_nm,
                     "mode": str(known.get("mode") or "stage"),
                     "source_type": str(known.get("source_type") or "pIdol"),
                     "rarity": str(known.get("rarity") or "SSR"),
                     "description": str(known.get("description") or ""),
+                    "plan": str(known.get("plan") or self.selected_plan or "free").strip().lower(),
+                    "icon_url": _resolve_p_item_icon_url(k_iid, k_nm),
                 }
+                if known.get("p_idol_id") is not None:
+                    entry_it["p_idol_id"] = int(known["p_idol_id"])
                 if "upgraded" in known:
                     entry_it["upgraded"] = bool(known["upgraded"])
                 if known.get("upgrade_pair_id") is not None:
@@ -522,6 +595,9 @@ class HifWorkbenchSession:
                     "source_type": "pIdol",
                     "rarity": guide.rarity,
                     "description": f"{up.get('trigger', '')}: {up.get('effect', '')}".strip(": "),
+                    "p_idol_id": pid,
+                    "plan": str(self.selected_plan or "free").strip().lower(),
+                    "icon_url": _resolve_p_item_icon_url(None, nm),
                 }]
         else:
             self.p_items = []
@@ -672,6 +748,8 @@ class HifWorkbenchSession:
                     if not nm:
                         continue
                     iid = int(raw_it.get("item_id") or (abs(hash(nm)) % 90000 + 10000))
+                    known_meta = _KNOWN_P_ITEM_BY_ID.get(iid)
+                    raw_plan = raw_it.get("plan") or (known_meta.get("plan") if known_meta else None)
                     item_clean: Dict[str, Any] = {
                         "item_id": iid,
                         "name": str(raw_it.get("name") or nm),
@@ -680,7 +758,14 @@ class HifWorkbenchSession:
                         "source_type": str(raw_it.get("source_type") or "support"),
                         "rarity": str(raw_it.get("rarity") or "SSR"),
                         "description": str(raw_it.get("description") or ""),
+                        "icon_url": raw_it.get("icon_url") or _resolve_p_item_icon_url(iid, nm),
                     }
+                    if raw_plan:
+                        item_clean["plan"] = str(raw_plan).strip().lower()
+                    if raw_it.get("p_idol_id") is not None or (known_meta and known_meta.get("p_idol_id") is not None):
+                        item_clean["p_idol_id"] = int(
+                            raw_it["p_idol_id"] if raw_it.get("p_idol_id") is not None else known_meta["p_idol_id"]
+                        )
                     if "upgraded" in raw_it and raw_it["upgraded"] is not None:
                         item_clean["upgraded"] = bool(raw_it["upgraded"])
                     if raw_it.get("upgrade_pair_id") is not None:
@@ -1202,6 +1287,22 @@ class HifWorkbenchSession:
                 "banned_drinks": [self._enrich_drink_summary(did) for did in self.preferences.banned_drink_ids],
             }
 
+            p_items_out: List[Dict[str, Any]] = []
+            for raw_it in self.p_items:
+                it_copy = dict(raw_it)
+                iid_it = it_copy.get("item_id")
+                nm_it = str(it_copy.get("canonical_name") or it_copy.get("name") or "")
+                if not it_copy.get("icon_url"):
+                    it_copy["icon_url"] = _resolve_p_item_icon_url(
+                        int(iid_it) if iid_it is not None else None,
+                        nm_it,
+                    )
+                if not it_copy.get("plan") and iid_it is not None:
+                    km = _KNOWN_P_ITEM_BY_ID.get(int(iid_it))
+                    if km and km.get("plan"):
+                        it_copy["plan"] = str(km["plan"]).strip().lower()
+                p_items_out.append(it_copy)
+
             return {
                 "selected_plan": self.selected_plan,
                 "selected_p_idol_id": self.selected_p_idol_id,
@@ -1211,7 +1312,7 @@ class HifWorkbenchSession:
                 "idol_stats": dict(self.idol_stats),
                 "deck_ids": list(self.deck_ids),
                 "deck_cards": deck_entries,
-                "p_items": [dict(it) for it in self.p_items],
+                "p_items": p_items_out,
                 "card_memory_hooks": {str(k): dict(v) for k, v in self.card_memory_hooks.items()},
                 "card_customizations": {str(k): dict(v) for k, v in self.card_customizations.items()},
                 "hooks_enriched": hooks_enriched,

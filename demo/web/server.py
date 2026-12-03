@@ -57,6 +57,7 @@ STATIC_DIR = WEB_DIR / "static"
 ALLOWED_ASSET_ROOTS = (
     (PROJECT_ROOT / "cards").resolve(),
     (PROJECT_ROOT / "drinks").resolve(),
+    (PROJECT_ROOT / "p_items").resolve(),
 )
 
 

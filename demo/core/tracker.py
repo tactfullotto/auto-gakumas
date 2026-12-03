@@ -6,8 +6,20 @@ from collections import Counter
 import math
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
-from demo.core.rules import ceil_int
+from demo.core.rules import _split_top_level_dsl_clauses, ceil_int
 from demo.schemas import ScreenObservation
+
+
+_TURN_DECREMENT_BUFFS: Tuple[str, ...] = (
+    "halfCostTurns",
+    "doubleCostTurns",
+    "doubleBuffCostTurns",
+    "nullifyGenkiTurns",
+    "goodConditionTurns",
+    "perfectConditionTurns",
+    "goodImpressionTurns",
+    "prideTurns",
+)
 
 
 class GameStateTracker:
@@ -554,14 +566,18 @@ class GameStateTracker:
         self._record_zone_event(f"{reason}：{labels} ({len(moved)}张) → 进入【弃牌】")
         return moved
 
+    def _decrement_turn_buffs(self) -> None:
+        """Decrement turn-based buffs and debuffs at turn boundary."""
+        for tk in _TURN_DECREMENT_BUFFS:
+            if int(self.buffs.get(tk, 0) or 0) > 0:
+                self.buffs[tk] = max(0, int(self.buffs[tk]) - 1)
+
     def record_turn_end(self, db: Optional[Any] = None) -> List[int]:
         """Record an explicit End Turn / SKIP action, discarding remaining hand cards."""
         moved = self.end_current_turn_hand(db=db, reason="结束回合，手牌未打出")
         self.card_uses_remaining = 0
         self.signature_gi_recast_used_turn = False
-        for tk in ("halfCostTurns", "doubleCostTurns", "goodConditionTurns", "goodImpressionTurns"):
-            if int(self.buffs.get(tk, 0) or 0) > 0:
-                self.buffs[tk] = max(0, int(self.buffs[tk]) - 1)
+        self._decrement_turn_buffs()
         return moved
 
     def _record_shield_event(self, note: str) -> None:
@@ -1008,8 +1024,15 @@ class GameStateTracker:
                         self.stamina = max(1, self.stamina - hp_used)
                 elif cvar == "stamina":
                     self.stamina = max(1, self.stamina - camt)
-                elif cvar in ("motivation", "goodImpressionTurns", "goodConditionTurns", "concentration"):
-                    self.buffs[cvar] = max(0, int(self.buffs.get(cvar, 0) or 0) - camt)
+                elif cvar in (
+                    "motivation",
+                    "goodImpressionTurns",
+                    "goodConditionTurns",
+                    "perfectConditionTurns",
+                    "concentration",
+                ):
+                    eff_camt = camt * 2 if int(self.buffs.get("doubleBuffCostTurns", 0) or 0) > 0 else camt
+                    self.buffs[cvar] = max(0, int(self.buffs.get(cvar, 0) or 0) - eff_camt)
 
         # Apply instant action effects in sequence (top-level clauses & countCards[removed] bonuses)
         mot_now = int(self.buffs.get("motivation", 0) or 0)
@@ -1025,24 +1048,57 @@ class GameStateTracker:
             self.buffs["goodImpressionTurns"] = int(self.buffs.get("goodImpressionTurns", 0) or 0) + max(base_amt, gain)
             direct_gi_increases += 1
 
-        for clause in [cl.strip() for cl in (dsl_actions or "").split(";") if cl.strip()]:
+        for raw_clause in _split_top_level_dsl_clauses(dsl_actions or ""):
+            clause = re.sub(r"^@[a-zA-Z0-9_]+\s+", "", raw_clause).strip()
             m_rem_gi = re.match(r"^if:countCards\[removed\]>=(\d+)\s*\{\s*goodImpressionTurns\+=(\d+)\s*\}$", clause)
             if m_rem_gi:
                 if exhaust_n_now >= int(m_rem_gi.group(1)):
                     _add_good_impression(int(m_rem_gi.group(2)))
+                continue
+            m_mot_gi_mul = re.match(
+                r"^if:motivation<=(\d+)\s*\{\s*goodImpressionTurns\*=([\d\.]+)\s*\}$",
+                clause,
+            )
+            if m_mot_gi_mul:
+                if mot_now <= int(m_mot_gi_mul.group(1)):
+                    cur_gi = int(self.buffs.get("goodImpressionTurns", 0) or 0)
+                    self.buffs["goodImpressionTurns"] = ceil_int(cur_gi * float(m_mot_gi_mul.group(2)))
                 continue
             if clause.startswith("at:") or "{" in clause:
                 continue
             if re.match(r"^genki/=2\b", clause):
                 self.genki = ceil_int(self.genki / 2.0)
             elif re.match(r"^genki\+=(\d+)", clause):
-                base_g = int(re.match(r"^genki\+=(\d+)", clause).group(1))
-                self.genki += base_g + max(0, mot_now)
+                if int(self.buffs.get("nullifyGenkiTurns", 0) or 0) <= 0:
+                    base_g = int(re.match(r"^genki\+=(\d+)", clause).group(1))
+                    self.genki += base_g + max(0, mot_now)
             elif re.match(r"^fixedGenki\+=(\d+)", clause):
                 self.genki += int(re.match(r"^fixedGenki\+=(\d+)", clause).group(1))
             elif re.match(r"^motivation\+=(\d+)", clause):
                 self.buffs["motivation"] = int(self.buffs.get("motivation", 0) or 0) + int(
                     re.match(r"^motivation\+=(\d+)", clause).group(1)
+                )
+            elif re.match(r"^concentration\+=goodConditionTurns\b", clause):
+                cur_c = int(self.buffs.get("concentration", 0) or 0)
+                cur_gc = int(self.buffs.get("goodConditionTurns", 0) or 0)
+                self.buffs["concentration"] = cur_c + max(0, cur_gc)
+            elif re.match(r"^concentration\*=([\d\.]+)", clause):
+                cur_c = int(self.buffs.get("concentration", 0) or 0)
+                fac_c = float(re.match(r"^concentration\*=([\d\.]+)", clause).group(1))
+                self.buffs["concentration"] = ceil_int(cur_c * fac_c)
+            elif re.match(r"^concentration\+=(\d+)", clause):
+                self.buffs["concentration"] = int(self.buffs.get("concentration", 0) or 0) + int(
+                    re.match(r"^concentration\+=(\d+)", clause).group(1)
+                )
+            elif re.match(r"^goodConditionTurns=0\b", clause):
+                self.buffs["goodConditionTurns"] = 0
+            elif re.match(r"^goodConditionTurns\+=(\d+)", clause):
+                self.buffs["goodConditionTurns"] = int(self.buffs.get("goodConditionTurns", 0) or 0) + int(
+                    re.match(r"^goodConditionTurns\+=(\d+)", clause).group(1)
+                )
+            elif re.match(r"^perfectConditionTurns\+=(\d+)", clause):
+                self.buffs["perfectConditionTurns"] = int(self.buffs.get("perfectConditionTurns", 0) or 0) + int(
+                    re.match(r"^perfectConditionTurns\+=(\d+)", clause).group(1)
                 )
             elif re.match(r"^goodImpressionTurns\+=(\d+)", clause):
                 _add_good_impression(int(re.match(r"^goodImpressionTurns\+=(\d+)", clause).group(1)))
@@ -1053,9 +1109,25 @@ class GameStateTracker:
             elif re.match(r"^setGoodImpressionTurnsEffectBuff\(([\d\.]+)", clause):
                 b_val = float(re.match(r"^setGoodImpressionTurnsEffectBuff\(([\d\.]+)", clause).group(1))
                 self.good_impression_effect_buff += b_val
+            elif re.match(r"^prideTurns\+=(\d+)", clause):
+                self.buffs["prideTurns"] = int(self.buffs.get("prideTurns", 0) or 0) + int(
+                    re.match(r"^prideTurns\+=(\d+)", clause).group(1)
+                )
             elif re.match(r"^halfCostTurns\+=(\d+)", clause):
                 self.buffs["halfCostTurns"] = int(self.buffs.get("halfCostTurns", 0) or 0) + int(
                     re.match(r"^halfCostTurns\+=(\d+)", clause).group(1)
+                )
+            elif re.match(r"^doubleCostTurns\+=(\d+)", clause):
+                self.buffs["doubleCostTurns"] = int(self.buffs.get("doubleCostTurns", 0) or 0) + int(
+                    re.match(r"^doubleCostTurns\+=(\d+)", clause).group(1)
+                )
+            elif re.match(r"^doubleBuffCostTurns\+=(\d+)", clause):
+                self.buffs["doubleBuffCostTurns"] = int(self.buffs.get("doubleBuffCostTurns", 0) or 0) + int(
+                    re.match(r"^doubleBuffCostTurns\+=(\d+)", clause).group(1)
+                )
+            elif re.match(r"^nullifyGenkiTurns\+=(\d+)", clause):
+                self.buffs["nullifyGenkiTurns"] = int(self.buffs.get("nullifyGenkiTurns", 0) or 0) + int(
+                    re.match(r"^nullifyGenkiTurns\+=(\d+)", clause).group(1)
                 )
             elif re.match(r"^fixedStamina\+=(\d+)", clause):
                 self.stamina = min(self.max_stamina, self.stamina + int(re.match(r"^fixedStamina\+=(\d+)", clause).group(1)))
@@ -1074,7 +1146,8 @@ class GameStateTracker:
                     self.signature_gi_recast_used_turn = True
                     self.good_impression_effect_buff += 0.5
                     recast_g = 4 if 920 in self.battle_exhaust_pile else 3
-                    self.genki += recast_g + max(0, mot_now)
+                    if int(self.buffs.get("nullifyGenkiTurns", 0) or 0) <= 0:
+                        self.genki += recast_g + max(0, mot_now)
                     self._record_zone_event("触发《ありのままのわたし》【再演】：免费再放(好印象强化+50%)")
 
         if self.genki != shield_before or self.stamina != hp_before or "genki" in (dsl_actions or "") or dsl_cost:
@@ -1106,16 +1179,33 @@ class GameStateTracker:
             dsl = d_row.get("dsl_actions") or ""
         shield_before = self.genki
         hp_before = self.stamina
-        for clause in [cl.strip() for cl in dsl.split(";") if cl.strip()]:
+        for clause in _split_top_level_dsl_clauses(dsl):
             if clause.startswith("at:") or "{" in clause:
                 continue
-            m_g = re.match(r"^(?:fixedGenki|genki)\+=(\d+)", clause)
+            m_fg = re.match(r"^fixedGenki\+=(\d+)", clause)
+            if m_fg:
+                self.genki += int(m_fg.group(1))
+                continue
+            m_g = re.match(r"^genki\+=(\d+)", clause)
             if m_g:
-                self.genki += int(m_g.group(1))
+                if int(self.buffs.get("nullifyGenkiTurns", 0) or 0) <= 0:
+                    self.genki += int(m_g.group(1))
                 continue
             m_m = re.match(r"^motivation\+=(\d+)", clause)
             if m_m:
                 self.buffs["motivation"] = int(self.buffs.get("motivation", 0) or 0) + int(m_m.group(1))
+                continue
+            m_c = re.match(r"^concentration\+=(\d+)", clause)
+            if m_c:
+                self.buffs["concentration"] = int(self.buffs.get("concentration", 0) or 0) + int(m_c.group(1))
+                continue
+            m_gc = re.match(r"^goodConditionTurns\+=(\d+)", clause)
+            if m_gc:
+                self.buffs["goodConditionTurns"] = int(self.buffs.get("goodConditionTurns", 0) or 0) + int(m_gc.group(1))
+                continue
+            m_pc = re.match(r"^perfectConditionTurns\+=(\d+)", clause)
+            if m_pc:
+                self.buffs["perfectConditionTurns"] = int(self.buffs.get("perfectConditionTurns", 0) or 0) + int(m_pc.group(1))
                 continue
             m_gi = re.match(r"^goodImpressionTurns\+=(\d+)", clause)
             if m_gi:
@@ -1123,6 +1213,22 @@ class GameStateTracker:
                 mult = 1.0 + max(0.0, self.good_impression_effect_buff)
                 gain = ceil_int(base_gi * mult)
                 self.buffs["goodImpressionTurns"] = int(self.buffs.get("goodImpressionTurns", 0) or 0) + max(base_gi, gain)
+                continue
+            m_dc = re.match(r"^doubleCostTurns\+=(\d+)", clause)
+            if m_dc:
+                self.buffs["doubleCostTurns"] = int(self.buffs.get("doubleCostTurns", 0) or 0) + int(m_dc.group(1))
+                continue
+            m_dbc = re.match(r"^doubleBuffCostTurns\+=(\d+)", clause)
+            if m_dbc:
+                self.buffs["doubleBuffCostTurns"] = int(self.buffs.get("doubleBuffCostTurns", 0) or 0) + int(m_dbc.group(1))
+                continue
+            m_ng = re.match(r"^nullifyGenkiTurns\+=(\d+)", clause)
+            if m_ng:
+                self.buffs["nullifyGenkiTurns"] = int(self.buffs.get("nullifyGenkiTurns", 0) or 0) + int(m_ng.group(1))
+                continue
+            m_hc = re.match(r"^halfCostTurns\+=(\d+)", clause)
+            if m_hc:
+                self.buffs["halfCostTurns"] = int(self.buffs.get("halfCostTurns", 0) or 0) + int(m_hc.group(1))
                 continue
             m_s = re.match(r"^fixedStamina\+=(\d+)", clause)
             if m_s:
@@ -1176,9 +1282,7 @@ class GameStateTracker:
         self.turns_remaining = turns_remaining
         self.card_uses_remaining = 1
         self.signature_gi_recast_used_turn = False
-        for tk in ("halfCostTurns", "doubleCostTurns", "goodConditionTurns", "goodImpressionTurns"):
-            if int(self.buffs.get(tk, 0) or 0) > 0:
-                self.buffs[tk] = max(0, int(self.buffs[tk]) - 1)
+        self._decrement_turn_buffs()
 
     def reconcile_live_battle_state(self, obs: ScreenObservation) -> None:
         """Backstop transient OCR dropouts in live battle frames using backend shield/motivation/goodImpression ledger."""
@@ -1203,7 +1307,18 @@ class GameStateTracker:
                 else:
                     obs.buffs.pop("motivation", None)
 
-        for bk in ("motivation", "goodImpressionTurns", "halfCostTurns"):
+        for bk in (
+            "motivation",
+            "goodImpressionTurns",
+            "concentration",
+            "goodConditionTurns",
+            "perfectConditionTurns",
+            "halfCostTurns",
+            "doubleCostTurns",
+            "doubleBuffCostTurns",
+            "nullifyGenkiTurns",
+            "prideTurns",
+        ):
             val = int(obs.buffs.get(bk, 0) or 0)
             if val > 0:
                 self.buffs[bk] = val
@@ -1215,12 +1330,21 @@ class GameStateTracker:
         mot = int(self.buffs.get("motivation", 0) or 0)
         gi = int(self.buffs.get("goodImpressionTurns", 0) or 0)
         half_t = int(self.buffs.get("halfCostTurns", 0) or 0)
+        pride_t = int(self.buffs.get("prideTurns", 0) or 0)
+        dbc_t = int(self.buffs.get("doubleBuffCostTurns", 0) or 0)
+        ng_t = int(self.buffs.get("nullifyGenkiTurns", 0) or 0)
         ex_n = len(self.battle_exhaust_pile)
         gi_buff_pct = int(round(self.good_impression_effect_buff * 100))
         gi_extra = f"(强化+{gi_buff_pct}%)" if gi_buff_pct > 0 else ""
+        pride_seg = f" | 👑プライド: {pride_t}回合" if pride_t > 0 else ""
+        debuff_segs = ""
+        if dbc_t > 0:
+            debuff_segs += f" | ⚠️Buff消耗×2:{dbc_t}T"
+        if ng_t > 0:
+            debuff_segs += f" | 🚫禁元气:{ng_t}T"
         base = (
             f"🛡️当前护盾(元気): {self.genki} | ❤️真实体力: {self.stamina}/{self.max_stamina} "
-            f"| 👍好印象: {gi}层{gi_extra} | 🔥干劲(やる気): {mot} | 🚫除外区: {ex_n}张 | 🪶绿血减半: {half_t}回合"
+            f"| 👍好印象: {gi}层{gi_extra} | 🔥干劲(やる気): {mot}{pride_seg}{debuff_segs} | 🚫除外区: {ex_n}张 | 🪶绿血减半: {half_t}回合"
         )
         if self.shield_history:
             return f"{base}\n  - 盾血流水账: " + " | ".join(self.shield_history[-3:])

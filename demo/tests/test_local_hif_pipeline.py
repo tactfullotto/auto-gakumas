@@ -3029,7 +3029,7 @@ def test_motivation_cost_model_pbrs_and_live_buff_alignment():
 
     db = GakumasDB("gakumas_library.db")
     try:
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 133
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
 
         # 1. Explicit live T1 buffs (3/3) must NOT be inflated to 6/6 by 花ロボ(黄) (#436), while buffs=None falls back to 6/6
         p_items = [{"item_id": 436, "canonical_name": "花ロボ(黄)", "mode": "produce"}]
@@ -5672,7 +5672,7 @@ def test_sense_feature_encoder_and_draw_pile_order_invariance():
     from demo.sim.battle_simulator import BattleConfig, HeadlessBattleSimulator, TurnMultiplierSpec, _make_card_config
     from demo.sim.rl_env import GakumasBattleEnv, GakumasFeatureEncoder
 
-    assert GakumasFeatureEncoder.SCALAR_DIMS == 133
+    assert GakumasFeatureEncoder.SCALAR_DIMS == 151
     db = GakumasDB("gakumas_library.db")
     try:
         cfg = BattleConfig(
@@ -12038,7 +12038,7 @@ def test_lilja_141_signatures_and_p_item_upgrade_states():
         assert planner._sim.p_item_mot_counters.get(445, 0) % 5 == 3  # 5 - 2 == 3
 
         env_l = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 133
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
         sim_e1 = HeadlessBattleSimulator(cfg_auto, db=db, seed=9)
         sim_e2 = sim_e1.clone()
         sim_e2.draw_pile = list(reversed(sim_e2.draw_pile))
@@ -12275,7 +12275,7 @@ def test_temari_138_signatures_and_p_item_upgrade_states():
         sim423.end_turn()
         sim423.consumed_genki = 40
         sim423.buffs["motivation"] = 4
-        sim423.buffs["uneaseTurns"] = 1
+        sim423._set_buff_value("uneaseTurns", 1)
         sim423.genki = 10
         sim423.stamina = 30
         sim423.card_uses_remaining = 0
@@ -12289,7 +12289,7 @@ def test_temari_138_signatures_and_p_item_upgrade_states():
         sim423_null = HeadlessBattleSimulator(cfg_423, db=db, seed=5)
         sim423_null.end_turn()
         sim423_null.consumed_genki = 40
-        sim423_null.buffs["nullifyGenkiTurns"] = 1
+        sim423_null._set_buff_value("nullifyGenkiTurns", 1)
         sim423_null.genki = 10
         sim423_null.stamina = 30
         sim423_null.card_uses_remaining = 0
@@ -12327,7 +12327,7 @@ def test_temari_138_signatures_and_p_item_upgrade_states():
         assert rules.should_hold_action(sim_mid, card_cfg=_make_card_config(db, 153), fin_window=2) is False
 
         env_t = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 133
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
         sim_e1 = HeadlessBattleSimulator(cfg_auto, db=db, seed=7)
         sim_e2 = sim_e1.clone()
         sim_e2.draw_pile = list(reversed(sim_e2.draw_pile))
@@ -12706,7 +12706,7 @@ def test_sena_155_signatures_extra_turns_and_replay_extra_use():
         assert [it.item_id for it in cfg_plus.p_items if it.mode == "stage"] == [486]
 
         env_s = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 133
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
         sim_e1 = HeadlessBattleSimulator(cfg_auto, db=db, seed=5)
         sim_e2 = sim_e1.clone()
         sim_e2.draw_pile = list(reversed(sim_e2.draw_pile))
@@ -12934,7 +12934,7 @@ def test_ume_146_signatures_delayed_burst_and_active_p_item():
         assert [it.item_id for it in cfg_plus.p_items if it.mode == "stage"] == [460]
 
         env_u = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 133
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
         env_u.reset(seed=5)
         s1 = env_u.sim.clone()
         s2 = env_u.sim.clone()
@@ -13220,7 +13220,7 @@ def test_hiro_125_buff_cost_p_item_and_full_hp_signature():
         assert [it.item_id for it in cfg_plus.p_items if it.mode == "stage"] == [387]
 
         env_h = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 133
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
         env_h.reset(seed=6)
         s1 = env_h.sim.clone()
         s2 = env_h.sim.clone()
@@ -13589,7 +13589,7 @@ def test_sense_kanae_164_165_166_tsubame_167_and_933_mechanics():
         )
         assert [it.item_id for it in cfg_live167.p_items if it.mode == "stage"] == [520, 429]
         env_s = GakumasBattleEnv(cfg_live167, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 133
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
         env_s.reset(seed=7)
         s_a = env_s.sim.clone()
         s_b = env_s.sim.clone()
@@ -13848,10 +13848,10 @@ def test_hiro_140_garakuta_sense_p_item_replay_and_conc_addition():
         assert sim3.turn == 7
         assert abs(sim3.total_conc_effect_buff() - 0.15) < 1e-9
 
-        # 5. RL encoder SCALAR_DIMS == 133 and draw-pile order invariance
+        # 5. RL encoder SCALAR_DIMS == 151 and draw-pile order invariance
         env = GakumasBattleEnv(cfg_loop, db=db)
         obs0, _ = env.reset(seed=7)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 133
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
         assert len(obs0) == env.obs_dim
         sim_clone = env.sim.clone()
         sim_clone.draw_pile = list(reversed(sim_clone.draw_pile))
@@ -14404,10 +14404,10 @@ def test_misuzu_151_nee_icchauyo_sense_p_item_and_conc_addition():
         sim_gi.end_turn()  # T4 EOT: single tick only -> +7 (total 61)
         assert sim_gi.score == 61
 
-        # 7. RL encoder SCALAR_DIMS == 133, #151 dims, and draw-pile order invariance
+        # 7. RL encoder SCALAR_DIMS == 151, #151 dims, and draw-pile order invariance
         env = GakumasBattleEnv(cfg_loop, db=db)
         obs0, _ = env.reset(seed=7)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 133
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
         assert len(obs0) == env.obs_dim
         sim_rl = env.sim.clone()
         sim_rl.buffs["concentration"] = 13
@@ -14628,10 +14628,10 @@ def test_china_114_sora_to_yakusoku_sense_p_item_and_signature_cards():
         assert sim_fin.buffs["goodConditionTurns"] == 0
         assert c619_f in sim_fin.exhaust_pile
 
-        # 5. RL encoder SCALAR_DIMS == 133, #114 dims (121..122), and draw-pile order invariance
+        # 5. RL encoder SCALAR_DIMS == 151, #114 dims (121..122), and draw-pile order invariance
         env = GakumasBattleEnv(cfg_346, db=db)
         obs0, _ = env.reset(seed=7)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 133
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
         assert len(obs0) == env.obs_dim
         sim_rl = env.sim.clone()
         sim_rl.p_item_trigger_counts[346] = 1
@@ -14898,10 +14898,10 @@ def test_kotone_106_shuki_sense_mental_only_p_item_and_signature_cards():
         sim_t3.play_card(sim_t3.hand.index(c52_t3))
         assert sim_t3.buffs["concentration"] == conc_t3_before + 3
 
-        # 5. RL encoder SCALAR_DIMS == 133, #106 dims (123..125), and draw-pile order invariance
+        # 5. RL encoder SCALAR_DIMS == 151, #106 dims (123..125), and draw-pile order invariance
         env = GakumasBattleEnv(cfg_319, db=db)
         obs0, _ = env.reset(seed=7)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 133
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
         assert len(obs0) == env.obs_dim
         assert abs(obs0[123] - 1.0) < 1e-6  # #319 unused
         assert abs(obs0[124] - 0.0) < 1e-6  # no armed mental retrigger yet
@@ -15223,8 +15223,8 @@ def test_saki_130_wildest_flower_logic_p_item_and_card_has_effect():
         assert sim3.score == score_t5_b + 21
         assert sim3.buffs["goodImpressionTurns"] == 20
 
-        # 5. RL encoder SCALAR_DIMS == 133, section 3n (obs[126..128]), and draw-pile order invariance
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 133
+        # 5. RL encoder SCALAR_DIMS == 151, section 3n (obs[126..128]), and draw-pile order invariance
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
         env = GakumasBattleEnv(cfg_402, db=db)
         env.reset(seed=7)
         obs0 = env.encoder.encode(env.sim)
@@ -15518,8 +15518,8 @@ def test_ume_127_endless_dance_sense_p_item_and_signature_card():
         assert sim394.buffs["concentration"] == 11
         assert sim394.genki == 17  # 18 - 3 + 2 (#394 bonus)
 
-        # 5. RL encoder SCALAR_DIMS == 133, obs[129], and draw-pile order invariance
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 133
+        # 5. RL encoder SCALAR_DIMS == 151, obs[129], and draw-pile order invariance
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
         env = GakumasBattleEnv(cfg_393, db=db)
         env.reset(seed=7)
         e_sim = env.sim
@@ -15734,8 +15734,8 @@ def test_lilja_134_tokimeki_emotion_sense_p_item_and_signature_card():
         assert sim410.buffs["goodConditionTurns"] == 17
         assert sim410.genki == 7
 
-        # 5. RL encoder SCALAR_DIMS == 133, obs[130..131], and draw-pile order invariance
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 133
+        # 5. RL encoder SCALAR_DIMS == 151, obs[130..131], and draw-pile order invariance
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
         env = GakumasBattleEnv(cfg_409, db=db)
         env.reset(seed=7)
         e_sim = env.sim
@@ -15966,8 +15966,8 @@ def test_china_124_michinaru_hirogaru_sense_p_item_and_signature_card():
         sim385.end_turn()
         assert len(sim385.hand) == 5
 
-        # 5. RL encoder SCALAR_DIMS == 133, obs[132], and draw-pile order invariance
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 133
+        # 5. RL encoder SCALAR_DIMS == 151, obs[132], and draw-pile order invariance
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
         env = GakumasBattleEnv(cfg_384, db=db)
         env.reset(seed=7)
         e_sim = env.sim
@@ -15984,6 +15984,1331 @@ def test_china_124_michinaru_hirogaru_sense_p_item_and_signature_card():
         np.testing.assert_allclose(obs1, env.encoder.encode(e_sim_rev), atol=1e-7)
     finally:
         db.close()
+
+
+
+def _put_card_in_hand_local(sim, inst) -> None:
+    for z in (sim.draw_pile, sim.discard_pile, sim.exhaust_pile):
+        if inst in z:
+            z.remove(inst)
+            break
+    if inst not in sim.hand:
+        while len(sim.hand) >= sim.MAX_HAND_SIZE:
+            sim.discard_pile.append(sim.hand.pop(0))
+        sim.hand.append(inst)
+
+
+def test_ume_31_rolling_riceball_logic_p_item_and_signature_card():
+    """Verify [The Rolling Riceball] 花海 佑芽 (#31): Da>Vo>Vi, #272/#273 (incl. c102), #87/#88, RL obs[133]."""
+    import numpy as np
+    from demo.core.idol_guides import get_idol_stat_order, get_p_idol_guide, resolve_p_idol_id
+    from demo.core.rules import inspect_card_cost_and_conditions, summarize_dsl_actions
+    from demo.sim.battle_simulator import HeadlessBattleSimulator, TurnMultiplierSpec
+    from demo.sim.live_battle_planner import build_live_battle_config, build_p_items_from_loadout
+    from demo.sim.rl_env import GakumasBattleEnv, GakumasFeatureEncoder
+    from demo.vision.loadout_scanner import match_p_item_by_text
+
+    db = GakumasDB("gakumas_library.db")
+    try:
+        # 1. Guide, stat order (Da > Vo > Vi), signature auto-detection, DSL summaries
+        guide = get_p_idol_guide(31)
+        assert guide is not None
+        assert guide.plan == "logic" and guide.recommended_effect == "motivation"
+        assert guide.unique_p_item["name"] == "転がり続ける元気の源"
+        assert get_idol_stat_order(31, db=db) == ("dance", "vocal", "visual")
+        assert resolve_p_idol_id(plan="logic", deck_ids=[273]) == 31
+        assert resolve_p_idol_id(plan="logic", deck_ids=[272]) == 31
+
+        assert summarize_dsl_actions(db.get_card_by_id(272)["dsl_actions"]) == "元气+2+已用牌×5"
+        assert summarize_dsl_actions(db.get_card_by_id(273)["dsl_actions"]) == "元气+2+已用牌×8"
+        insp = inspect_card_cost_and_conditions(
+            db.get_card_by_id(273), stamina=10, genki=30, buffs={}, card_uses_remaining=1, used_limit_cards=set()
+        )
+        assert insp["cost_type"] == "red" and insp["hp_loss"] == 3
+
+        # 2. OCR & default P-item loading
+        assert match_p_item_by_text("転がり続ける元気の源", "")["item_id"] == 87
+        assert match_p_item_by_text("転がり続ける元気の源+", "")["item_id"] == 88
+        assert match_p_item_by_text("不明", "メンタルスキルカード使用後、やる気が5以上の場合、やる気+3・スキルカード使用数追加+1")["item_id"] == 87
+        assert match_p_item_by_text("不明", "メンタルスキルカード使用後、やる気が5以上の場合、やる気+5・スキルカード使用数追加+1")["item_id"] == 88
+
+        r1_items = build_p_items_from_loadout(None, scenario_id="hif_honsen", total_turns=9, plan="logic", p_idol_id=31)
+        r2_items = build_p_items_from_loadout(None, scenario_id="hif_honsen", total_turns=12, plan="logic", p_idol_id=31)
+        assert [it.item_id for it in r1_items] == [87]
+        assert [it.item_id for it in r2_items] == [87, 429]
+
+        # 3. #272/#273 おっきなおにぎり(+) direct red cost + cardsUsed scaling + #102 c11n
+        cfg_sig = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=31, plan="logic",
+            deck_card_ids=[272, 273, 137, 89], total_turns=6,
+            stamina=30, max_stamina=40, initial_genki=50,
+            buffs={"motivation": 10},
+        )
+        cfg_sig.p_items = []
+        cfg_sig.turn_schedule = [TurnMultiplierSpec("Da", 1.0)] * 6
+        cfg_sig.randomize_turn_schedule = False
+        sim_sig = HeadlessBattleSimulator(cfg_sig, db=db, seed=11)
+        c272 = next(c for c in sim_sig._all_instances.values() if c.cfg.card_id == 272)
+        c273 = next(c for c in sim_sig._all_instances.values() if c.cfg.card_id == 273)
+        c137 = next(c for c in sim_sig._all_instances.values() if c.cfg.card_id == 137)
+
+        sim_sig.card_uses_remaining = 4
+        _put_card_in_hand_local(sim_sig, c137)
+        sim_sig.play_card(sim_sig.hand.index(c137))  # cost-=1 (50->49), genki += 2+10 = 61, cards_used=1
+        _put_card_in_hand_local(sim_sig, c272)
+        sim_sig.play_card(sim_sig.hand.index(c272))  # stamina: 30->27 (ignores genki!), genki += (2 + 1*5) + 10 = 17 -> 78
+        assert sim_sig.stamina == 27
+        assert sim_sig.genki == 78
+        assert sim_sig.cards_used == 2
+        _put_card_in_hand_local(sim_sig, c273)
+        sim_sig.play_card(sim_sig.hand.index(c273))  # stamina: 27->24, genki += (2 + 2*8) + 10 = 28 -> 106
+        assert sim_sig.stamina == 24
+        assert sim_sig.genki == 106
+
+        # Customization #102 (onigiriEffect1): every 3rd Active card grants genki += 12*cardsUsed + 2
+        cfg_c102 = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=31, plan="logic",
+            deck_card_ids=[273, 89, 89, 89], total_turns=6, stamina=30, max_stamina=40,
+            initial_genki=50, buffs={"motivation": 5},
+            card_customizations={"273": {"levels": {"102": 1}}},
+        )
+        cfg_c102.p_items = []
+        cfg_c102.turn_schedule = [TurnMultiplierSpec("Da", 1.0)] * 6
+        cfg_c102.randomize_turn_schedule = False
+        sim_c102 = HeadlessBattleSimulator(cfg_c102, db=db, seed=12)
+        c273_102 = next(c for c in sim_c102._all_instances.values() if c.cfg.card_id == 273)
+        actives_102 = [c for c in sim_c102._all_instances.values() if c.cfg.card_id == 89]
+        sim_c102.card_uses_remaining = 6
+        _put_card_in_hand_local(sim_c102, c273_102)
+        sim_c102.play_card(sim_c102.hand.index(c273_102))  # cards_used=1, genki=57
+        for i in range(3):
+            a_inst = actives_102[i]
+            _put_card_in_hand_local(sim_c102, a_inst)
+            g_before = sim_c102.genki
+            sim_c102.play_card(sim_c102.hand.index(a_inst))
+            # #89 costs 5 genki -> g_before - 5; 3rd active has cardsUsed=3 -> + (12*3+2 + 5) = +43
+            if i < 2:
+                assert sim_c102.genki == g_before - 5
+            else:
+                assert sim_c102.genki == g_before - 5 + (12 * 3 + 2 + 5)
+
+        # 4. #87/#88 転がり続ける元気の源(+): afterMentalCardUsed if motivation>=5 -> +3/+5 mot & +1 use, limit:1
+        cfg_87 = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=31, plan="logic",
+            deck_card_ids=[89, 137, 131, 129, 273],
+            equipped_p_items=[{"item_id": 87, "canonical_name": "転がり続ける元気の源", "mode": "stage"}],
+            total_turns=8, initial_genki=30, buffs={"motivation": 4},
+        )
+        cfg_87.turn_schedule = [TurnMultiplierSpec("Da", 1.0)] * 8
+        cfg_87.randomize_turn_schedule = False
+        sim87 = HeadlessBattleSimulator(cfg_87, db=db, seed=13)
+        c89_a = next(c for c in sim87._all_instances.values() if c.cfg.card_id == 89)
+        c137_a = next(c for c in sim87._all_instances.values() if c.cfg.card_id == 137)
+        c131_a = next(c for c in sim87._all_instances.values() if c.cfg.card_id == 131)
+        c129_a = next(c for c in sim87._all_instances.values() if c.cfg.card_id == 129)
+
+        sim87.card_uses_remaining = 3
+        _put_card_in_hand_local(sim87, c137_a)
+        sim87.play_card(sim87.hand.index(c137_a))
+        assert sim87.p_item_trigger_counts[87] == 0
+        assert sim87.buffs["motivation"] == 4
+        assert sim87.card_uses_remaining == 2
+
+        sim87.buffs["motivation"] = 10
+        _put_card_in_hand_local(sim87, c89_a)
+        sim87.play_card(sim87.hand.index(c89_a))
+        assert sim87.p_item_trigger_counts[87] == 0
+        assert sim87.card_uses_remaining == 1
+
+        sim87.buffs["motivation"] = 1
+        _put_card_in_hand_local(sim87, c131_a)
+        sim87.play_card(sim87.hand.index(c131_a))
+        assert sim87.turn == 1
+        assert sim87.p_item_trigger_counts[87] == 1
+        assert sim87.buffs["motivation"] == 8
+        assert sim87.card_uses_remaining == 1
+
+        cloned = sim87.clone()
+        _put_card_in_hand_local(sim87, c129_a)
+        sim87.play_card(sim87.hand.index(c129_a))
+        assert sim87.p_item_trigger_counts[87] == 1
+        assert sim87.buffs["motivation"] == 13
+        assert cloned.p_item_trigger_counts[87] == 1 and cloned.turn == 1
+
+        cfg_88 = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=31, plan="logic",
+            deck_card_ids=[137, 273],
+            equipped_p_items=[{"item_id": 88, "canonical_name": "転がり続ける元気の源+", "mode": "stage"}],
+            total_turns=8, initial_genki=30, buffs={"motivation": 5},
+        )
+        cfg_88.turn_schedule = [TurnMultiplierSpec("Da", 1.0)] * 8
+        cfg_88.randomize_turn_schedule = False
+        sim88 = HeadlessBattleSimulator(cfg_88, db=db, seed=14)
+        c137_b = next(c for c in sim88._all_instances.values() if c.cfg.card_id == 137)
+        sim88.card_uses_remaining = 1
+        _put_card_in_hand_local(sim88, c137_b)
+        sim88.play_card(sim88.hand.index(c137_b))
+        assert sim88.turn == 1 and sim88.p_item_trigger_counts[88] == 1
+        assert sim88.buffs["motivation"] == 10 and sim88.card_uses_remaining == 1
+
+        # 5. RL encoder SCALAR_DIMS == 151, obs[133], no 3m Kotone pollution, draw-pile invariance
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        env = GakumasBattleEnv(cfg_87, db=db)
+        env.reset(seed=7)
+        e_sim = env.sim
+        e_sim.buffs["motivation"] = 4
+        obs_low = env.encoder.encode(e_sim)
+        assert abs(obs_low[133] - 0.5) < 1e-6
+        assert abs(obs_low[123] - 0.0) < 1e-6
+
+        e_sim.buffs["motivation"] = 5
+        obs_rdy = env.encoder.encode(e_sim)
+        assert abs(obs_rdy[133] - 1.0) < 1e-6
+
+        e_sim.p_item_trigger_counts[87] = 1
+        assert abs(env.encoder.encode(e_sim)[133] - 0.0) < 1e-6
+
+        e_sim_rev = e_sim.clone()
+        e_sim_rev.draw_pile = list(reversed(e_sim_rev.draw_pile))
+        np.testing.assert_allclose(env.encoder.encode(e_sim), env.encoder.encode(e_sim_rev), atol=1e-7)
+    finally:
+        db.close()
+
+
+def test_lilja_64_white_night_logic_p_item_and_signature_card():
+    """Verify [White Night! White Wish!] 葛城 リーリヤ (#64): Vi>Da>Vo, #464/#465, #180/#181, RL obs[134]."""
+    import numpy as np
+    from demo.core.idol_guides import get_idol_stat_order, get_p_idol_guide, resolve_p_idol_id
+    from demo.core.rules import summarize_dsl_actions
+    from demo.sim.battle_simulator import HeadlessBattleSimulator, TurnMultiplierSpec
+    from demo.sim.live_battle_planner import build_live_battle_config, build_p_items_from_loadout
+    from demo.sim.rl_env import GakumasBattleEnv, GakumasFeatureEncoder
+    from demo.vision.loadout_scanner import match_p_item_by_text
+
+    db = GakumasDB("gakumas_library.db")
+    try:
+        # 1. Guide, stat order (Vi > Da > Vo), signature detection, DSL summaries
+        guide = get_p_idol_guide(64)
+        assert guide is not None
+        assert guide.plan == "logic" and guide.recommended_effect == "motivation"
+        assert guide.unique_p_item["name"] == "海の向こうまで"
+        assert get_idol_stat_order(64, db=db) == ("visual", "dance", "vocal")
+        assert resolve_p_idol_id(plan="logic", deck_ids=[465]) == 64
+        assert resolve_p_idol_id(plan="logic", deck_ids=[464]) == 64
+
+        assert summarize_dsl_actions(db.get_card_by_id(464)["dsl_actions"]) == "干劲效果×1.8, 元气+4, 按干劲×300%得分"
+        assert summarize_dsl_actions(db.get_card_by_id(465)["dsl_actions"]) == "干劲效果×2, 元气+6, 按干劲×400%得分"
+
+        # 2. OCR & default P-items
+        assert match_p_item_by_text("海の向こうまで", "")["item_id"] == 180
+        assert match_p_item_by_text("海の向こうまで+", "")["item_id"] == 181
+        assert match_p_item_by_text("不明", "ターン開始後、やる気が5以上の場合、やる気1.3倍・スキルカードを引く・固定体力消費1（レッスン内3回）")["item_id"] == 180
+        assert match_p_item_by_text("不明", "ターン開始後、やる気が5以上の場合、やる気1.3倍・スキルカードを引く（レッスン内3回）")["item_id"] == 181
+
+        assert [it.item_id for it in build_p_items_from_loadout(None, scenario_id="hif_honsen", total_turns=9, plan="logic", p_idol_id=64)] == [180]
+        assert [it.item_id for it in build_p_items_from_loadout(None, scenario_id="hif_honsen", total_turns=12, plan="logic", p_idol_id=64)] == [180, 429]
+
+        # 3. #464/#465 愛を込めて(+) motivationMultiplier on genki only + ceil_int + reset to 1.0
+        cfg_sig = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=64, plan="logic",
+            deck_card_ids=[464, 465, 137], total_turns=6,
+            initial_genki=20, buffs={"motivation": 7},
+        )
+        cfg_sig.p_items = []
+        cfg_sig.turn_schedule = [TurnMultiplierSpec("Vi", 1.0)] * 6
+        cfg_sig.randomize_turn_schedule = False
+        sim_sig = HeadlessBattleSimulator(cfg_sig, db=db, seed=21)
+        c464 = next(c for c in sim_sig._all_instances.values() if c.cfg.card_id == 464)
+        c465 = next(c for c in sim_sig._all_instances.values() if c.cfg.card_id == 465)
+        c137 = next(c for c in sim_sig._all_instances.values() if c.cfg.card_id == 137)
+
+        sim_sig.card_uses_remaining = 4
+        _put_card_in_hand_local(sim_sig, c464)
+        sim_sig.play_card(sim_sig.hand.index(c464))
+        assert sim_sig.genki == 31
+        assert sim_sig.score == 21
+        assert sim_sig.motivation_multiplier == 1.0
+
+        _put_card_in_hand_local(sim_sig, c137)
+        sim_sig.play_card(sim_sig.hand.index(c137))
+        assert sim_sig.genki == 39
+
+        _put_card_in_hand_local(sim_sig, c465)
+        sim_sig.play_card(sim_sig.hand.index(c465))
+        assert sim_sig.genki == 53
+        assert sim_sig.score == 49
+
+        # 4. #180/#181 海の向こうまで(+): afterStartOfTurn mot>=5 -> mot*=1.3 (ceil), draw+1, stamina-=1/0, limit:3
+        # Avoid force_initial_hand cards (#127/#129/#131/#159) so T1 hand size strictly reflects base 3 draws
+        cfg_180 = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=64, plan="logic",
+            deck_card_ids=[465, 137, 139, 97, 89, 299] * 4,
+            equipped_p_items=[{"item_id": 180, "canonical_name": "海の向こうまで", "mode": "stage"}],
+            total_turns=8, stamina=30, max_stamina=40, buffs={"motivation": 4},
+        )
+        cfg_180.turn_schedule = [TurnMultiplierSpec("Vi", 1.0)] * 8
+        cfg_180.randomize_turn_schedule = False
+        sim180 = HeadlessBattleSimulator(cfg_180, db=db, seed=22)
+        assert sim180.turn == 1 and sim180.p_item_trigger_counts[180] == 0
+        assert sim180.buffs["motivation"] == 4 and sim180.stamina == 30 and len(sim180.hand) == 3
+
+        sim180.buffs["motivation"] = 5
+        sim180.card_uses_remaining = 0
+        sim180.end_turn()
+        assert sim180.turn == 2 and sim180.p_item_trigger_counts[180] == 1
+        assert sim180.buffs["motivation"] == 7 and len(sim180.hand) == 4 and sim180.stamina == 29
+
+        cloned = sim180.clone()
+        sim180.card_uses_remaining = 0
+        sim180.end_turn()
+        assert sim180.p_item_trigger_counts[180] == 2
+        assert sim180.buffs["motivation"] == 10 and len(sim180.hand) == 4 and sim180.stamina == 28
+        assert cloned.p_item_trigger_counts[180] == 1 and cloned.buffs["motivation"] == 7
+
+        sim180.card_uses_remaining = 0
+        sim180.end_turn()
+        assert sim180.p_item_trigger_counts[180] == 3
+        assert sim180.buffs["motivation"] == 13 and len(sim180.hand) == 4 and sim180.stamina == 27
+
+        sim180.card_uses_remaining = 0
+        sim180.end_turn()
+        assert sim180.p_item_trigger_counts[180] == 3
+        assert sim180.buffs["motivation"] == 13 and len(sim180.hand) == 3 and sim180.stamina == 27
+
+        cfg_181 = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=64, plan="logic",
+            deck_card_ids=[465, 137, 139, 97, 89, 299] * 3,
+            equipped_p_items=[{"item_id": 181, "canonical_name": "海の向こうまで+", "mode": "stage"}],
+            total_turns=8, stamina=30, max_stamina=40, buffs={"motivation": 5},
+        )
+        cfg_181.turn_schedule = [TurnMultiplierSpec("Vi", 1.0)] * 8
+        cfg_181.randomize_turn_schedule = False
+        sim181 = HeadlessBattleSimulator(cfg_181, db=db, seed=23)
+        assert sim181.p_item_trigger_counts[181] == 1
+        assert sim181.buffs["motivation"] == 7 and len(sim181.hand) == 4 and sim181.stamina == 30
+
+        # 5. RL encoder SCALAR_DIMS == 151, obs[134], draw-pile invariance
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        env = GakumasBattleEnv(cfg_180, db=db)
+        env.reset(seed=7)
+        e_sim = env.sim
+        obs0 = env.encoder.encode(e_sim)
+        assert abs(obs0[134] - 1.0) < 1e-6
+        e_sim.p_item_trigger_counts[180] = 2
+        assert abs(env.encoder.encode(e_sim)[134] - (1.0 / 3.0)) < 1e-6
+
+        e_sim_rev = e_sim.clone()
+        e_sim_rev.draw_pile = list(reversed(e_sim_rev.draw_pile))
+        np.testing.assert_allclose(env.encoder.encode(e_sim), env.encoder.encode(e_sim_rev), atol=1e-7)
+    finally:
+        db.close()
+
+
+def test_sena_79_happy_millefeuille_logic_p_item_and_signature_card():
+    """Verify [ハッピーミルフィーユ] 十王 星南 (#79): Vi>Vo>Da, #500/#501, #226/#227, RL obs[135..136]."""
+    import numpy as np
+    from demo.core.idol_guides import get_idol_stat_order, get_p_idol_guide, resolve_p_idol_id
+    from demo.core.rules import summarize_dsl_actions
+    from demo.sim.battle_simulator import HeadlessBattleSimulator, TurnMultiplierSpec
+    from demo.sim.live_battle_planner import build_live_battle_config, build_p_items_from_loadout
+    from demo.sim.rl_env import GakumasBattleEnv, GakumasFeatureEncoder
+    from demo.vision.loadout_scanner import match_p_item_by_text
+
+    db = GakumasDB("gakumas_library.db")
+    try:
+        # 1. Guide, stat order (Vi > Vo > Da), signature detection, DSL summaries
+        guide = get_p_idol_guide(79)
+        assert guide is not None
+        assert guide.plan == "logic" and guide.recommended_effect == "motivation"
+        assert guide.unique_p_item["name"] == "相手への深い愛"
+        assert get_idol_stat_order(79, db=db) == ("visual", "vocal", "dance")
+        assert resolve_p_idol_id(plan="logic", deck_ids=[501]) == 79
+        assert resolve_p_idol_id(plan="logic", deck_ids=[500]) == 79
+
+        assert summarize_dsl_actions(db.get_card_by_id(500)["dsl_actions"]) == "回合末按元气×60%得分(限4次)"
+        assert summarize_dsl_actions(db.get_card_by_id(501)["dsl_actions"]) == "回合末按元气×80%得分(限4次)"
+
+        # 2. OCR & default P-items
+        assert match_p_item_by_text("相手への深い愛", "")["item_id"] == 226
+        assert match_p_item_by_text("相手への深い愛+", "")["item_id"] == 227
+        assert match_p_item_by_text("不明", "アクティブスキルカード使用時、やる気が8以上の場合、元気+2（やる気効果を2.2倍適用）・固定体力消費2（レッスン内2回）")["item_id"] == 226
+        assert match_p_item_by_text("不明", "アクティブスキルカード使用時、やる気が8以上の場合、元気+2（やる気効果を2.2倍適用）（レッスン内2回）")["item_id"] == 227
+
+        assert [it.item_id for it in build_p_items_from_loadout(None, scenario_id="hif_honsen", total_turns=9, plan="logic", p_idol_id=79)] == [226]
+        assert [it.item_id for it in build_p_items_from_loadout(None, scenario_id="hif_honsen", total_turns=12, plan="logic", p_idol_id=79)] == [226, 429]
+
+        # 3. #226 相手への深い愛 + #501 あなたにあげる+ combined synergy & EOT limit:4
+        cfg_226 = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=79, plan="logic",
+            deck_card_ids=[501, 500, 137, 267, 89],
+            equipped_p_items=[{"item_id": 226, "canonical_name": "相手への深い愛", "mode": "stage"}],
+            total_turns=8, stamina=30, max_stamina=40, initial_genki=20, buffs={"motivation": 7},
+        )
+        cfg_226.turn_schedule = [TurnMultiplierSpec("Vi", 1.0)] * 8
+        cfg_226.randomize_turn_schedule = False
+        sim226 = HeadlessBattleSimulator(cfg_226, db=db, seed=31)
+        c137 = next(c for c in sim226._all_instances.values() if c.cfg.card_id == 137)
+        c89 = next(c for c in sim226._all_instances.values() if c.cfg.card_id == 89)
+        c501 = next(c for c in sim226._all_instances.values() if c.cfg.card_id == 501)
+        c267 = next(c for c in sim226._all_instances.values() if c.cfg.card_id == 267)
+
+        sim226.card_uses_remaining = 6
+        _put_card_in_hand_local(sim226, c89)
+        sim226.play_card(sim226.hand.index(c89))
+        assert sim226.p_item_trigger_counts[226] == 0
+        assert sim226.stamina == 30 and sim226.genki == 15
+
+        sim226.buffs["motivation"] = 8
+        _put_card_in_hand_local(sim226, c137)
+        sim226.play_card(sim226.hand.index(c137))
+        assert sim226.p_item_trigger_counts[226] == 0 and sim226.genki == 24
+
+        _put_card_in_hand_local(sim226, c501)
+        sim226.play_card(sim226.hand.index(c501))
+        assert sim226.p_item_trigger_counts[226] == 1
+        assert sim226.genki == 36 and sim226.stamina == 28
+
+        _put_card_in_hand_local(sim226, c267)
+        sim226.play_card(sim226.hand.index(c267))
+        assert sim226.p_item_trigger_counts[226] == 2
+        assert sim226.genki == 66 and sim226.stamina == 31
+
+        # (e) Reset score to isolate EOT #501 scoring (ceil(66*0.8)=53) + GI (10, protected once by fresh_turn_stat_buffs)
+        sim226.score = 0
+        sim226.card_uses_remaining = 0
+        sim226.end_turn()
+        assert sim226.score == 63    # + (53 + 10); fresh GI remains 10
+        sim226.card_uses_remaining = 0
+        sim226.end_turn()
+        assert sim226.score == 126   # + (53 + 10); GI decrements 10->9
+        sim226.card_uses_remaining = 0
+        sim226.end_turn()
+        assert sim226.score == 188   # + (53 + 9); GI 9->8
+        sim226.card_uses_remaining = 0
+        sim226.end_turn()
+        assert sim226.score == 249   # + (53 + 8) (4 ticks exhausted); GI 8->7
+        sim226.card_uses_remaining = 0
+        sim226.end_turn()
+        assert sim226.score == 256   # + GI 7 only (#501 pruned!)
+
+        cfg_227 = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=79, plan="logic",
+            deck_card_ids=[500, 137],
+            equipped_p_items=[{"item_id": 227, "canonical_name": "相手への深い愛+", "mode": "stage"}],
+            total_turns=6, stamina=30, max_stamina=40, initial_genki=20, buffs={"motivation": 10},
+        )
+        cfg_227.turn_schedule = [TurnMultiplierSpec("Vi", 1.0)] * 6
+        cfg_227.randomize_turn_schedule = False
+        sim227 = HeadlessBattleSimulator(cfg_227, db=db, seed=32)
+        c500 = next(c for c in sim227._all_instances.values() if c.cfg.card_id == 500)
+        sim227.card_uses_remaining = 2
+        _put_card_in_hand_local(sim227, c500)
+        sim227.play_card(sim227.hand.index(c500))
+        assert sim227.p_item_trigger_counts[227] == 1
+        assert sim227.genki == 36 and sim227.stamina == 30
+        sim227.card_uses_remaining = 0
+        sim227.end_turn()
+        assert sim227.score == 22
+
+        # 5. RL encoder SCALAR_DIMS == 151, obs[135..136], zero 3g (#146) collision, draw-pile invariance
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        env = GakumasBattleEnv(cfg_226, db=db)
+        env.reset(seed=7)
+        e_sim = env.sim
+        obs0 = env.encoder.encode(e_sim)
+        assert abs(obs0[135] - 1.0) < 1e-6
+        assert abs(obs0[136] - 0.0) < 1e-6
+        assert abs(obs0[96] - 0.0) < 1e-6
+
+        e_sim.p_item_trigger_counts[226] = 1
+        c501_e = next(c for c in e_sim._all_instances.values() if c.cfg.card_id == 501)
+        e_sim.buffs["motivation"] = 0
+        _put_card_in_hand_local(e_sim, c501_e)
+        e_sim.card_uses_remaining = 2
+        e_sim.play_card(e_sim.hand.index(c501_e))
+        obs1 = env.encoder.encode(e_sim)
+        assert abs(obs1[135] - 0.5) < 1e-6
+        assert abs(obs1[136] - 0.5) < 1e-6
+
+        e_sim_rev = e_sim.clone()
+        e_sim_rev.draw_pile = list(reversed(e_sim_rev.draw_pile))
+        np.testing.assert_allclose(obs1, env.encoder.encode(e_sim_rev), atol=1e-7)
+    finally:
+        db.close()
+
+
+
+def test_rinami_57_luv_logic_p_item_and_signature_card():
+    """Verify [L.U.V] 姫崎 莉波 (#57): Vi>Da>Vo, #360/#361, #158/#159, RL obs[137..138]."""
+    import numpy as np
+    from demo.core.idol_guides import get_idol_stat_order, get_p_idol_guide, resolve_p_idol_id
+    from demo.core.rules import inspect_card_cost_and_conditions, summarize_dsl_actions
+    from demo.sim.battle_simulator import HeadlessBattleSimulator, TurnMultiplierSpec
+    from demo.sim.live_battle_planner import build_live_battle_config, build_p_items_from_loadout
+    from demo.sim.rl_env import GakumasBattleEnv, GakumasFeatureEncoder
+    from demo.vision.loadout_scanner import match_p_item_by_text
+
+    db = GakumasDB("gakumas_library.db")
+    try:
+        # 1. Guide, stat order (Vi > Da > Vo), signature detection, DSL summaries & condition
+        guide = get_p_idol_guide(57)
+        assert guide is not None
+        assert guide.plan == "logic" and guide.recommended_effect == "goodImpressionTurns"
+        assert guide.unique_p_item["name"] == "これでばっちり"
+        assert get_idol_stat_order(57, db=db) == ("visual", "dance", "vocal")
+        assert resolve_p_idol_id(plan="logic", deck_ids=[361]) == 57
+        assert resolve_p_idol_id(plan="logic", deck_ids=[360]) == 57
+
+        assert summarize_dsl_actions(db.get_card_by_id(360)["dsl_actions"]) == "回复10%最大体力, 好印象+3回合, 元气+5, 出牌次数+1"
+        assert summarize_dsl_actions(db.get_card_by_id(361)["dsl_actions"]) == "回复10%最大体力, 好印象+5回合, 元气+10, 出牌次数+1"
+        c361_row = db.get_card_by_id(361)
+        assert not inspect_card_cost_and_conditions(
+            c361_row, stamina=30, genki=20, buffs={"goodImpressionTurns": 0}, card_uses_remaining=1, used_limit_cards=set()
+        )["playable"]
+        assert inspect_card_cost_and_conditions(
+            c361_row, stamina=30, genki=20, buffs={"goodImpressionTurns": 1}, card_uses_remaining=1, used_limit_cards=set()
+        )["playable"]
+
+        # 2. OCR & default P-items
+        assert match_p_item_by_text("これでばっちり", "")["item_id"] == 158
+        assert match_p_item_by_text("これでばっちり+", "")["item_id"] == 159
+        assert match_p_item_by_text("不明", "体力回復効果のスキルカード使用後、元気の50%分好印象増加させ、元気を0にする・好印象の200%分パラメータ上昇・固定体力消費5（レッスン内1回）")["item_id"] == 158
+        assert match_p_item_by_text("不明", "体力回復効果のスキルカード使用後、元気の70%分好印象増加させ、元気を0にする・好印象の200%分パラメータ上昇・固定体力消費5（レッスン内1回）")["item_id"] == 159
+
+        assert [it.item_id for it in build_p_items_from_loadout(None, scenario_id="hif_honsen", total_turns=9, plan="logic", p_idol_id=57)] == [158]
+        assert [it.item_id for it in build_p_items_from_loadout(None, scenario_id="hif_honsen", total_turns=12, plan="logic", p_idol_id=57)] == [158, 429]
+
+        # 3. #158 これでばっちり + #361 また、明日+ (50% genki -> GI, genki=0, score+=GI*2, fixedStamina-=5, limit:1)
+        cfg_158 = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=57, plan="logic",
+            deck_card_ids=[361, 137, 297, 249, 267],
+            equipped_p_items=[{"item_id": 158, "canonical_name": "これでばっちり", "mode": "stage"}],
+            total_turns=8, stamina=30, max_stamina=45, initial_genki=20,
+            buffs={"goodImpressionTurns": 0, "motivation": 0},
+        )
+        cfg_158.turn_schedule = [TurnMultiplierSpec("Vi", 1.0)] * 8
+        cfg_158.randomize_turn_schedule = False
+        sim158 = HeadlessBattleSimulator(cfg_158, db=db, seed=41)
+        c361 = next(c for c in sim158._all_instances.values() if c.cfg.card_id == 361)
+        c137 = next(c for c in sim158._all_instances.values() if c.cfg.card_id == 137)
+        c297 = next(c for c in sim158._all_instances.values() if c.cfg.card_id == 297)
+        c249 = next(c for c in sim158._all_instances.values() if c.cfg.card_id == 249)
+
+        sim158.card_uses_remaining = 4
+        _put_card_in_hand_local(sim158, c361)
+        assert not any("また、明日" in a[2] for a in sim158.legal_actions())
+
+        _put_card_in_hand_local(sim158, c137)
+        sim158.play_card(sim158.hand.index(c137))
+        assert sim158.p_item_trigger_counts[158] == 0
+        assert sim158.buffs["goodImpressionTurns"] == 5 and sim158.genki == 21
+
+        sim158.buffs["goodImpressionTurns"] = 2
+        sim158.genki = 20
+        _put_card_in_hand_local(sim158, c297)
+        sim158.play_card(sim158.hand.index(c297))
+        assert sim158.p_item_trigger_counts[158] == 0
+        assert sim158.stamina == 26 and sim158.genki == 20
+
+        sim158.card_uses_remaining = 1
+        _put_card_in_hand_local(sim158, c361)
+        # Note #297 added +4 motivation, so #361 cost-=6 (20->14) + genki+=10+4 (=28) -> #158 adds ceil(28*0.5)=14 GI (7+5+14=26), score=52
+        sim158.play_card(sim158.hand.index(c361))
+        assert sim158.turn == 1
+        assert sim158.p_item_trigger_counts[158] == 1
+        assert sim158.buffs["goodImpressionTurns"] == 26
+        assert sim158.genki == 0
+        assert sim158.consumed_genki >= 28
+        assert sim158.score == 52
+        assert sim158.stamina == 26
+        assert sim158.card_uses_remaining == 1
+
+        cloned = sim158.clone()
+        _put_card_in_hand_local(sim158, c249)
+        sim158.play_card(sim158.hand.index(c249))
+        assert sim158.p_item_trigger_counts[158] == 1
+        assert cloned.p_item_trigger_counts[158] == 1
+
+        cfg_159 = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=57, plan="logic",
+            deck_card_ids=[360, 249],
+            equipped_p_items=[{"item_id": 159, "canonical_name": "これでばっちり+", "mode": "stage"}],
+            total_turns=6, stamina=30, max_stamina=40, initial_genki=22, buffs={"goodImpressionTurns": 2},
+        )
+        cfg_159.turn_schedule = [TurnMultiplierSpec("Vi", 1.0)] * 6
+        cfg_159.randomize_turn_schedule = False
+        sim159 = HeadlessBattleSimulator(cfg_159, db=db, seed=42)
+        c360 = next(c for c in sim159._all_instances.values() if c.cfg.card_id == 360)
+        sim159.card_uses_remaining = 1
+        _put_card_in_hand_local(sim159, c360)
+        sim159.play_card(sim159.hand.index(c360))
+        assert sim159.p_item_trigger_counts[159] == 1
+        assert sim159.buffs["goodImpressionTurns"] == 20
+        assert sim159.genki == 0
+        assert sim159.score == 40
+        assert sim159.stamina == 29
+
+        # 5. RL encoder SCALAR_DIMS == 151, obs[137..138], draw-pile invariance
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        env = GakumasBattleEnv(cfg_159, db=db)
+        env.reset(seed=7)
+        e_sim = env.sim
+        e_sim.genki = 50
+        obs0 = env.encoder.encode(e_sim)
+        assert abs(obs0[137] - 1.0) < 1e-6
+        assert abs(obs0[138] - 0.35) < 1e-6
+
+        e_sim.p_item_trigger_counts[159] = 1
+        obs1 = env.encoder.encode(e_sim)
+        assert abs(obs1[137] - 0.0) < 1e-6
+        assert abs(obs1[138] - 0.0) < 1e-6
+
+        e_sim_rev = e_sim.clone()
+        e_sim_rev.draw_pile = list(reversed(e_sim_rev.draw_pile))
+        np.testing.assert_allclose(obs1, env.encoder.encode(e_sim_rev), atol=1e-7)
+    finally:
+        db.close()
+
+
+def test_tsubame_118_pride_and_p_items():
+    """Verify [理論武装して] 雨夜 燕 (#118): Da>Vo>Vi, #632/#633 prideTurns, #356/#357, RL obs[139..141]."""
+    import numpy as np
+    from demo.core.idol_guides import (
+        IDOL_STRATEGY_GUIDES,
+        get_idol_stat_order,
+        get_p_idol_guide,
+        resolve_p_idol_id,
+    )
+    from demo.core.rules import inspect_card_cost_and_conditions, summarize_dsl_actions
+    from demo.core.scenarios import IDOL_EXTRA_SIGNATURE_CARDS, IDOL_SIGNATURE_START_CARD
+    from demo.sim.battle_simulator import HeadlessBattleSimulator, TurnMultiplierSpec
+    from demo.sim.live_battle_planner import build_live_battle_config, build_p_items_from_loadout
+    from demo.sim.rl_env import GakumasBattleEnv, GakumasFeatureEncoder
+    from demo.vision.loadout_scanner import match_p_item_by_text
+
+    db = GakumasDB("gakumas_library.db")
+    try:
+        # 1. Guide, stat order (Da > Vo > Vi), scenarios mapping, signature auto-detection, DSL summaries
+        assert 118 in IDOL_STRATEGY_GUIDES
+        guide = get_p_idol_guide(118)
+        assert guide is not None and guide is IDOL_STRATEGY_GUIDES[118]
+        assert guide.plan == "logic" and guide.recommended_effect == "motivation"
+        assert guide.unique_p_item["name"] == "ふさわしい、私"
+        assert get_idol_stat_order(118, db=db) == ("dance", "vocal", "visual")
+        assert resolve_p_idol_id(plan="logic", deck_ids=[632]) == 118
+        assert resolve_p_idol_id(plan="logic", deck_ids=[633]) == 118
+        assert IDOL_SIGNATURE_START_CARD[118] == 633
+        assert IDOL_EXTRA_SIGNATURE_CARDS[118] == [633]
+
+        assert summarize_dsl_actions(db.get_card_by_id(632)["dsl_actions"]) == "自尊(プライド)+5回合, 出牌次数+1, 好印象+8回合, 抽卡"
+        assert summarize_dsl_actions(db.get_card_by_id(633)["dsl_actions"]) == "自尊(プライド)+5回合, 出牌次数+1, 好印象+9回合, 抽卡"
+
+        c632_row = db.get_card_by_id(632)
+        c633_row = db.get_card_by_id(633)
+        assert not inspect_card_cost_and_conditions(
+            c632_row, stamina=30, genki=20, buffs={"motivation": 8}, card_uses_remaining=1, used_limit_cards=set()
+        )["playable"]
+        insp_632 = inspect_card_cost_and_conditions(
+            c632_row, stamina=30, genki=20, buffs={"motivation": 9}, card_uses_remaining=1, used_limit_cards=set()
+        )
+        assert insp_632["playable"] and insp_632["cost_type"] == "green" and insp_632["effective_cost"] == 6
+        assert not inspect_card_cost_and_conditions(
+            c633_row, stamina=30, genki=20, buffs={"motivation": 8}, card_uses_remaining=1, used_limit_cards=set()
+        )["playable"]
+        insp_633 = inspect_card_cost_and_conditions(
+            c633_row, stamina=30, genki=20, buffs={"motivation": 9}, card_uses_remaining=1, used_limit_cards=set()
+        )
+        assert insp_633["playable"] and insp_633["cost_type"] == "green" and insp_633["effective_cost"] == 4
+
+        # 2. OCR & default P-items
+        assert match_p_item_by_text("ふさわしい、私", "")["item_id"] == 356
+        assert match_p_item_by_text("ふさわしい、私+", "")["item_id"] == 357
+        assert match_p_item_by_text(
+            "不明",
+            "やる気が増加した時（スキルカード効果によるものに限る）、元気が7以上の場合、やる気+4・元気+1・固定体力消費2（レッスン内2回）",
+        )["item_id"] == 356
+        assert match_p_item_by_text(
+            "不明",
+            "やる気が増加した時（スキルカード効果によるものに限る）、元気が7以上の場合、やる気+6・元気+1・固定体力消費2（レッスン内2回）",
+        )["item_id"] == 357
+
+        assert [it.item_id for it in build_p_items_from_loadout(None, scenario_id="hif_honsen", total_turns=9, plan="logic", p_idol_id=118)] == [356]
+        assert [it.item_id for it in build_p_items_from_loadout(None, scenario_id="hif_honsen", total_turns=12, plan="logic", p_idol_id=118)] == [356, 429]
+
+        # 3. #632/#633 私は、決して(+): mot>=9 gate, prideTurns+=5, +1 use, GI+8/+9, draw 1, limit_count=1,
+        #    prideTurns score bonus (+2%*min(GI,Mot), capped at +50%), fresh_turn_stat_buffs protection & EOT decay
+        cfg_sig = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=118, plan="logic",
+            deck_card_ids=[632, 2, 2, 137, 139, 97, 89],
+            total_turns=10, stamina=30, max_stamina=40, initial_genki=30,
+            buffs={"motivation": 8, "goodImpressionTurns": 2},
+        )
+        cfg_sig.p_items = []
+        cfg_sig.turn_schedule = [TurnMultiplierSpec("Da", 1.0)] * 10
+        cfg_sig.randomize_turn_schedule = False
+        sim_sig = HeadlessBattleSimulator(cfg_sig, db=db, seed=118)
+        c632 = next(c for c in sim_sig._all_instances.values() if c.cfg.card_id == 632)
+        c2_list = [c for c in sim_sig._all_instances.values() if c.cfg.card_id == 2]
+
+        # Ensure deterministic hand containing only c632 (no force_initial_hand cards in deck)
+        while sim_sig.hand:
+            sim_sig.draw_pile.append(sim_sig.hand.pop())
+        _put_card_in_hand_local(sim_sig, c632)
+        assert not sim_sig.can_play_card(c632)
+        assert not any("私は、決して" in a[2] for a in sim_sig.legal_actions())
+
+        # Play #632 with mot=15, gi=2 -> cost-=6 (30->24), prideTurns=5, card_uses=1, GI=10, draw 1, exhaust
+        sim_sig.buffs["motivation"] = 15
+        assert sim_sig.can_play_card(c632)
+        sim_sig.card_uses_remaining = 1
+        sim_sig.play_card(sim_sig.hand.index(c632))
+        assert sim_sig.genki == 24
+        assert sim_sig.buffs["prideTurns"] == 5
+        assert "prideTurns" in sim_sig.fresh_turn_stat_buffs
+        assert sim_sig.card_uses_remaining == 1
+        assert sim_sig.buffs["goodImpressionTurns"] == 10
+        assert len(sim_sig.hand) == 1
+        assert c632 in sim_sig.exhaust_pile and c632 not in sim_sig.discard_pile
+
+        # Check #632 pride bonus on active card score: gi=10, mot=15 -> min(10,15)*0.02 = +20% -> ceil(14*1.2) = 17
+        _put_card_in_hand_local(sim_sig, c2_list[0])
+        sim_sig.card_uses_remaining = 2
+        sim_sig.play_card(sim_sig.hand.index(c2_list[0]))
+        assert sim_sig.score == 17
+
+        # Check EOT GI score with prideTurns=5, gi=10, mot=15 -> ceil(10*1.2) = 12;
+        # also fresh_turn_stat_buffs protects prideTurns=5 on gain turn EOT!
+        sim_sig.score = 0
+        sim_sig.card_uses_remaining = 0
+        sim_sig.end_turn()
+        assert sim_sig.turn == 2
+        assert sim_sig.score == 12
+        assert sim_sig.buffs["prideTurns"] == 5
+        assert "prideTurns" not in sim_sig.fresh_turn_stat_buffs
+
+        # Turn 2: verify +50% cap (not +60%) when gi=30, mot=30 on BOTH card score and EOT GI score
+        sim_sig.buffs["goodImpressionTurns"] = 30
+        sim_sig.buffs["motivation"] = 30
+        sim_sig.genki = 30
+        sim_sig.score = 0
+        _put_card_in_hand_local(sim_sig, c2_list[1])
+        sim_sig.card_uses_remaining = 2
+        sim_sig.play_card(sim_sig.hand.index(c2_list[1]))
+        assert sim_sig.score == 21  # ceil(14 * 1.5), NOT ceil(14 * 1.6) == 23
+
+        sim_sig.score = 0
+        sim_sig.card_uses_remaining = 0
+        sim_sig.end_turn()
+        assert sim_sig.turn == 3
+        assert sim_sig.score == 45  # ceil(30 * 1.5), NOT ceil(30 * 1.6) == 48
+        assert sim_sig.buffs["prideTurns"] == 4  # 5 -> 4
+
+        # Step through Turns 3..6 EOTs -> prideTurns decrements 4 -> 3 -> 2 -> 1 -> 0
+        for expected_pride in (3, 2, 1, 0):
+            sim_sig.card_uses_remaining = 0
+            sim_sig.end_turn()
+            assert sim_sig.buffs["prideTurns"] == expected_pride
+
+        # Turn 7: prideTurns == 0 -> bonus completely gone on both card score and EOT GI score
+        assert sim_sig.buffs["prideTurns"] == 0
+        sim_sig.buffs["goodImpressionTurns"] = 30
+        sim_sig.buffs["motivation"] = 30
+        sim_sig.genki = 30
+        sim_sig.score = 0
+        _put_card_in_hand_local(sim_sig, c2_list[0])
+        sim_sig.card_uses_remaining = 2
+        sim_sig.play_card(sim_sig.hand.index(c2_list[0]))
+        assert sim_sig.score == 14
+        sim_sig.score = 0
+        sim_sig.card_uses_remaining = 0
+        sim_sig.end_turn()
+        assert sim_sig.score == 30
+
+        # Verify #633 私は、決して+ (cost-=4, GI+=9, prideTurns=5, +1 use, draw 1, exhaust)
+        cfg_633 = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=118, plan="logic",
+            deck_card_ids=[633, 137, 139, 97, 89],
+            total_turns=6, stamina=30, max_stamina=40, initial_genki=20,
+            buffs={"motivation": 9, "goodImpressionTurns": 0},
+        )
+        cfg_633.p_items = []
+        cfg_633.turn_schedule = [TurnMultiplierSpec("Da", 1.0)] * 6
+        cfg_633.randomize_turn_schedule = False
+        sim_633 = HeadlessBattleSimulator(cfg_633, db=db, seed=119)
+        c633 = next(c for c in sim_633._all_instances.values() if c.cfg.card_id == 633)
+        while sim_633.hand:
+            sim_633.draw_pile.append(sim_633.hand.pop())
+        _put_card_in_hand_local(sim_633, c633)
+        sim_633.card_uses_remaining = 1
+        sim_633.play_card(sim_633.hand.index(c633))
+        assert sim_633.genki == 16
+        assert sim_633.buffs["prideTurns"] == 5
+        assert sim_633.buffs["goodImpressionTurns"] == 9
+        assert sim_633.card_uses_remaining == 1
+        assert len(sim_633.hand) == 1
+        assert c633 in sim_633.exhaust_pile
+
+        # 4. #356/#357 ふさわしい、私(+): direct mot gain with genki>=7 -> indirect mot +4/+6 (no recursion),
+        #    then genki += 1 + new_mot, then stamina -= 2 bypassing genki; limit:2
+        cfg_356 = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=118, plan="logic",
+            deck_card_ids=[139, 139, 139, 139, 2, 137],
+            equipped_p_items=[{"item_id": 356, "canonical_name": "ふさわしい、私", "mode": "stage"}],
+            total_turns=8, stamina=30, max_stamina=40, initial_genki=6,
+            buffs={"goodImpressionTurns": 6, "motivation": 0},
+        )
+        cfg_356.turn_schedule = [TurnMultiplierSpec("Da", 1.0)] * 8
+        cfg_356.randomize_turn_schedule = False
+        sim356 = HeadlessBattleSimulator(cfg_356, db=db, seed=120)
+        c139_list = [c for c in sim356._all_instances.values() if c.cfg.card_id == 139]
+
+        # genki=6 < 7 -> MUST NOT fire or consume trigger
+        sim356.card_uses_remaining = 5
+        _put_card_in_hand_local(sim356, c139_list[0])
+        sim356.play_card(sim356.hand.index(c139_list[0]))
+        assert sim356.p_item_trigger_counts[356] == 0
+        assert sim356.buffs["motivation"] == 5
+        assert sim356.genki == 6
+        assert sim356.stamina == 30
+
+        # Reset mot=0, set genki=7 -> 1st direct mot gain (+5 -> 5) triggers #356:
+        # indirect mot +4 -> 9 (no re-trigger!), then genki += 1 + 9 = 10 -> 17, then stamina -= 2 -> 28
+        sim356.buffs["motivation"] = 0
+        sim356.genki = 7
+        _put_card_in_hand_local(sim356, c139_list[1])
+        sim356.play_card(sim356.hand.index(c139_list[1]))
+        assert sim356.p_item_trigger_counts[356] == 1
+        assert sim356.buffs["motivation"] == 9
+        assert sim356.genki == 17  # NOT 7 + 1 + 5 = 13!
+        assert sim356.stamina == 28
+
+        # Clone preservation + 2nd trigger: mot 9+5=14 -> +4=18, genki += 1+18=19 -> 36, stamina 28->26
+        cloned_356 = sim356.clone()
+        _put_card_in_hand_local(sim356, c139_list[2])
+        sim356.play_card(sim356.hand.index(c139_list[2]))
+        assert sim356.p_item_trigger_counts[356] == 2
+        assert sim356.buffs["motivation"] == 18
+        assert sim356.genki == 36
+        assert sim356.stamina == 26
+        assert cloned_356.p_item_trigger_counts[356] == 1
+
+        # 3rd direct mot gain respects limit=2: does NOT trigger #356
+        _put_card_in_hand_local(sim356, c139_list[3])
+        sim356.play_card(sim356.hand.index(c139_list[3]))
+        assert sim356.p_item_trigger_counts[356] == 2
+        assert sim356.buffs["motivation"] == 23
+        assert sim356.genki == 36
+        assert sim356.stamina == 26
+
+        # Upgraded #357 ふさわしい、私+: indirect mot +6 -> 5+6=11, genki += 1+11=12 -> 19, stamina 30->28
+        cfg_357 = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=118, plan="logic",
+            deck_card_ids=[139, 633, 2],
+            equipped_p_items=[{"item_id": 357, "canonical_name": "ふさわしい、私+", "mode": "stage"}],
+            total_turns=6, stamina=30, max_stamina=40, initial_genki=7,
+            buffs={"goodImpressionTurns": 3, "motivation": 0},
+        )
+        cfg_357.turn_schedule = [TurnMultiplierSpec("Da", 1.0)] * 6
+        cfg_357.randomize_turn_schedule = False
+        sim357 = HeadlessBattleSimulator(cfg_357, db=db, seed=121)
+        c139_u = next(c for c in sim357._all_instances.values() if c.cfg.card_id == 139)
+        sim357.card_uses_remaining = 2
+        _put_card_in_hand_local(sim357, c139_u)
+        sim357.play_card(sim357.hand.index(c139_u))
+        assert sim357.p_item_trigger_counts[357] == 1
+        assert sim357.buffs["motivation"] == 11
+        assert sim357.genki == 19
+        assert sim357.stamina == 28
+
+        # 5. RL encoder SCALAR_DIMS == 151, obs[139..141], draw-pile invariance
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        env = GakumasBattleEnv(cfg_356, db=db)
+        env.reset(seed=7)
+        e_sim = env.sim
+        e_sim.buffs["prideTurns"] = 0
+        e_sim.buffs["goodImpressionTurns"] = 10
+        e_sim.buffs["motivation"] = 15
+        obs0 = env.encoder.encode(e_sim)
+        assert abs(obs0[139] - 0.0) < 1e-6
+        assert abs(obs0[140] - 0.0) < 1e-6
+        assert abs(obs0[141] - 1.0) < 1e-6
+
+        e_sim.buffs["prideTurns"] = 5
+        e_sim.p_item_trigger_counts[356] = 1
+        obs1 = env.encoder.encode(e_sim)
+        assert abs(obs1[139] - (5.0 / 6.0)) < 1e-6
+        assert abs(obs1[140] - 0.4) < 1e-6  # 0.20 / 0.50
+        assert abs(obs1[141] - 0.5) < 1e-6
+
+        e_sim.buffs["prideTurns"] = 6
+        e_sim.buffs["goodImpressionTurns"] = 30
+        e_sim.buffs["motivation"] = 30
+        e_sim.p_item_trigger_counts[356] = 2
+        obs2 = env.encoder.encode(e_sim)
+        assert abs(obs2[139] - 1.0) < 1e-6
+        assert abs(obs2[140] - 1.0) < 1e-6
+        assert abs(obs2[141] - 0.0) < 1e-6
+
+        e_sim_rev = e_sim.clone()
+        e_sim_rev.draw_pile = list(reversed(e_sim_rev.draw_pile))
+        np.testing.assert_allclose(obs2, env.encoder.encode(e_sim_rev), atol=1e-7)
+    finally:
+        db.close()
+
+
+def test_misuzu_122_boundary_and_p_items():
+    """Verify [Superlative] 秦谷 美鈴 (#122): Vo>Vi>Da, #729/#730, #378/#379, RL obs[142..143]."""
+    import numpy as np
+    from demo.core.idol_guides import (
+        IDOL_STRATEGY_GUIDES,
+        get_idol_stat_order,
+        get_p_idol_guide,
+        resolve_p_idol_id,
+    )
+    from demo.core.rules import summarize_dsl_actions
+    from demo.core.scenarios import IDOL_EXTRA_SIGNATURE_CARDS, IDOL_SIGNATURE_START_CARD
+    from demo.sim.battle_simulator import HeadlessBattleSimulator, TurnMultiplierSpec
+    from demo.sim.live_battle_planner import build_live_battle_config, build_p_items_from_loadout
+    from demo.sim.rl_env import GakumasBattleEnv, GakumasFeatureEncoder
+    from demo.vision.loadout_scanner import match_p_item_by_text
+
+    db = GakumasDB("gakumas_library.db")
+    try:
+        # 1. Guide, stat order (Vo > Vi > Da), scenarios mapping, signature detection, DSL summaries
+        assert 122 in IDOL_STRATEGY_GUIDES
+        guide = get_p_idol_guide(122)
+        assert guide is not None and guide is IDOL_STRATEGY_GUIDES[122]
+        assert guide.plan == "logic" and guide.recommended_effect == "goodImpressionTurns"
+        assert guide.unique_p_item["name"] == "だから、おいで"
+        assert get_idol_stat_order(122, db=db) == ("vocal", "visual", "dance")
+        assert resolve_p_idol_id(plan="logic", deck_ids=[729]) == 122
+        assert resolve_p_idol_id(plan="logic", deck_ids=[730]) == 122
+        assert IDOL_SIGNATURE_START_CARD[122] == 730
+        assert IDOL_EXTRA_SIGNATURE_CARDS[122] == [730]
+
+        assert summarize_dsl_actions(db.get_card_by_id(729)["dsl_actions"]) == "出牌次数+1, 干劲≤8→好印象×1.1, 干劲≥9→按好印象×140%得分"
+        assert summarize_dsl_actions(db.get_card_by_id(730)["dsl_actions"]) == "出牌次数+1, 干劲≤8→好印象×1.1, 干劲≥9→按好印象×250%得分"
+
+        # 2. OCR & default P-items
+        assert match_p_item_by_text("だから、おいで", "")["item_id"] == 378
+        assert match_p_item_by_text("だから、おいで+", "")["item_id"] == 379
+        assert match_p_item_by_text(
+            "不明",
+            "ターン開始時、好印象が6以上の場合、好印象+10・パラメータ上昇量減少60%（2ターン）・メンタルスキルカード使用時、やる気+1（5回）（レッスン内1回）",
+        )["item_id"] == 378
+        assert match_p_item_by_text(
+            "不明",
+            "ターン開始時、好印象が6以上の場合、好印象+13・パラメータ上昇量減少60%（2ターン）・メンタルスキルカード使用時、やる気+1（5回）（レッスン内1回）",
+        )["item_id"] == 379
+
+        assert [it.item_id for it in build_p_items_from_loadout(None, scenario_id="hif_honsen", total_turns=9, plan="logic", p_idol_id=122)] == [378]
+        assert [it.item_id for it in build_p_items_from_loadout(None, scenario_id="hif_honsen", total_turns=12, plan="logic", p_idol_id=122)] == [378, 429]
+
+        # 3. #729/#730 夢と現の境界線(+): repeatable active, +1 use, mot<=8 -> GI*1.1 (ceil), mot>=9 -> GI*1.4/2.5 score
+        cfg_sig = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=122, plan="logic",
+            deck_card_ids=[729, 730, 13, 137, 299],
+            total_turns=8, stamina=30, max_stamina=40, initial_genki=30,
+            buffs={"motivation": 8, "goodImpressionTurns": 11},
+        )
+        cfg_sig.p_items = []
+        cfg_sig.turn_schedule = [TurnMultiplierSpec("Vo", 1.0)] * 8
+        cfg_sig.randomize_turn_schedule = False
+        sim_sig = HeadlessBattleSimulator(cfg_sig, db=db, seed=122)
+        c729 = next(c for c in sim_sig._all_instances.values() if c.cfg.card_id == 729)
+        c730 = next(c for c in sim_sig._all_instances.values() if c.cfg.card_id == 730)
+
+        sim_sig.card_uses_remaining = 1
+        _put_card_in_hand_local(sim_sig, c729)
+        sim_sig.play_card(sim_sig.hand.index(c729))
+        assert sim_sig.genki == 26
+        assert sim_sig.card_uses_remaining == 1  # 1 - 1 + 1
+        assert sim_sig.buffs["goodImpressionTurns"] == 13  # ceil(11 * 1.1) = ceil(12.1) = 13
+        assert sim_sig.score == 0
+        assert c729 in sim_sig.discard_pile and c729 not in sim_sig.exhaust_pile
+
+        # mot=9 -> #729 deals ceil(13 * 1.4) = 19 without multiplying GI; #730 deals ceil(13 * 2.5) = 33
+        sim_sig.buffs["motivation"] = 9
+        _put_card_in_hand_local(sim_sig, c729)
+        sim_sig.play_card(sim_sig.hand.index(c729))
+        assert sim_sig.buffs["goodImpressionTurns"] == 13
+        assert sim_sig.score == 19
+        assert sim_sig.card_uses_remaining == 1
+
+        _put_card_in_hand_local(sim_sig, c730)
+        sim_sig.play_card(sim_sig.hand.index(c730))
+        assert sim_sig.buffs["goodImpressionTurns"] == 13
+        assert sim_sig.score == 52  # 19 + 33
+        assert c730 in sim_sig.discard_pile and c730 not in sim_sig.exhaust_pile
+
+        # 4. #378/#379 だから、おいで(+): startOfTurn GI>=6 -> GI+10/+13, scoreDebuff(0.6, 2),
+        #    and 5x mentalCardUsed indirect mot+1 (active doesn't trigger, 6th mental doesn't trigger, no direct mot proc)
+        cfg_378 = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=122, plan="logic",
+            deck_card_ids=[730, 2, 13, 13, 13, 13, 13, 13],
+            equipped_p_items=[{"item_id": 378, "canonical_name": "だから、おいで", "mode": "stage"}],
+            total_turns=8, stamina=30, max_stamina=40, initial_genki=30,
+            buffs={"goodImpressionTurns": 5, "motivation": 0},
+        )
+        cfg_378.turn_schedule = [TurnMultiplierSpec("Vo", 1.0)] * 8
+        cfg_378.randomize_turn_schedule = False
+        sim378 = HeadlessBattleSimulator(cfg_378, db=db, seed=123)
+        assert sim378.turn == 1 and sim378.p_item_trigger_counts[378] == 0
+        assert sim378.buffs["goodImpressionTurns"] == 5
+        assert sim378.total_score_debuff() == 0.0
+        assert not any(tr.owner_uid == -378 and tr.phase == "mentalCardUsed" for tr in sim378.triggers)
+
+        # Raise GI so Turn 2 startOfTurn sees GI=6 -> triggers #378 (limit=1)
+        sim378.buffs["goodImpressionTurns"] = 7  # decrements 7 -> 6 at T1 EOT
+        sim378.card_uses_remaining = 0
+        sim378.end_turn()
+        assert sim378.turn == 2
+        assert sim378.p_item_trigger_counts[378] == 1
+        assert sim378.buffs["goodImpressionTurns"] == 16  # 6 + 10
+        assert abs(sim378.total_score_debuff() - 0.6) < 1e-9
+
+        # Turn 2 (Turn T): 0.6 score debuff is active -> 0.4x score mult (active card #2 score+=14 -> ceil(14*0.4)=6)
+        c2_m = next(c for c in sim378._all_instances.values() if c.cfg.card_id == 2)
+        c13_list = [c for c in sim378._all_instances.values() if c.cfg.card_id == 13]
+        sim378.score = 0
+        sim378.card_uses_remaining = 8
+        _put_card_in_hand_local(sim378, c2_m)
+        sim378.play_card(sim378.hand.index(c2_m))
+        assert sim378.score == 6  # ceil(14 * 0.4) = ceil(5.6) = 6
+        assert sim378.buffs["motivation"] == 0  # Active card MUST NOT trigger/consume mentalCardUsed mot+1
+
+        # Verify 5x mentalCardUsed indirect mot+=1 and 6th mental card does NOT trigger
+        for idx_m in range(5):
+            _put_card_in_hand_local(sim378, c13_list[idx_m])
+            sim378.play_card(sim378.hand.index(c13_list[idx_m]))
+            assert sim378.buffs["motivation"] == idx_m + 1
+        _put_card_in_hand_local(sim378, c13_list[5])
+        sim378.play_card(sim378.hand.index(c13_list[5]))
+        assert sim378.buffs["motivation"] == 5  # 6th mental card did NOT trigger
+
+        # End Turn 2 -> Turn 3 (Turn T+1): debuff STILL active (0.6), #378 does NOT re-trigger
+        sim378.card_uses_remaining = 0
+        sim378.end_turn()
+        assert sim378.turn == 3
+        assert sim378.p_item_trigger_counts[378] == 1
+        assert abs(sim378.total_score_debuff() - 0.6) < 1e-9
+        sim378.score = 0
+        sim378.card_uses_remaining = 2
+        _put_card_in_hand_local(sim378, c2_m)
+        sim378.play_card(sim378.hand.index(c2_m))
+        assert sim378.score == 6
+
+        # End Turn 3 -> Turn 4 (Turn T+2): debuff EXPIRED (0.0), full 100% score restored
+        sim378.card_uses_remaining = 0
+        sim378.end_turn()
+        assert sim378.turn == 4
+        assert sim378.total_score_debuff() == 0.0
+        sim378.score = 0
+        sim378.card_uses_remaining = 2
+        _put_card_in_hand_local(sim378, c2_m)
+        sim378.play_card(sim378.hand.index(c2_m))
+        assert sim378.score == 14
+
+        # Upgraded #379 + nullifyDebuff=1 blocks 0.6 score debuff + mentalCardUsed does NOT fire direct motivationIncreased
+        cfg_379 = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=122, plan="logic",
+            deck_card_ids=[730, 13, 13, 13, 13, 13],
+            equipped_p_items=[
+                {"item_id": 379, "canonical_name": "だから、おいで+", "mode": "stage"},
+                {"item_id": 356, "canonical_name": "ふさわしい、私", "mode": "stage"},
+            ],
+            total_turns=6, stamina=30, max_stamina=40, initial_genki=20,
+            buffs={"goodImpressionTurns": 5, "motivation": 0},
+        )
+        cfg_379.turn_schedule = [TurnMultiplierSpec("Vo", 1.0)] * 6
+        cfg_379.randomize_turn_schedule = False
+        sim379 = HeadlessBattleSimulator(cfg_379, db=db, seed=124)
+        assert sim379.p_item_trigger_counts[379] == 0
+        sim379.buffs["nullifyDebuff"] = 1
+        sim379.buffs["goodImpressionTurns"] = 7  # decrements 7 -> 6 at T1 EOT
+        sim379.card_uses_remaining = 0
+        sim379.end_turn()
+        assert sim379.turn == 2
+        assert sim379.p_item_trigger_counts[379] == 1
+        assert sim379.buffs["goodImpressionTurns"] == 19  # 6 + 13
+        assert sim379.buffs["nullifyDebuff"] == 0
+        assert sim379.timed_score_debuffs == []
+        assert sim379.total_score_debuff() == 0.0
+        c13_379 = next(c for c in sim379._all_instances.values() if c.cfg.card_id == 13)
+        sim379.card_uses_remaining = 2
+        _put_card_in_hand_local(sim379, c13_379)
+        sim379.play_card(sim379.hand.index(c13_379))
+        assert sim379.buffs["motivation"] == 1
+        assert sim379.p_item_trigger_counts[356] == 0  # Indirect mot+=1 did NOT fire direct motivationIncreased
+
+        # 5. RL encoder obs[142..143], draw-pile invariance
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        env = GakumasBattleEnv(cfg_378, db=db)
+        env.reset(seed=7)
+        e_sim = env.sim
+        obs_low = env.encoder.encode(e_sim)
+        assert abs(obs_low[142] - 0.5) < 1e-6  # GI=5 < 6, unused
+        assert abs(obs_low[143] - 0.0) < 1e-6
+
+        e_sim.buffs["goodImpressionTurns"] = 6
+        obs_rdy = env.encoder.encode(e_sim)
+        assert abs(obs_rdy[142] - 1.0) < 1e-6  # GI=6 >= 6, unused
+
+        # Trigger #378 at Turn 2 start
+        e_sim.buffs["goodImpressionTurns"] = 7
+        e_sim.card_uses_remaining = 0
+        e_sim.end_turn()
+        obs_trig = env.encoder.encode(e_sim)
+        assert abs(obs_trig[142] - 0.0) < 1e-6
+        assert abs(obs_trig[143] - 1.0) < 1e-6  # 5/5 remaining mentalCardUsed
+
+        c13_e = [c for c in e_sim._all_instances.values() if c.cfg.card_id == 13]
+        e_sim.card_uses_remaining = 5
+        for i in range(2):
+            _put_card_in_hand_local(e_sim, c13_e[i])
+            e_sim.play_card(e_sim.hand.index(c13_e[i]))
+        obs_mid = env.encoder.encode(e_sim)
+        assert abs(obs_mid[143] - 0.6) < 1e-6  # 3/5 remaining
+
+        e_sim_rev = e_sim.clone()
+        e_sim_rev.draw_pile = list(reversed(e_sim_rev.draw_pile))
+        np.testing.assert_allclose(obs_mid, env.encoder.encode(e_sim_rev), atol=1e-7)
+    finally:
+        db.close()
+
+
+def test_temari_113_jump_and_p_items():
+    """Verify [がむしゃらに行こう！] 月村 手毬 (#113): Vo>Da>Vi, #614/#615, #343/#344, RL obs[144]."""
+    import numpy as np
+    from demo.core.idol_guides import (
+        IDOL_STRATEGY_GUIDES,
+        get_idol_stat_order,
+        get_p_idol_guide,
+        resolve_p_idol_id,
+    )
+    from demo.core.rules import summarize_dsl_actions
+    from demo.core.scenarios import IDOL_EXTRA_SIGNATURE_CARDS, IDOL_SIGNATURE_START_CARD
+    from demo.sim.battle_simulator import HeadlessBattleSimulator, TurnMultiplierSpec
+    from demo.sim.live_battle_planner import build_live_battle_config, build_p_items_from_loadout
+    from demo.sim.rl_env import GakumasBattleEnv, GakumasFeatureEncoder
+    from demo.vision.loadout_scanner import match_p_item_by_text
+
+    db = GakumasDB("gakumas_library.db")
+    try:
+        # 1. Guide, stat order (Vo > Da > Vi), scenarios mapping, signature detection, DSL summaries
+        assert 113 in IDOL_STRATEGY_GUIDES
+        guide = get_p_idol_guide(113)
+        assert guide is not None and guide is IDOL_STRATEGY_GUIDES[113]
+        assert guide.plan == "logic" and guide.recommended_effect == "goodImpressionTurns"
+        assert guide.unique_p_item["name"] == "高くジャンプ！"
+        assert get_idol_stat_order(113, db=db) == ("vocal", "dance", "visual")
+        assert resolve_p_idol_id(plan="logic", deck_ids=[614]) == 113
+        assert resolve_p_idol_id(plan="logic", deck_ids=[615]) == 113
+        assert IDOL_SIGNATURE_START_CARD[113] == 615
+        assert IDOL_EXTRA_SIGNATURE_CARDS[113] == [615]
+
+        assert summarize_dsl_actions(db.get_card_by_id(614)["dsl_actions"]) == "好印象+3回合, 好印象强化+20%, 出牌次数+1, 消耗体力加倍"
+        assert summarize_dsl_actions(db.get_card_by_id(615)["dsl_actions"]) == "好印象+4回合, 好印象强化+20%, 出牌次数+1, 消耗体力加倍"
+
+        # 2. OCR & default P-items
+        assert match_p_item_by_text("高くジャンプ！", "")["item_id"] == 343
+        assert match_p_item_by_text("高くジャンプ！+", "")["item_id"] == 344
+        assert match_p_item_by_text(
+            "不明",
+            "ターン内にスキルカードを2回使用するごとに、元気+5・好印象増加量増加+50%（1ターン）・固定体力消費1（レッスン内2回）",
+        )["item_id"] == 343
+        assert match_p_item_by_text(
+            "不明",
+            "ターン内にスキルカードを2回使用するごとに、元気+7・好印象増加量増加+50%（1ターン）（レッスン内2回）",
+        )["item_id"] == 344
+
+        assert [it.item_id for it in build_p_items_from_loadout(None, scenario_id="hif_honsen", total_turns=9, plan="logic", p_idol_id=113)] == [343]
+        assert [it.item_id for it in build_p_items_from_loadout(None, scenario_id="hif_honsen", total_turns=12, plan="logic", p_idol_id=113)] == [343, 429]
+
+        # 3. #614/#615 空まで一直線(+): repeatable mental, GI+3/+4, perm_gi_effect_buff+=0.2, +1 use, doubleCostTurns+=1 (blocked by nullifyDebuff)
+        cfg_sig = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=113, plan="logic",
+            deck_card_ids=[614, 615, 2, 137],
+            total_turns=6, stamina=30, max_stamina=40, initial_genki=20,
+            buffs={"goodImpressionTurns": 0, "nullifyDebuff": 0},
+        )
+        cfg_sig.p_items = []
+        cfg_sig.turn_schedule = [TurnMultiplierSpec("Vo", 1.0)] * 6
+        cfg_sig.randomize_turn_schedule = False
+        sim_sig = HeadlessBattleSimulator(cfg_sig, db=db, seed=113)
+        c614 = next(c for c in sim_sig._all_instances.values() if c.cfg.card_id == 614)
+        c615 = next(c for c in sim_sig._all_instances.values() if c.cfg.card_id == 615)
+        c2 = next(c for c in sim_sig._all_instances.values() if c.cfg.card_id == 2)
+
+        sim_sig.card_uses_remaining = 1
+        _put_card_in_hand_local(sim_sig, c614)
+        sim_sig.play_card(sim_sig.hand.index(c614))
+        assert sim_sig.genki == 19  # cost-=1
+        assert sim_sig.buffs["goodImpressionTurns"] == 3
+        assert abs(sim_sig.perm_gi_effect_buff - 0.2) < 1e-9
+        assert sim_sig.card_uses_remaining == 1
+        assert sim_sig.buffs["doubleCostTurns"] == 1
+        assert c614 in sim_sig.discard_pile and c614 not in sim_sig.exhaust_pile
+
+        # doubleCostTurns doubles next card's cost (#2 cost-=3 -> 6)
+        sim_sig.card_uses_remaining = 2
+        _put_card_in_hand_local(sim_sig, c2)
+        sim_sig.play_card(sim_sig.hand.index(c2))
+        assert sim_sig.genki == 13  # 19 - 6
+
+        # nullifyDebuff>=1 blocks #615 doubleCostTurns+=1 while granting GI+=4 & perm_gi_effect_buff+=0.2
+        sim_sig.buffs["nullifyDebuff"] = 1
+        sim_sig.buffs["doubleCostTurns"] = 0
+        sim_sig.card_uses_remaining = 1
+        _put_card_in_hand_local(sim_sig, c615)
+        sim_sig.play_card(sim_sig.hand.index(c615))
+        assert sim_sig.genki == 13  # cost-=0
+        assert sim_sig.buffs["goodImpressionTurns"] == 7  # 3 + 4
+        assert abs(sim_sig.perm_gi_effect_buff - 0.4) < 1e-9
+        assert sim_sig.card_uses_remaining == 1
+        assert sim_sig.buffs["nullifyDebuff"] == 0
+        assert sim_sig.buffs["doubleCostTurns"] == 0
+        assert c615 in sim_sig.discard_pile
+        sim_sig.score = 0
+        sim_sig.card_uses_remaining = 0
+        sim_sig.end_turn()
+        assert sim_sig.score == 10  # EOT GI=7 * (1 + 0.4) = ceil(9.8) = 10
+
+        # 4. #343/#344 高くジャンプ！(+):
+        #    1st card: no; 2nd card: yes (+5/+7+mot genki, timed_gi_gain_buffs (0.5, 1, True) boosting 2nd card itself,
+        #    #343 fixedStamina-=1 vs #344 0); 3rd: no; 4th: yes (limit=2); 5th/6th: no.
+        cfg_343 = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=113, plan="logic",
+            deck_card_ids=[13, 137, 2, 2, 2, 2, 2, 615],
+            equipped_p_items=[{"item_id": 343, "canonical_name": "高くジャンプ！", "mode": "stage"}],
+            total_turns=8, stamina=30, max_stamina=40, initial_genki=10,
+            buffs={"motivation": 2, "goodImpressionTurns": 0},
+        )
+        cfg_343.turn_schedule = [TurnMultiplierSpec("Vo", 1.0)] * 8
+        cfg_343.randomize_turn_schedule = False
+        sim343 = HeadlessBattleSimulator(cfg_343, db=db, seed=114)
+        c13 = next(c for c in sim343._all_instances.values() if c.cfg.card_id == 13)
+        c137 = next(c for c in sim343._all_instances.values() if c.cfg.card_id == 137)
+        c2_list = [c for c in sim343._all_instances.values() if c.cfg.card_id == 2]
+
+        sim343.card_uses_remaining = 7
+        # 1st card (#13 cost-=0, genki+=4): does NOT trigger #343
+        _put_card_in_hand_local(sim343, c13)
+        sim343.play_card(sim343.hand.index(c13))
+        assert sim343.p_item_trigger_counts[343] == 0
+        assert sim343.genki == 16  # 10 + (4 + 2)
+        assert sim343.stamina == 30
+        assert sim343.timed_gi_gain_buffs == []
+
+        # 2nd card (#137 cost-=1, genki+=2; GI+=5): triggers #343 -> genki += 5+2=7, timed_gi_gain_buffs=(0.5,1,True),
+        # stamina -= 1 (30->29 bypassing genki!), AND #137 itself gains ceil(5 * 1.5) = 8 GI!
+        _put_card_in_hand_local(sim343, c137)
+        sim343.play_card(sim343.hand.index(c137))
+        assert sim343.p_item_trigger_counts[343] == 1
+        assert sim343.genki == 26  # 16 - 1 + (5 + 2) + (2 + 2)
+        assert sim343.stamina == 29
+        assert sim343.timed_gi_gain_buffs == [(0.5, 1, True)]
+        assert sim343.buffs["goodImpressionTurns"] == 8
+
+        # 3rd card (#2): does NOT trigger #343
+        _put_card_in_hand_local(sim343, c2_list[0])
+        sim343.play_card(sim343.hand.index(c2_list[0]))
+        assert sim343.p_item_trigger_counts[343] == 1
+        assert sim343.stamina == 29
+
+        # 4th card (#2): triggers #343 (2nd and final trigger, limit=2) -> stamina 29->28
+        _put_card_in_hand_local(sim343, c2_list[1])
+        sim343.play_card(sim343.hand.index(c2_list[1]))
+        assert sim343.p_item_trigger_counts[343] == 2
+        assert sim343.stamina == 28
+
+        # 5th & 6th cards (#2): do NOT trigger #343 (limit=2 exhausted)
+        _put_card_in_hand_local(sim343, c2_list[2])
+        sim343.play_card(sim343.hand.index(c2_list[2]))
+        _put_card_in_hand_local(sim343, c2_list[3])
+        sim343.play_card(sim343.hand.index(c2_list[3]))
+        assert sim343.p_item_trigger_counts[343] == 2
+        assert sim343.stamina == 28
+
+        # Upgraded #344 高くジャンプ！+ + TTL check across Turn T (2nd card) -> Turn T+1 (active) -> Turn T+2 (expired)
+        cfg_344 = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=113, plan="logic",
+            deck_card_ids=[13, 137, 137, 137, 615],
+            equipped_p_items=[{"item_id": 344, "canonical_name": "高くジャンプ！+", "mode": "stage"}],
+            total_turns=8, stamina=30, max_stamina=40, initial_genki=10,
+            buffs={"motivation": 2, "goodImpressionTurns": 0},
+        )
+        cfg_344.turn_schedule = [TurnMultiplierSpec("Vo", 1.0)] * 8
+        cfg_344.randomize_turn_schedule = False
+        sim344 = HeadlessBattleSimulator(cfg_344, db=db, seed=115)
+        c13_u = next(c for c in sim344._all_instances.values() if c.cfg.card_id == 13)
+        c137_u = [c for c in sim344._all_instances.values() if c.cfg.card_id == 137]
+
+        sim344.card_uses_remaining = 3
+        _put_card_in_hand_local(sim344, c13_u)
+        sim344.play_card(sim344.hand.index(c13_u))  # 1st card: genki 10 -> 16
+        _put_card_in_hand_local(sim344, c137_u[0])
+        sim344.play_card(sim344.hand.index(c137_u[0]))  # 2nd card: #344 genki += 7+2=9, stamina stays 30, GI += ceil(5*1.5)=8
+        assert sim344.p_item_trigger_counts[344] == 1
+        assert sim344.genki == 28  # 16 - 1 + (7 + 2) + (2 + 2)
+        assert sim344.stamina == 30
+        assert sim344.buffs["goodImpressionTurns"] == 8
+        assert sim344.timed_gi_gain_buffs == [(0.5, 1, True)]
+
+        # End Turn 1 -> Turn 2: timed_gi_gain_buffs stays active [(0.5, 1, False)]!
+        sim344.card_uses_remaining = 0
+        sim344.end_turn()
+        assert sim344.turn == 2
+        assert sim344.timed_gi_gain_buffs == [(0.5, 1, False)]
+        assert abs(sim344.total_gi_gain_buff() - 0.5) < 1e-9
+        sim344.buffs["goodImpressionTurns"] = 0
+        sim344.card_uses_remaining = 2
+        _put_card_in_hand_local(sim344, c137_u[1])
+        sim344.play_card(sim344.hand.index(c137_u[1]))  # 1st card of T2 still boosted -> +8 GI
+        assert sim344.buffs["goodImpressionTurns"] == 8
+        assert sim344.p_item_trigger_counts[344] == 1
+
+        # End Turn 2 -> Turn 3: timed_gi_gain_buffs expired -> base +5 GI
+        sim344.card_uses_remaining = 0
+        sim344.end_turn()
+        assert sim344.turn == 3
+        assert sim344.timed_gi_gain_buffs == []
+        assert sim344.total_gi_gain_buff() == 0.0
+        sim344.buffs["goodImpressionTurns"] = 0
+        sim344.card_uses_remaining = 2
+        _put_card_in_hand_local(sim344, c137_u[2])
+        sim344.play_card(sim344.hand.index(c137_u[2]))
+        assert sim344.buffs["goodImpressionTurns"] == 5
+
+        # 5. RL encoder obs[144], #404 isolation (must NOT set obs[144]), draw-pile invariance
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        env = GakumasBattleEnv(cfg_343, db=db)
+        env.reset(seed=7)
+        e_sim = env.sim
+        assert abs(env.encoder.encode(e_sim)[144] - 1.0) < 1e-6
+        e_sim.p_item_trigger_counts[343] = 1
+        assert abs(env.encoder.encode(e_sim)[144] - 0.5) < 1e-6
+        e_sim.p_item_trigger_counts[343] = 2
+        obs_zero = env.encoder.encode(e_sim)
+        assert abs(obs_zero[144] - 0.0) < 1e-6
+
+        e_sim_rev = e_sim.clone()
+        e_sim_rev.draw_pile = list(reversed(e_sim_rev.draw_pile))
+        np.testing.assert_allclose(obs_zero, env.encoder.encode(e_sim_rev), atol=1e-7)
+
+        # Verify #404 (also trigger_on_nth_card_in_turn=2) does NOT pollute obs[144]
+        cfg_404 = build_live_battle_config(
+            db=db, scenario_id="hif_honsen", p_idol_id=163, plan="logic",
+            deck_card_ids=[920, 137, 139, 97, 89, 299],
+            equipped_p_items=[{"item_id": 404, "canonical_name": "咲季の完全食・改", "mode": "stage"}],
+            total_turns=8,
+        )
+        env_404 = GakumasBattleEnv(cfg_404, db=db)
+        env_404.reset(seed=7)
+        assert abs(env_404.encoder.encode(env_404.sim)[144] - 0.0) < 1e-6
+    finally:
+        db.close()
+
 
 
 

@@ -103,6 +103,129 @@ def _split_top_level_dsl_clauses(dsl_actions: str) -> list[str]:
     return clauses
 
 
+def _split_brace_block(clause: str) -> Optional[Tuple[str, str]]:
+    """Split a top-level `<header> { <body> }` clause using balanced outer braces."""
+    text = (clause or "").strip()
+    if not text.endswith("}"):
+        return None
+    bracket_depth = 0
+    open_idx = -1
+    for i, ch in enumerate(text):
+        if ch == "[":
+            bracket_depth += 1
+        elif ch == "]" and bracket_depth > 0:
+            bracket_depth -= 1
+        elif ch == "{" and bracket_depth == 0:
+            open_idx = i
+            break
+    if open_idx <= 0:
+        return None
+    depth = 0
+    for i in range(open_idx, len(text)):
+        ch = text[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                if i != len(text) - 1:
+                    return None
+                header = text[:open_idx].strip()
+                body = text[open_idx + 1 : i].strip()
+                return header, body
+    return None
+
+
+_SUMMARIZE_STAT_ZH: Dict[str, str] = {
+    "motivation": "干劲",
+    "goodImpressionTurns": "好印象",
+    "goodConditionTurns": "好调",
+    "perfectConditionTurns": "绝好调",
+    "concentration": "集中",
+    "genki": "元气",
+    "turnsRemaining": "剩余回合",
+    "turnsElapsed": "经过回合",
+    "stamina": "体力",
+}
+
+
+def _translate_cond_expr_zh(cond_expr: str) -> Optional[str]:
+    """Translate a compact DSL condition into concise Chinese for card summaries."""
+    clean = (cond_expr or "").strip()
+    if clean.startswith("if:"):
+        clean = clean[3:].strip()
+    if clean == "turnsRemaining==1":
+        return "最终回合"
+    m = re.match(
+        r"^(turnsRemaining|turnsElapsed|perfectConditionTurns|goodConditionTurns|goodImpressionTurns|concentration|motivation|genki|stamina)\s*(<=|>=|<|>|==|!=)\s*(maxStamina\*[\d\.]+|maxStamina|\d+)$",
+        clean,
+    )
+    if not m:
+        return None
+    lhs, op, rhs = m.group(1), m.group(2), m.group(3)
+    stat_zh = _SUMMARIZE_STAT_ZH[lhs]
+    op_zh = {"<=": "≤", ">=": "≥", "==": "=", "!=": "≠"}.get(op, op)
+    if rhs.startswith("maxStamina*"):
+        pct = int(round(float(rhs.split("*", 1)[1]) * 100))
+        rhs_zh = f"{pct}%"
+    elif rhs == "maxStamina":
+        rhs_zh = "100%"
+    else:
+        rhs_zh = rhs
+    return f"{stat_zh}{op_zh}{rhs_zh}"
+
+
+def _translate_use_random_free(pool_expr: str, count_txt: Optional[str] = None) -> str:
+    """Translate `useRandomFree[...]` into concise Chinese."""
+    cnt = count_txt or "1"
+    raw = (pool_expr or "").strip()
+    if raw == "hand & SR":
+        return f"免费随机打出{cnt}张手牌SR"
+    tokens = [t.strip() for t in re.split(r"\s*&\s*", raw) if t.strip()]
+    zone_map = {"hand": "手牌", "deck": "牌库", "discarded": "弃牌", "removed": "除外"}
+    type_map = {"active": "主动卡", "mental": "精神卡", "trouble": "干扰卡"}
+    parts: list[str] = []
+    for tok in tokens:
+        if tok in zone_map:
+            parts.append(zone_map[tok])
+        elif tok in type_map:
+            parts.append(type_map[tok])
+        else:
+            parts.append(tok)
+    label = "".join(parts) if parts else "卡"
+    return f"免费随机打出{cnt}张{label}"
+
+
+def _summarize_timed_inner_actions(clauses: list[str], *, collapse_repeat_hits: bool = True) -> str:
+    """Summarize non-metadata inner clauses cleanly (collapsing repeated identical hits like score+=9×3)."""
+    if not clauses:
+        return ""
+    if collapse_repeat_hits:
+        score_counts: Dict[str, int] = {}
+        order: list[Tuple[str, str]] = []
+        for cl in clauses:
+            m_sc = re.match(r"^score\+=(\d+)$", cl)
+            if m_sc:
+                val = m_sc.group(1)
+                if val not in score_counts:
+                    score_counts[val] = 0
+                    order.append(("score", val))
+                score_counts[val] += 1
+            else:
+                order.append(("raw", cl))
+        parts: list[str] = []
+        for kind, val in order:
+            if kind == "score":
+                cnt = score_counts[val]
+                parts.append(f"得分+{val}×{cnt}" if cnt > 1 else f"得分+{val}")
+            else:
+                tr = summarize_dsl_actions(val)
+                if tr:
+                    parts.append(tr)
+        return ", ".join(parts)
+    return summarize_dsl_actions("; ".join(clauses))
+
+
 def summarize_dsl_actions(dsl_actions: str) -> str:
     """
     Translates raw DSL action strings into concise, human-and-LLM-readable summaries.
@@ -114,12 +237,17 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
     summaries = []
 
     for action in actions:
+        action = re.sub(r"^@[a-zA-Z0-9_]+\s+", "", action).strip()
         # Score
         m = re.match(r"^score\+=(\d+)$", action)
         if m:
             summaries.append(f"得分+{m.group(1)}")
             continue
-        m = re.match(r"^score\+=([a-zA-Z]+)\*([\d\.]+)", action)
+        m_sc_cu = re.match(r"^score\+=(\d+)\+cardsUsed\*(\d+)$", action)
+        if m_sc_cu:
+            summaries.append(f"得分+{m_sc_cu.group(1)}+已出牌数×{m_sc_cu.group(2)}")
+            continue
+        m = re.match(r"^score\+=([a-zA-Z]+)\*([\d\.]+)$", action)
         if m:
             var_sc, mult_sc = m.group(1), m.group(2)
             if var_sc == "genki":
@@ -133,6 +261,8 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
             elif var_sc == "motivation":
                 pct_sc = int(round(float(mult_sc) * 100))
                 summaries.append(f"按干劲×{pct_sc}%得分")
+            elif var_sc == "stamina":
+                summaries.append(f"按当前体力×{mult_sc}得分")
             else:
                 summaries.append(f"得分+{var_sc}x{mult_sc}")
             continue
@@ -145,28 +275,15 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
             elif var_sc == "genki":
                 summaries.append("按护盾(元気)×100%得分")
                 continue
+            elif var_sc == "goodConditionTurns":
+                summaries.append("按好调×100%得分")
+                continue
         m_gimb = re.search(r"setGoodImpressionTurnsEffectBuff\(([\d\.]+)(?:,(\d+))?\)", action)
         if m_gimb:
             pct_b = int(round(float(m_gimb.group(1)) * 100))
             dur_b = m_gimb.group(2)
             summaries.append(f"好印象强化+{pct_b}%({dur_b}T)" if dur_b else f"好印象强化+{pct_b}%")
             continue
-        m_tr = re.match(
-            r"^if:countCards\[([^\]]+)\]\s*>=\s*(\d+)\s*\{\s*([^}]+)\s*\}$",
-            action,
-        )
-        if m_tr:
-            tgt_expr = m_tr.group(1)
-            thresh = m_tr.group(2)
-            inner = summarize_dsl_actions(m_tr.group(3).strip()) or m_tr.group(3).strip()
-            has_not_removed = "!removed" in tgt_expr
-            has_trouble_tok = bool(re.search(r"\b(?:T|trouble)\b", tgt_expr))
-            if has_not_removed and has_trouble_tok:
-                summaries.append(f"未除外干扰≥{thresh}→{inner}")
-                continue
-            if tgt_expr.strip() == "removed":
-                summaries.append(f"除外≥{thresh}→{inner}")
-                continue
 
         # Multipliers & timed score buffs
         m_gcm = re.match(r"^goodConditionTurnsMultiplier=([\d\.]+)$", action)
@@ -176,6 +293,10 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
         m_cm = re.match(r"^concentrationMultiplier=([\d\.]+)$", action)
         if m_cm:
             summaries.append(f"集中效果×{m_cm.group(1)}")
+            continue
+        m_mm = re.match(r"^motivationMultiplier=([\d\.]+)$", action)
+        if m_mm:
+            summaries.append(f"干劲效果×{m_mm.group(1)}")
             continue
         m_sb = re.match(r"^setScoreBuff\(([\d\.]+)(?:,(\d+))?\)$", action)
         if m_sb:
@@ -196,47 +317,235 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
             n_top = m_mstop.group(2) or "1"
             summaries.append(f"自选{n_top}张置顶")
             continue
-        if action.startswith("at:cardUsed") and "cardHasEffect(goodImpressionTurns)" in action and "setGoodImpressionTurnsTimesBuff" in action:
-            summaries.append("好印象≥6每3张好印象卡→好印象追加发动+1(3T)")
+        m_add_top = re.match(r"^addCardToTopOfDeck\(\s*(\d+)\s*\)$", action)
+        if m_add_top:
+            cid_top = m_add_top.group(1)
+            summaries.append("牌库顶置入眠気" if cid_top == "23" else f"牌库顶置入卡#{cid_top}")
             continue
-        if action.startswith("at:afterCardUsed") and "goodConditionTurns<=" in action and "score+=" in action:
-            m_gc_le = re.search(r"goodConditionTurns<=(\d+)", action)
-            m_sc_p = re.search(r"score\+=(\d+)", action)
-            m_cm_p = re.search(r"concentrationMultiplier=([\d\.]+)", action)
-            gc_txt = m_gc_le.group(1) if m_gc_le else "20"
-            sc_txt = m_sc_p.group(1) if m_sc_p else ""
-            cm_txt = f"(集中×{m_cm_p.group(1)})" if m_cm_p else ""
-            summaries.append(f"好调≤{gc_txt}每2牌追击+{sc_txt}{cm_txt}")
+        m_urf = re.match(r"^useRandomFree\[([^\]]+)\](?:\((\d+)\))?$", action)
+        if m_urf:
+            summaries.append(_translate_use_random_free(m_urf.group(1), m_urf.group(2)))
             continue
-        if action.startswith("at:turn") and "cardUsesRemaining+=" in action:
-            m_cu_n = re.search(r"cardUsesRemaining\+=(\d+)", action)
-            m_del = re.search(r"\bdelay\s*:\s*(\d+)", action)
-            n_cu = m_cu_n.group(1) if m_cu_n else "1"
-            if m_del:
-                summaries.append(f"{int(m_del.group(1)) + 1}回合后出牌+{n_cu}")
-            else:
-                summaries.append(f"下回合出牌+{n_cu}")
-            continue
-        if action.startswith("at:turn") and "score+=goodConditionTurns" in action:
-            m_del = re.search(r"\bdelay\s*:\s*(\d+)", action)
-            summaries.append(f"{int(m_del.group(1)) + 1}回合后得分+好调×100%" if m_del else "下回合得分+好调×100%")
-            continue
-        m_conc_if = re.match(
-            r"^if:concentration\s*>=\s*(\d+)\s*\{\s*concentrationMultiplier=([\d\.]+)\s*;\s*score\+=(\d+)\s*\}$",
-            action,
-        )
-        if m_conc_if:
-            summaries.append(f"集中≥{m_conc_if.group(1)}→得分+{m_conc_if.group(3)}(集中×{m_conc_if.group(2)})")
-            continue
+
+        # Balanced brace blocks: `if:... { ... }` and `at:... { ... }`
+        blk = _split_brace_block(action)
+        if blk is not None:
+            hdr, body = blk
+            m_tr_hdr = re.match(r"^if:countCards\[([^\]]+)\]\s*>=\s*(\d+)$", hdr)
+            if m_tr_hdr:
+                tgt_expr, thresh = m_tr_hdr.group(1), m_tr_hdr.group(2)
+                inner = summarize_dsl_actions(body) or body
+                has_not_removed = "!removed" in tgt_expr
+                has_trouble_tok = bool(re.search(r"\b(?:T|trouble)\b", tgt_expr))
+                if has_not_removed and has_trouble_tok:
+                    summaries.append(f"未除外干扰≥{thresh}→{inner}")
+                    continue
+                if tgt_expr.strip() == "removed":
+                    summaries.append(f"除外≥{thresh}→{inner}")
+                    continue
+
+            m_conc_hdr = re.match(r"^if:concentration\s*>=\s*(\d+)$", hdr)
+            if m_conc_hdr:
+                m_conc_body = re.match(
+                    r"^concentrationMultiplier=([\d\.]+)\s*;\s*score\+=(\d+)$",
+                    body,
+                )
+                if m_conc_body:
+                    summaries.append(
+                        f"集中≥{m_conc_hdr.group(1)}→得分+{m_conc_body.group(2)}(集中×{m_conc_body.group(1)})"
+                    )
+                    continue
+
+            cond_zh = _translate_cond_expr_zh(hdr) if hdr.startswith("if:") else None
+            if cond_zh is not None:
+                inner = summarize_dsl_actions(body) or body
+                summaries.append(f"{cond_zh}→{inner}")
+                continue
+
+            if hdr.startswith("at:cardUsed") and "cardHasEffect(goodImpressionTurns)" in body and "setGoodImpressionTurnsTimesBuff" in body:
+                summaries.append("好印象≥6每3张好印象卡→好印象追加发动+1(3T)")
+                continue
+
+            if hdr == "at:cardUsed[active]":
+                m_cu_dbl = re.search(r"if:cardRarity!=L\s*\{\s*doubleCardEffectCards\+=1\s*\}", body)
+                if m_cu_dbl:
+                    m_ttl = re.search(r"\bttl\s*:\s*(\d+)", body)
+                    ttl_txt = f"({m_ttl.group(1)}T)" if m_ttl else ""
+                    summaries.append(f"下张非L主动卡追加发动1次{ttl_txt}")
+                    continue
+
+            if hdr == "at:afterCardUsed[active]":
+                m_acu = re.search(
+                    r"effectCounter\+=1\s*;\s*if:effectCounter%(\d+)==\d+\s*\{\s*score\+=goodConditionTurns\*([\d\.]+)(?:\s*;\s*limit:(\d+))?\s*\}",
+                    body,
+                )
+                if m_acu:
+                    mod_n = m_acu.group(1)
+                    pct_acu = int(round(float(m_acu.group(2)) * 100))
+                    lim_acu = f"(限{m_acu.group(3)}次)" if m_acu.group(3) else ""
+                    summaries.append(f"每{mod_n}张A卡追击按好调×{pct_acu}%得分{lim_acu}")
+                    continue
+
+            if hdr.startswith("at:afterCardUsed") and "goodConditionTurns<=" in body and "score+=" in body:
+                m_gc_le = re.search(r"goodConditionTurns<=(\d+)", body)
+                m_sc_p = re.search(r"score\+=(\d+)", body)
+                m_cm_p = re.search(r"concentrationMultiplier=([\d\.]+)", body)
+                gc_txt = m_gc_le.group(1) if m_gc_le else "20"
+                sc_txt = m_sc_p.group(1) if m_sc_p else ""
+                cm_txt = f"(集中×{m_cm_p.group(1)})" if m_cm_p else ""
+                summaries.append(f"好调≤{gc_txt}每2牌追击+{sc_txt}{cm_txt}")
+                continue
+
+            if hdr == "at:concentrationIncreased":
+                if "concentrationDelta>=" in body and "concentrationMultiplier=" in body and "score+=" in body:
+                    m_cd = re.search(r"concentrationDelta>=(\d+)", body)
+                    m_cm_i = re.search(r"concentrationMultiplier=([\d\.]+)", body)
+                    m_sc_i = re.search(r"score\+=(\d+)", body)
+                    summaries.append(
+                        f"直接集中+{m_cd.group(1)}以上→追击得分+{m_sc_i.group(1)}(集中×{m_cm_i.group(1)})"
+                    )
+                    continue
+
+            if hdr == "at:cardRemoved":
+                inner_parts = [
+                    cl for cl in _split_top_level_dsl_clauses(body)
+                    if not re.match(r"^(?:limit|ttl|delay|group)\s*:\s*\d+$", cl)
+                ]
+                if len(inner_parts) == 1 and re.match(r"^goodConditionTurns\+=(\d+)$", inner_parts[0]):
+                    n_gc = re.match(r"^goodConditionTurns\+=(\d+)$", inner_parts[0]).group(1)
+                    summaries.append(f"卡牌除外时好调+{n_gc}")
+                else:
+                    summaries.append(f"卡牌除外时→{_summarize_timed_inner_actions(inner_parts)}")
+                continue
+
+            if hdr == "at:turn":
+                inner_clauses = _split_top_level_dsl_clauses(body)
+                delay_val = 0
+                non_meta: list[str] = []
+                for icl in inner_clauses:
+                    m_d = re.match(r"^delay\s*:\s*(\d+)$", icl)
+                    if m_d:
+                        delay_val = int(m_d.group(1))
+                    elif not re.match(r"^(?:limit|ttl|group)\s*:\s*\d+$", icl):
+                        non_meta.append(icl)
+                prefix = f"{delay_val + 1}回合后" if delay_val > 0 else "下回合"
+                if len(non_meta) == 1 and re.match(r"^cardUsesRemaining\+=(\d+)$", non_meta[0]):
+                    n_cu = re.match(r"^cardUsesRemaining\+=(\d+)$", non_meta[0]).group(1)
+                    summaries.append(f"{prefix}出牌+{n_cu}")
+                    continue
+                if len(non_meta) == 1 and non_meta[0] == "score+=goodConditionTurns":
+                    summaries.append(f"{prefix}得分+好调×100%")
+                    continue
+                turn_parts: list[str] = []
+                turn_score_counts: Dict[str, int] = {}
+                turn_order: list[Tuple[str, str]] = []
+                for icl in non_meta:
+                    m_ts = re.match(r"^score\+=(\d+)$", icl)
+                    if m_ts:
+                        sv = m_ts.group(1)
+                        if sv not in turn_score_counts:
+                            turn_score_counts[sv] = 0
+                            turn_order.append(("score", sv))
+                        turn_score_counts[sv] += 1
+                    else:
+                        turn_order.append(("raw", icl))
+                for kind, val in turn_order:
+                    if kind == "score":
+                        cnt = turn_score_counts[val]
+                        turn_parts.append(f"得分+{val}×{cnt}" if cnt > 1 else f"得分+{val}")
+                    elif re.match(r"^drawCard\((\d+)\)$", val):
+                        turn_parts.append(f"抽{re.match(r'^drawCard\((\d+)\)$', val).group(1)}张")
+                    elif val == "drawCard":
+                        turn_parts.append("抽卡")
+                    elif re.match(r"^cardUsesRemaining\+=(\d+)$", val):
+                        turn_parts.append(f"出牌+{re.match(r'^cardUsesRemaining\+=(\d+)$', val).group(1)}")
+                    elif re.match(r"^concentrationMultiplier=([\d\.]+)$", val):
+                        turn_parts.append(f"集中×{re.match(r'^concentrationMultiplier=([\d\.]+)$', val).group(1)}")
+                    elif re.match(r"^goodConditionTurnsMultiplier=([\d\.]+)$", val):
+                        turn_parts.append(f"好调×{re.match(r'^goodConditionTurnsMultiplier=([\d\.]+)$', val).group(1)}")
+                    else:
+                        sub_tr = summarize_dsl_actions(val)
+                        if sub_tr:
+                            turn_parts.append(sub_tr)
+                summaries.append(f"{prefix}{'+'.join(turn_parts)}" if turn_parts else prefix)
+                continue
+
+            if hdr == "at:endOfTurn":
+                if "score+=genki*" in body:
+                    m_eg = re.search(r"score\+=genki\*([\d\.]+)", body)
+                    m_el = re.search(r"\blimit\s*:\s*(\d+)", body)
+                    pct_eg = int(round(float(m_eg.group(1)) * 100)) if m_eg else 0
+                    summaries.append(
+                        f"回合末按元气×{pct_eg}%得分(限{m_el.group(1)}次)"
+                        if m_el
+                        else f"回合末按元气×{pct_eg}%得分"
+                    )
+                    continue
+                inner_clauses = _split_top_level_dsl_clauses(body)
+                eot_non_meta: list[str] = []
+                eot_limit: Optional[str] = None
+                eot_ttl: Optional[str] = None
+                eot_delay = 0
+                for icl in inner_clauses:
+                    if re.match(r"^limit\s*:\s*(\d+)$", icl):
+                        eot_limit = re.match(r"^limit\s*:\s*(\d+)$", icl).group(1)
+                    elif re.match(r"^ttl\s*:\s*(\d+)$", icl):
+                        eot_ttl = re.match(r"^ttl\s*:\s*(\d+)$", icl).group(1)
+                    elif re.match(r"^delay\s*:\s*(\d+)$", icl):
+                        eot_delay = int(re.match(r"^delay\s*:\s*(\d+)$", icl).group(1))
+                    elif not re.match(r"^group\s*:\s*\d+$", icl):
+                        eot_non_meta.append(icl)
+                if len(eot_non_meta) == 1:
+                    sub_blk = _split_brace_block(eot_non_meta[0])
+                    if sub_blk and sub_blk[0] == "if:turnsRemaining==1":
+                        inner_zh = summarize_dsl_actions(sub_blk[1]) or sub_blk[1]
+                        summaries.append(f"最终回合末→{inner_zh}")
+                        continue
+                if len(eot_non_meta) == 1 and re.match(r"^score\+=(\d+)$", eot_non_meta[0]) and eot_limit and eot_delay == 0:
+                    sc_n = re.match(r"^score\+=(\d+)$", eot_non_meta[0]).group(1)
+                    summaries.append(f"回合末得分+{sc_n}(限{eot_limit}次)")
+                    continue
+                inner_zh = _summarize_timed_inner_actions(eot_non_meta)
+                prefix = f"{eot_delay + 1}回合后回合末" if eot_delay > 0 else "回合末"
+                suffix = f"(限{eot_limit}次)" if eot_limit else (f"({eot_ttl}T)" if eot_ttl else "")
+                summaries.append(f"{prefix}{inner_zh}{suffix}")
+                continue
+
+            if hdr == "at:startOfTurn":
+                inner_clauses = _split_top_level_dsl_clauses(body)
+                sot_non_meta: list[str] = []
+                sot_limit: Optional[str] = None
+                for icl in inner_clauses:
+                    if re.match(r"^limit\s*:\s*(\d+)$", icl):
+                        sot_limit = re.match(r"^limit\s*:\s*(\d+)$", icl).group(1)
+                    elif not re.match(r"^(?:ttl|delay|group)\s*:\s*\d+$", icl):
+                        sot_non_meta.append(icl)
+                if len(sot_non_meta) == 1 and re.match(r"^goodConditionTurns\+=(\d+)$", sot_non_meta[0]) and not sot_limit:
+                    n_gc = re.match(r"^goodConditionTurns\+=(\d+)$", sot_non_meta[0]).group(1)
+                    summaries.append(f"每回合开始好调+{n_gc}")
+                    continue
+                inner_zh = _summarize_timed_inner_actions(sot_non_meta)
+                suffix = f"(限{sot_limit}次)" if sot_limit else ""
+                summaries.append(f"每回合开始{inner_zh}{suffix}")
+                continue
 
         # Genki & Stamina
         m = re.match(r"^genki/=2\b", action)
         if m:
             summaries.append("护盾减半")
             continue
+        m_gu = re.match(r"^genki\+=(\d+)\+cardsUsed\*(\d+)$", action)
+        if m_gu:
+            summaries.append(f"元气+{m_gu.group(1)}+已用牌×{m_gu.group(2)}")
+            continue
         m = re.match(r"^genki\+=(\d+)", action)
         if m:
             summaries.append(f"元气+{m.group(1)}")
+            continue
+        m_fsp = re.match(r"^fixedStamina\+=maxStamina\*([\d\.]+)$", action)
+        if m_fsp:
+            pct_fsp = int(round(float(m_fsp.group(1)) * 100))
+            summaries.append(f"回复{pct_fsp}%最大体力")
             continue
         m = re.match(r"^fixedStamina\+=(\d+)", action)
         if m:
@@ -248,6 +557,13 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
             continue
 
         # Buffs
+        if re.match(r"^concentration\+=goodConditionTurns$", action):
+            summaries.append("集中+当前好调")
+            continue
+        m_cmul = re.match(r"^concentration\*=([\d\.]+)$", action)
+        if m_cmul:
+            summaries.append(f"集中×{m_cmul.group(1)}")
+            continue
         m = re.match(r"^concentration\+=(\d+)", action)
         if m:
             summaries.append(f"集中+{m.group(1)}")
@@ -268,9 +584,17 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
         if m:
             summaries.append(f"好印象+{m.group(1)}回合")
             continue
+        m_gim = re.match(r"^goodImpressionTurns\*=([\d\.]+)$", action)
+        if m_gim:
+            summaries.append(f"好印象×{m_gim.group(1)}")
+            continue
         m = re.match(r"^perfectConditionTurns\+=(\d+)", action)
         if m:
             summaries.append(f"绝好调+{m.group(1)}回合")
+            continue
+        m = re.match(r"^prideTurns\+=(\d+)$", action)
+        if m:
+            summaries.append(f"自尊(プライド)+{m.group(1)}回合")
             continue
         m = re.match(r"^fullPowerCharge\+=(\d+)", action)
         if m:
@@ -279,6 +603,10 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
         m = re.match(r"^cardUsesRemaining\+=(\d+)", action)
         if m:
             summaries.append(f"出牌次数+{m.group(1)}")
+            continue
+        m_nd = re.match(r"^nullifyDebuff\+=(\d+)$", action)
+        if m_nd:
+            summaries.append(f"低下状态无效+{m_nd.group(1)}")
             continue
 
         # Stances & utilities
@@ -484,7 +812,7 @@ def _describe_single_condition_zh(cond_expr: str, context: Optional[Dict[str, An
                 desc = f"需集中{op_zh}{rhs}"
             elif lhs == "stamina" and "maxStamina" in rhs:
                 pct = int(round(float(rhs.replace("maxStamina*", "").replace("maxStamina", "1")) * 100))
-                desc = f"需当前体力≥最大体力的{pct}%"
+                desc = f"需当前体力{op_zh}最大体力的{pct}%"
             elif lhs == "score":
                 desc = f"需当前得分{op_zh}{rhs}"
             elif lhs == "turnsElapsed":
@@ -534,13 +862,14 @@ def format_card_conditions_zh(
     m_cost = re.match(r"^([a-zA-Z]+)-=(\d+)$", cost_s)
     if m_cost and m_cost.group(1) not in ("cost", "stamina"):
         var, amt = m_cost.group(1), int(m_cost.group(2))
+        eff_amt = amt * 2 if (context and int(context.get("doubleBuffCostTurns", 0) or 0) > 0) else amt
         var_zh = _COST_BUFF_ZH.get(var, var)
         if context is not None:
             cur_v = int(context.get(var, 0) or 0)
-            mark = "✅已够" if cur_v >= amt else f"❌不足(当前{cur_v})"
-            parts.append(f"消耗{var_zh}{amt}[{mark}]")
+            mark = "✅已够" if cur_v >= eff_amt else f"❌不足(当前{cur_v})"
+            parts.append(f"消耗{var_zh}{eff_amt}[{mark}]")
         else:
-            parts.append(f"消耗{var_zh}{amt}")
+            parts.append(f"消耗{var_zh}{eff_amt}")
 
     cond_s = (dsl_conditions or "").strip()
     if cond_s:
@@ -557,6 +886,8 @@ def format_card_conditions_zh(
         parts.append("触发机制(再演): 本卡打出进【除外】后，后续每次直接增加干劲每满5次自动免费再使用(每T限1·共2次)")
     elif "useRandomCardFree[baseId(815)]" in eff_s or ("baseId(815)" in eff_s and "removed" in eff_s):
         parts.append("触发机制(再演): 本卡打出进【除外】后，每2回合体力≥80%时自动免费再使用(限2次)")
+    elif "useRandomCardFree[baseId(811)]" in eff_s or ("baseId(811)" in eff_s and "removed" in eff_s):
+        parts.append("触发机制(再演): 本卡打出进【除外】后，手牌保有《自然体の魅力(+)》时每出牌后自动免费再演(每T限1·共4次)")
     elif "useRandomCardFree[baseId(807)]" in eff_s or ("baseId(807)" in eff_s and "removed" in eff_s):
         parts.append("触发机制(再演): 本卡打出进【除外】后，后续每次使用《燃え盛る青い炎(+)》自动免费再使用并再次将其置顶牌库(每T限1·共2次)")
     elif "useRandomCardFree[baseId(871)]" in eff_s or ("baseId(871)" in eff_s and "removed" in eff_s):
@@ -583,6 +914,14 @@ def format_card_conditions_zh(
         parts.append("终局爆发(清零好调): 按【当前好调×1100%】爆发后将好调归零，务必留至最终回合(且不吃国民的偶像2倍效果)打出")
     elif "setConcentrationAdditionBuff" in act_s and "concentrationMultiplier=2" in act_s and "drawCard(2)" in act_s:
         parts.append("持续增益与过牌: 集中×2结算参数并赋予4T集中増加量追加+1，下回合抽2(耗集中≥13可联动夏の足音)")
+    elif "at:concentrationIncreased" in act_s and "concentrationDelta>=" in act_s:
+        parts.append("触发机制: 后续直接效果单次增加集中≥7时追加得分+12(集中×1.5)")
+    elif "at:afterCardUsed[active]" in act_s and "effectCounter%" in act_s:
+        parts.append("触发机制: 后续每打出2张A(主动)卡追击按好调倍率得分(限3次)")
+    elif "at:cardRemoved" in act_s:
+        parts.append("触发机制: 后续每次有技能卡移动至【除外】时追加好调+2")
+    elif "at:cardUsed[active]" in act_s and "doubleCardEffectCards+=1" in act_s:
+        parts.append("触发机制: 下一张非L主动(A)卡效果追加发动1次(1T)")
     elif "goodConditionTurnsDelta>=" in act_s:
         parts.append("触发机制: 后续直接单次好调增量达标时追加好调(限2次)")
     elif "at:goodImpressionTurnsIncreased" in act_s:
@@ -613,7 +952,12 @@ def format_card_conditions_zh(
                 parts.append(f"附加条件: 除外区≥{th}张[{mark_r}]")
             else:
                 parts.append(f"附加条件: 除外区≥{th}张触发强力追加")
-    elif "if:" in act_s:
+    elif (
+        "if:" in act_s
+        and "at:concentrationIncreased" not in act_s
+        and "at:afterCardUsed[active]" not in act_s
+        and "doubleCardEffectCards+=1" not in act_s
+    ):
         for m_if in re.finditer(r"if:([a-zA-Z0-9_>=<!.*]+)", act_s):
             parts.append(f"附加效果条件({_describe_single_condition_zh(m_if.group(1), context=None)})")
             break
@@ -693,10 +1037,10 @@ def inspect_card_cost_and_conditions(
                 actual_hp_cost = raw_cost
             else:
                 cost_type = "buff"
-                effective_cost = raw_cost
+                effective_cost = raw_cost * 2 if buffs.get("doubleBuffCostTurns", 0) > 0 else raw_cost
                 curr_buff_val = buffs.get(var, 0)
-                if curr_buff_val < raw_cost:
-                    buff_cost_fail = f"{var}不足(需{raw_cost},当前{curr_buff_val})"
+                if curr_buff_val < effective_cost:
+                    buff_cost_fail = f"{var}不足(需{effective_cost},当前{curr_buff_val})"
 
     # Also account for fixedStamina-= in dsl_actions if paired with a green cost
     m_fixed = re.search(r"(?<![a-zA-Z])fixedStamina-=(\d+)", dsl_actions)

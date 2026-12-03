@@ -846,6 +846,118 @@ def test_full_library_card_pool_and_card_customizations_roundtrip(web_server):
         assert sw_res["state"]["p_items"][0]["canonical_name"] == plus_name
         assert sw_res["state"]["p_items"][0].get("upgraded") is True
 
+    # 16. Selecting Logic P-Idols #31 (花海 佑芽 Da>Vo>Vi, #273, #87/#88),
+    #     #64 (葛城 リーリヤ Vi>Da>Vo, #465, #180/#181),
+    #     #79 (十王 星南 Vi>Vo>Da, #501, #226/#227),
+    #     and #57 (姫崎 莉波 Vi>Da>Vo, #361, #158/#159)
+    for pid, expected_sig, base_iid, base_name, plus_iid, plus_name, stat_order in (
+        (31, 273, 87, "転がり続ける元気の源", 88, "転がり続ける元気の源+", ("dance", "vocal", "visual")),
+        (64, 465, 180, "海の向こうまで", 181, "海の向こうまで+", ("visual", "dance", "vocal")),
+        (79, 501, 226, "相手への深い愛", 227, "相手への深い愛+", ("visual", "vocal", "dance")),
+        (57, 361, 158, "これでばっちり", 159, "これでばっちり+", ("visual", "dance", "vocal")),
+    ):
+        assert base_iid in p_items_cat and plus_iid in p_items_cat
+        assert p_items_cat[base_iid]["upgrade_pair_id"] == plus_iid and p_items_cat[base_iid]["upgraded"] is False
+        assert p_items_cat[plus_iid]["upgrade_pair_id"] == base_iid and p_items_cat[plus_iid]["upgraded"] is True
+
+        st_p, res_p = _post_json(f"{base_url}/api/hif/select-idol", {"p_idol_id": pid, "auto_seed_signature": True})
+        assert st_p == 200
+        p_stats = res_p["state"]["idol_stats"]
+        assert p_stats[stat_order[0]] > p_stats[stat_order[1]] > p_stats[stat_order[2]]
+        p_deck = set(int(c) for c in res_p["state"]["deck_ids"])
+        assert expected_sig in p_deck
+        p_items = res_p["state"]["p_items"]
+        assert len(p_items) >= 1 and int(p_items[0]["item_id"]) == base_iid
+        assert p_items[0]["canonical_name"] == base_name
+        assert p_items[0].get("upgrade_pair_id") == plus_iid
+
+        sw_st, sw_res = _post_json(f"{base_url}/api/hif/loadout", {"p_items": [p_items_cat[plus_iid]]})
+        assert sw_st == 200
+        assert int(sw_res["state"]["p_items"][0]["item_id"]) == plus_iid
+        assert sw_res["state"]["p_items"][0]["canonical_name"] == plus_name
+        assert sw_res["state"]["p_items"][0].get("upgraded") is True
+
+    # 17. Selecting Logic P-Idols #118 (雨夜 燕 Da>Vo>Vi, #633, #356/#357),
+    #     #122 (秦谷 美鈴 Vo>Vi>Da, #730, #378/#379),
+    #     and #113 (月村 手毬 Vo>Da>Vi, #615, #343/#344), verifying has_guide=True & "★ 已适配"
+    p_idols_cat = {int(p["id"]): p for p in json.loads(cat_raw.decode("utf-8"))["p_idols"]}
+    assert "★ 已适配" in js_text
+    for pid, expected_sig, base_iid, base_name, plus_iid, plus_name, stat_order in (
+        (118, 633, 356, "ふさわしい、私", 357, "ふさわしい、私+", ("dance", "vocal", "visual")),
+        (122, 730, 378, "だから、おいで", 379, "だから、おいで+", ("vocal", "visual", "dance")),
+        (113, 615, 343, "高くジャンプ！", 344, "高くジャンプ！+", ("vocal", "dance", "visual")),
+    ):
+        assert pid in p_idols_cat and p_idols_cat[pid]["has_guide"] is True
+        assert base_iid in p_items_cat and plus_iid in p_items_cat
+        assert p_items_cat[base_iid]["upgrade_pair_id"] == plus_iid and p_items_cat[base_iid]["upgraded"] is False
+        assert p_items_cat[plus_iid]["upgrade_pair_id"] == base_iid and p_items_cat[plus_iid]["upgraded"] is True
+
+        st_p, res_p = _post_json(f"{base_url}/api/hif/select-idol", {"p_idol_id": pid, "auto_seed_signature": True})
+        assert st_p == 200
+        assert res_p["state"]["p_idol"]["has_guide"] is True
+        p_stats = res_p["state"]["idol_stats"]
+        assert p_stats[stat_order[0]] > p_stats[stat_order[1]] > p_stats[stat_order[2]]
+        p_deck = set(int(c) for c in res_p["state"]["deck_ids"])
+        assert expected_sig in p_deck
+        p_items = res_p["state"]["p_items"]
+        assert len(p_items) >= 1 and int(p_items[0]["item_id"]) == base_iid
+        assert p_items[0]["canonical_name"] == base_name
+        assert p_items[0].get("upgrade_pair_id") == plus_iid
+
+        sw_st, sw_res = _post_json(f"{base_url}/api/hif/loadout", {"p_items": [p_items_cat[plus_iid]]})
+        assert sw_st == 200
+        assert int(sw_res["state"]["p_items"][0]["item_id"]) == plus_iid
+        assert sw_res["state"]["p_items"][0]["canonical_name"] == plus_name
+        assert sw_res["state"]["p_items"][0].get("upgraded") is True
+
+    # 18. Full Sense coverage in /api/hif/catalog & /api/hif/select-idol:
+    #     ALL 62 non-#131 Sense P-idols (incl. #139) have has_guide=True, #131 has has_guide=False,
+    #     #139 pairs 9139 <-> 425 without duplicate hash-ID 憧れ続けた輝き item, and select-idol works across key archetypes.
+    sense_catalog_pidols = [p for p in p_idols_cat.values() if str(p.get("plan") or "").lower() == "sense"]
+    assert len(sense_catalog_pidols) == 63
+    assert p_idols_cat[131]["has_guide"] is False
+    for sp in sense_catalog_pidols:
+        if int(sp["id"]) != 131:
+            assert sp["has_guide"] is True, f"Expected has_guide=True for Sense P-idol #{sp['id']}"
+
+    assert 9139 in p_items_cat and 425 in p_items_cat and 424 not in p_items_cat
+    assert p_items_cat[9139]["upgrade_pair_id"] == 425 and p_items_cat[9139]["upgraded"] is False
+    assert p_items_cat[425]["upgrade_pair_id"] == 9139 and p_items_cat[425]["upgraded"] is True
+    akogare_items = [it for it in p_items_cat.values() if str(it.get("canonical_name") or "").startswith("憧れ続けた輝き")]
+    assert {int(it["item_id"]) for it in akogare_items} == {9139, 425}
+
+    for pid, expected_sig, base_iid, base_name, plus_iid, plus_name, stat_order in (
+        (139, 812, 9139, "憧れ続けた輝き", 425, "憧れ続けた輝き+", ("visual", "dance", "vocal")),
+        (160, 910, 500, "世界を魅了する姿", 501, "世界を魅了する姿+", ("visual", "vocal", "dance")),
+        (158, 884, 493, "天性の才能", 494, "天性の才能+", ("visual", "dance", "vocal")),
+        (142, 826, 448, "溢れ出る想い", 449, "溢れ出る想い+", ("vocal", "visual", "dance")),
+        (97, 567, 293, "あの日の約束", 294, "あの日の約束+", ("dance", "visual", "vocal")),
+        (53, 351, 149, "いたずらパペット", 150, "いたずらパペット+", ("vocal", "dance", "visual")),
+        (11, 203, 27, "私の「初」の楽譜", 28, "私の「初」の楽譜+", ("vocal", "dance", "visual")),
+        (1, 183, 7, "ばくおんライオン", 8, "ばくおんライオン+", ("visual", "dance", "vocal")),
+    ):
+        assert base_iid in p_items_cat and plus_iid in p_items_cat
+        assert p_items_cat[base_iid]["upgrade_pair_id"] == plus_iid and p_items_cat[base_iid]["upgraded"] is False
+        assert p_items_cat[plus_iid]["upgrade_pair_id"] == base_iid and p_items_cat[plus_iid]["upgraded"] is True
+
+        st_s, res_s = _post_json(f"{base_url}/api/hif/select-idol", {"p_idol_id": pid, "auto_seed_signature": True})
+        assert st_s == 200
+        assert res_s["state"]["p_idol"]["has_guide"] is True
+        s_stats = res_s["state"]["idol_stats"]
+        assert s_stats[stat_order[0]] > s_stats[stat_order[1]] > s_stats[stat_order[2]]
+        s_deck = set(int(c) for c in res_s["state"]["deck_ids"])
+        assert expected_sig in s_deck
+        s_items = res_s["state"]["p_items"]
+        assert len(s_items) >= 1 and int(s_items[0]["item_id"]) == base_iid
+        assert s_items[0]["canonical_name"] == base_name
+        assert s_items[0].get("upgrade_pair_id") == plus_iid
+
+        sw_st, sw_res = _post_json(f"{base_url}/api/hif/loadout", {"p_items": [p_items_cat[plus_iid]]})
+        assert sw_st == 200
+        assert int(sw_res["state"]["p_items"][0]["item_id"]) == plus_iid
+        assert sw_res["state"]["p_items"][0]["canonical_name"] == plus_name
+        assert sw_res["state"]["p_items"][0].get("upgraded") is True
+
 
 def test_unlimited_preferences_and_pref_search_filters(web_server):
     """Preferences must support >15 cards (e.g. 40+ avoid cards) without cap, and index.html exposes multi-filters."""
@@ -897,6 +1009,212 @@ def test_unlimited_preferences_and_pref_search_filters(web_server):
         "btn-hif-pref-reset-filter",
     ):
         assert elem_id in html, f"Missing filter control {elem_id} in index.html"
+
+
+def test_hif_memory_catalog_aligned_with_wikiwiki(web_server):
+    """Verify H.I.F memory catalog matches wikiwiki.jp/gakumas/HIF/メモリーアビリティ across all 3 plans."""
+    base_url, _ = web_server
+
+    c_status, _, c_raw = _get_bytes(f"{base_url}/api/hif/catalog")
+    assert c_status == 200
+    cat = json.loads(c_raw.decode("utf-8"))
+    mem_cat = cat["memory_catalog"]
+    assert "wikiwiki.jp/gakumas/HIF/" in mem_cat["rule_note"]
+
+    expected_counts = {
+        "sense": {"exile_trouble_1": 12, "extra_use_draw_1": 16, "extra_use_2": 10},
+        "logic": {"exile_trouble_1": 10, "extra_use_draw_1": 15, "extra_use_2": 12},
+        "anomaly": {"exile_trouble_1": 12, "extra_use_draw_1": 19, "extra_use_2": 4},
+    }
+    expected_spot_checks = {
+        ("sense", "exile_trouble_1"): {
+            "シュプレヒコール", "存在感", "精神統一", "スタートダッシュ", "ひと呼吸",
+        },
+        ("sense", "extra_use_draw_1"): {
+            "決めポーズ", "飛躍", "立ち位置チェック", "再始動", "衝動", "ハイタッチ",
+        },
+        ("sense", "extra_use_2"): {
+            "アドリブ", "情熱ターン", "軽い足取り", "深呼吸",
+        },
+        ("logic", "exile_trouble_1"): {
+            "デイドリーミング", "キラメキ", "みんな大好き",
+            "ワクワクが止まらない", "止められない想い", "オトメゴコロ",
+        },
+        ("logic", "extra_use_draw_1"): {
+            "やる気は満点", "メイクアップ", "ロマンチック", "天使の微笑み", "手拍子",
+        },
+        ("logic", "extra_use_2"): {
+            "きらきら紙吹雪", "ラブリーウインク", "今日もおはよう",
+        },
+        ("anomaly", "exile_trouble_1"): {
+            "形勢逆転", "第一印象", "トレンドリーダー", "切磋琢磨", "達成感",
+        },
+        ("anomaly", "extra_use_draw_1"): {
+            "ジャストアピール", "はじけるパッション", "トレーニングの成果", "忍耐力",
+        },
+        ("anomaly", "extra_use_2"): {
+            "スターライト", "積み重ね", "せーのっ！", "アッチェレランド",
+        },
+    }
+
+    plans_map = mem_cat["plans"]
+    assert set(plans_map.keys()) == {"sense", "logic", "anomaly"}
+
+    for plan, exp_group_counts in expected_counts.items():
+        groups = plans_map[plan]
+        assert set(groups.keys()) == {"exile_trouble_1", "extra_use_draw_1", "extra_use_2"}
+        assert "extra_use_1" not in groups
+        seen_names = set()
+        for gkey, exp_n in exp_group_counts.items():
+            entries = groups[gkey]
+            assert len(entries) == exp_n, f"{plan}.{gkey}: expected {exp_n}, got {len(entries)}"
+            names_here = {e["name"] for e in entries}
+            assert len(names_here) == len(entries), f"Duplicate card within {plan}.{gkey}"
+            overlap = seen_names & names_here
+            assert not overlap, f"Duplicate card across groups in {plan}: {overlap}"
+            seen_names.update(names_here)
+            for e in entries:
+                assert int(e["card_id"]) > 0
+                assert int(e["upgraded_card_id"]) > 0
+            spot = expected_spot_checks[(plan, gkey)]
+            assert spot.issubset(names_here), f"Missing spot check in {plan}.{gkey}: {spot - names_here}"
+        assert len(seen_names) == sum(exp_group_counts.values())
+
+    expected_unimpl = {
+        "sense": ["一発勝負", "スリリング", "大胆不敵"],
+        "logic": ["冒険心", "気まぐれハート", "成長痛"],
+        "anomaly": ["フルスロットル", "リスキーチャンス", "オーバードライブ"],
+    }
+    assert mem_cat["unimplemented_sr"].keys() == {"sense", "logic", "anomaly"}
+    for plan, exp_names in expected_unimpl.items():
+        actual_names = [e["name"] for e in mem_cat["unimplemented_sr"][plan]]
+        assert actual_names == exp_names
+        assert all(int(e["card_id"]) > 0 for e in mem_cat["unimplemented_sr"][plan])
+
+    js_status, _, js_raw = _get_bytes(f"{base_url}/static/hif_workbench.js")
+    assert js_status == 200
+    js_text = js_raw.decode("utf-8")
+    assert "unimplemented_sr" in js_text
+    assert "hif-wiki-unimpl-note" in js_text
+
+    html_status, _, html_raw = _get_bytes(f"{base_url}/")
+    assert html_status == 200
+    html_text = html_raw.decode("utf-8")
+    assert "wikiwiki.jp/gakumas/HIF/" in html_text
+
+
+def test_p_item_non_pidol_alignment_filtering_and_icons(web_server):
+    """19. Non-pIdol P-items align with profession plans, icons serve cleanly, and UI filters hide other idols."""
+    base_url, _ = web_server
+
+    c_st, _, c_raw = _get_bytes(f"{base_url}/api/hif/catalog")
+    assert c_st == 200
+    cat = json.loads(c_raw.decode("utf-8"))
+    p_items = cat["p_items"]
+    by_id = {int(it["item_id"]): it for it in p_items}
+
+    # Every catalog P-item must carry an explicit plan
+    missing_plans = [it["item_id"] for it in p_items if str(it.get("plan") or "") not in ("free", "sense", "logic", "anomaly")]
+    assert not missing_plans, f"P-items missing plan: {missing_plans}"
+
+    # All 203 upstream non-pIdol P-items must be registered (support + produce)
+    non_pidol = [it for it in p_items if str(it.get("source_type") or "") != "pIdol"]
+    assert len(non_pidol) == 203
+
+    expected_plans = {
+        404: "logic",
+        429: "logic",
+        436: "logic",
+        447: "free",
+        61: "free",
+        510: "logic",
+        487: "free",
+        9140: "sense",
+        9141: "free",
+        9142: "sense",
+        427: "sense",
+        440: "anomaly",
+        3: "sense",
+        5: "logic",
+    }
+    for iid, exp_plan in expected_plans.items():
+        assert iid in by_id, f"Missing non-pIdol P-item #{iid} from catalog"
+        assert by_id[iid]["plan"] == exp_plan
+
+    # Icon URLs must resolve to valid PNGs over /assets/p_items/icons/
+    expected_icons = {
+        9139: "/assets/p_items/icons/424.png",
+        425: "/assets/p_items/icons/425.png",
+        9136: "/assets/p_items/icons/416.png",
+        404: "/assets/p_items/icons/404.png",
+        429: "/assets/p_items/icons/429.png",
+        9140: "/assets/p_items/icons/295.png",
+        9141: "/assets/p_items/icons/239.png",
+        9142: "/assets/p_items/icons/124.png",
+        3: "/assets/p_items/icons/3.png",
+        427: "/assets/p_items/icons/427.png",
+    }
+    for iid, exp_url in expected_icons.items():
+        assert by_id[iid].get("icon_url") == exp_url
+        i_st, i_hdrs, i_bytes = _get_bytes(f"{base_url}{exp_url}")
+        assert i_st == 200
+        ctype = i_hdrs.get("Content-Type") or i_hdrs.get("content-type") or ""
+        assert ctype.startswith("image/png")
+        assert i_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+
+    # select-idol & manual loadout preserve icon_url & plan on equipped p_items
+    for pid, exp_pid_plan, exp_iid, exp_icon in (
+        (139, "sense", 9139, "/assets/p_items/icons/424.png"),
+        (118, "logic", 356, "/assets/p_items/icons/356.png"),
+    ):
+        s_st, s_res = _post_json(f"{base_url}/api/hif/select-idol", {"p_idol_id": pid, "auto_seed_signature": True})
+        assert s_st == 200
+        eq = s_res["state"]["p_items"]
+        assert len(eq) >= 1 and int(eq[0]["item_id"]) == exp_iid
+        assert eq[0]["plan"] == exp_pid_plan
+        assert eq[0]["icon_url"] == exp_icon
+
+    ld_st, ld_res = _post_json(
+        f"{base_url}/api/hif/loadout",
+        {"p_items": [{"item_id": 404, "name": "咲季の完全食・改", "canonical_name": "咲季の完全食・改", "mode": "stage", "source_type": "support"}]},
+    )
+    assert ld_st == 200
+    assert ld_res["state"]["p_items"][0]["plan"] == "logic"
+    assert ld_res["state"]["p_items"][0]["icon_url"] == "/assets/p_items/icons/404.png"
+
+    # Frontend HTML/JS/CSS enforce strict scoping & icons
+    _, _, h_raw = _get_bytes(f"{base_url}/")
+    html_t = h_raw.decode("utf-8")
+    assert "hif-pitem-filter-q" in html_t
+    assert "hif-pitem-filter-source" in html_t
+
+    _, _, j_raw = _get_bytes(f"{base_url}/static/hif_workbench.js")
+    js_t = j_raw.decode("utf-8")
+    assert 'preset.source_type === "pIdol"' in js_t
+    assert 'pPlan !== "free" && pPlan !== activePlan' in js_t
+    assert "hif-pitem-chip-icon" in js_t
+    assert "hif-pitem-icon" in js_t
+
+    _, _, css_raw = _get_bytes(f"{base_url}/static/styles.css")
+    css_t = css_raw.decode("utf-8")
+    assert "@property --icon-start" in css_t
+    assert ".hif-pitem-chip-icon" in css_t
+    assert ".hif-pitem-icon" in css_t
+
+    # Target skill card select in Memory tab exposes rich option icons + non-base-select preview icon fallback
+    assert 'id="hif-hook-card-select"' in html_t
+    assert 'class="hif-rich-card-select"' in html_t
+    assert "<selectedcontent></selectedcontent>" in html_t
+    assert 'id="hif-hook-card-preview-icon"' in html_t
+    assert "buildHookCardOption" in js_t
+    assert "syncHookCardPreviewIcon" in js_t
+    assert "hif-hook-opt-icon" in js_t
+    assert 'createElement("selectedcontent")' in js_t
+    assert "@supports (appearance: base-select)" in css_t
+    assert "select.hif-rich-card-select::picker(select)" in css_t
+    assert "appearance: base-select;" in css_t
+    assert ".hif-hook-opt-icon" in css_t
+
 
 
 

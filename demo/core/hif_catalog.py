@@ -4,7 +4,7 @@ H.I.F Memory Ability Catalog, Produce Preferences Schema, and Plan Metadata.
 Stores:
 1. ProducePreferences: user-configurable card/drink priorities, bans, and produce rules.
 2. HIF_MEMORY_ABILITY_TEMPLATES & HIF_MEMORY_CARD_PRESETS_BY_PLAN: authoritative H.I.F
-   card-bound memory abilities (from wikiwiki.jp/gakumas_cont/HIF/メモリーアビリティ).
+   card-bound memory abilities (from wikiwiki.jp/gakumas/HIF/メモリーアビリティ).
 3. MEMORY_PASSIVE_TEMPLATES: common passive memory traits for the 4-slot manual editor.
 4. build_hif_memory_catalog(db): resolves preset card names to DB card IDs & assets.
 """
@@ -142,6 +142,9 @@ HIF_MEMORY_ABILITY_TEMPLATES: Dict[str, Dict[str, Any]] = {
         "category": "extra_use_draw",
         "hooks": {"free_extra_use_first_play": True, "extra_use_limit": 1, "draw_on_play": 1},
     },
+    # Note: official H.I.F presets only use the 3 fixed categories
+    # (`exile_trouble_1`, `extra_use_draw_1`, `extra_use_2`); keep `extra_use_1`
+    # here for backward compatibility with manual hooks.
     "extra_use_1": {
         "key": "extra_use_1",
         "label_ja": "試験ごとに1回まで、指定スキル使用後、スキルカード使用数追加+1",
@@ -159,21 +162,14 @@ HIF_MEMORY_ABILITY_TEMPLATES: Dict[str, Dict[str, Any]] = {
 }
 
 
-# Verified against wikiwiki.jp/gakumas_cont/HIF/メモリーアビリティ & gakumas_library.db
+# Verified against wikiwiki.jp/gakumas/HIF/メモリーアビリティ (2026-10-20) & gakumas_library.db
 HIF_MEMORY_CARD_PRESETS_BY_PLAN: Dict[str, Dict[str, Tuple[str, ...]]] = {
     "sense": {
         "exile_trouble_1": (
+            # R (2)
             "ひと呼吸",
             "ペース配分",
-        ),
-        "extra_use_draw_1": (
-            "ハイタッチ",
-            "トークタイム",
-            "軌道修正",
-            "パンプアップ",
-            "エキサイト",
-        ),
-        "extra_use_1": (
+            # SR (10)
             "スタートダッシュ",
             "スタンドプレー",
             "シュプレヒコール",
@@ -185,7 +181,14 @@ HIF_MEMORY_CARD_PRESETS_BY_PLAN: Dict[str, Dict[str, Tuple[str, ...]]] = {
             "スポットライト",
             "精神統一",
         ),
-        "extra_use_2": (
+        "extra_use_draw_1": (
+            # R (5)
+            "ハイタッチ",
+            "トークタイム",
+            "軌道修正",
+            "パンプアップ",
+            "エキサイト",
+            # SR (11)
             "決めポーズ",
             "飛躍",
             "祝福",
@@ -197,6 +200,9 @@ HIF_MEMORY_CARD_PRESETS_BY_PLAN: Dict[str, Dict[str, Tuple[str, ...]]] = {
             "成功への道筋",
             "再始動",
             "衝動",
+        ),
+        "extra_use_2": (
+            # R (8)
             "軽い足取り",
             "愛嬌",
             "準備運動",
@@ -205,16 +211,16 @@ HIF_MEMORY_CARD_PRESETS_BY_PLAN: Dict[str, Dict[str, Tuple[str, ...]]] = {
             "バランス感覚",
             "楽観的",
             "深呼吸",
+            # SR (2)
+            "アドリブ",
+            "情熱ターン",
         ),
     },
     "logic": {
         "exile_trouble_1": (
+            # R (1)
             "デイドリーミング",
-            "止められない想い",
-            "オトメゴコロ",
-            "ワクワクが止まらない",
-        ),
-        "extra_use_draw_1": (
+            # SR (9)
             "キラメキ",
             "みんな大好き",
             "ファンシーチャーム",
@@ -224,6 +230,9 @@ HIF_MEMORY_CARD_PRESETS_BY_PLAN: Dict[str, Dict[str, Tuple[str, ...]]] = {
             "ゆめみごこち",
             "止められない想い",
             "オトメゴコロ",
+        ),
+        "extra_use_draw_1": (
+            # R (10)
             "ゆるふわおしゃべり",
             "手拍子",
             "元気な挨拶",
@@ -234,16 +243,15 @@ HIF_MEMORY_CARD_PRESETS_BY_PLAN: Dict[str, Dict[str, Tuple[str, ...]]] = {
             "イメチェン",
             "メイクアップ",
             "ロマンチック",
+            # SR (5)
             "ありがとうの言葉",
             "ハートの合図",
             "イメトレ",
             "やる気は満点",
             "天使の微笑み",
         ),
-        "extra_use_1": (
-            "やる気は満点",
-        ),
         "extra_use_2": (
+            # R (7)
             "今日もおはよう",
             "もう少しだけ",
             "リスタート",
@@ -251,6 +259,7 @@ HIF_MEMORY_CARD_PRESETS_BY_PLAN: Dict[str, Dict[str, Tuple[str, ...]]] = {
             "思い出し笑い",
             "パステル気分",
             "励まし",
+            # SR (5)
             "ラブリーウインク",
             "きらきら紙吹雪",
             "あふれる思い出",
@@ -260,10 +269,23 @@ HIF_MEMORY_CARD_PRESETS_BY_PLAN: Dict[str, Dict[str, Tuple[str, ...]]] = {
     },
     "anomaly": {
         "exile_trouble_1": (
+            # R (2)
             "形勢逆転",
             "セッティング",
+            # SR (10)
+            "第一印象",
+            "始まりの笑顔",
+            "トレンドリーダー",
+            "モチベ",
+            "プライド",
+            "盛り上げ上手",
+            "インフルエンサー",
+            "切磋琢磨",
+            "タフネス",
+            "達成感",
         ),
         "extra_use_draw_1": (
+            # R (10)
             "ジャストアピール",
             "一歩",
             "ラッキー♪",
@@ -274,8 +296,34 @@ HIF_MEMORY_CARD_PRESETS_BY_PLAN: Dict[str, Dict[str, Tuple[str, ...]]] = {
             "嬉しい誤算",
             "涙の思い出",
             "巻き返し",
+            # SR (9)
+            "はじけるパッション",
+            "汗と成長",
+            "オープニングアクト",
+            "理想のテンポ",
+            "トレーニングの成果",
+            "アンダンテ",
+            "潜在能力",
+            "カウントダウン",
+            "忍耐力",
+        ),
+        "extra_use_2": (
+            # R (2)
+            "スターライト",
+            "積み重ね",
+            # SR (2)
+            "せーのっ！",
+            "アッチェレランド",
         ),
     },
+}
+
+
+# Switch SR cards with Trouble generation where H.I.F exclusive abilities do not exist in-game
+HIF_MEMORY_UNIMPLEMENTED_SR_BY_PLAN: Dict[str, Tuple[str, ...]] = {
+    "sense": ("一発勝負", "スリリング", "大胆不敵"),
+    "logic": ("冒険心", "気まぐれハート", "成長痛"),
+    "anomaly": ("フルスロットル", "リスキーチャンス", "オーバードライブ"),
 }
 
 
@@ -356,10 +404,11 @@ MEMORY_PASSIVE_TEMPLATES: List[Dict[str, Any]] = [
 
 
 HIF_MEMORY_RULE_NOTE = (
-    "H.I.F 本戦攻略机制说明（来源: wikiwiki.jp/gakumas_cont/HIF/メモリーアビリティ）："
-    "① H.I.F 本戦获得的回忆将固定附带 1 项『指定技能使用后追加效果』的 H.I.F 专属アビリティ；"
+    "H.I.F 本戦攻略机制说明（来源: wikiwiki.jp/gakumas/HIF/メモリーアビリティ）："
+    "① H.I.F 本戦获得的回忆将固定附带 1 项『指定技能使用后追加效果』的 H.I.F 专属アビリティ（仅固定 3 类：除外1张眠気 / +1使用数并抽1牌 / 最多2次+1使用数）；"
     "② 所有 SSR（虹）技能卡及部分自带眠气的开关型 SR（金）卡在游戏内未实装 H.I.F 专属アビリティ；"
-    "③ 若同时编入多个同名称アビリティ，游戏内不会重复叠加触发，请按实际回忆截图在此勾选录入。"
+    "③ 2026.10.15 新增的 5 张开关卡（競争原理 / 安定感 / ごきげんスキップ / ラッシュ / ブースト）Wiki 尚未收录，如需绑定可在左侧手动选择配置；"
+    "④ 若同时编入多个同名称アビリティ，游戏内不会重复叠加触发，请按实际回忆截图在此勾选录入。"
 )
 
 
@@ -379,6 +428,7 @@ def _index_plan_cards_by_name(db: Any, plan: str) -> Dict[str, List[Dict[str, An
 def build_hif_memory_catalog(db: Any) -> Dict[str, Any]:
     """Resolve H.I.F memory presets against DB cards into a structured JSON catalog."""
     plans_out: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+    unimplemented_out: Dict[str, List[Dict[str, Any]]] = {}
     for plan in ("sense", "logic", "anomaly"):
         by_name = _index_plan_cards_by_name(db, plan)
         groups_out: Dict[str, List[Dict[str, Any]]] = {}
@@ -409,9 +459,27 @@ def build_hif_memory_catalog(db: Any) -> Dict[str, Any]:
             groups_out[tmpl_key] = entries
         plans_out[plan] = groups_out
 
+        unimpl_entries: List[Dict[str, Any]] = []
+        for base_nm in HIF_MEMORY_UNIMPLEMENTED_SR_BY_PLAN.get(plan, ()):
+            matches = by_name.get(base_nm, [])
+            if matches:
+                unup = next((r for r in matches if not r.get("upgraded")), matches[0])
+                up = next((r for r in matches if r.get("upgraded")), unup)
+                unimpl_entries.append({
+                    "name": base_nm,
+                    "upgraded_name": str(up.get("name") or f"{base_nm}+"),
+                    "card_id": int(unup["id"]),
+                    "upgraded_card_id": int(up["id"]),
+                    "rarity": str(unup.get("rarity") or "SR"),
+                })
+            else:
+                unimpl_entries.append({"name": base_nm})
+        unimplemented_out[plan] = unimpl_entries
+
     return {
         "rule_note": HIF_MEMORY_RULE_NOTE,
         "templates": HIF_MEMORY_ABILITY_TEMPLATES,
         "passive_templates": MEMORY_PASSIVE_TEMPLATES,
         "plans": plans_out,
+        "unimplemented_sr": unimplemented_out,
     }

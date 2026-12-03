@@ -17,6 +17,8 @@ import numpy as np
 from demo.core.db import GakumasDB
 from demo.maa_bridge.base_controller import BaseController
 from demo.vision.live_adb_recognizer import LiveScreenRecognizer, _clean_ocr_text, detect_modal_back_button_xy
+from demo.vision.non_pidol_p_item_defs import NON_PIDOL_KNOWN_P_ITEM_DEFS
+from demo.vision.sense_p_item_defs import SENSE_KNOWN_P_ITEM_DEFS, match_sense_p_item_by_body
 from demo.vision.win_ocr import get_win_ocr
 
 
@@ -25,8 +27,10 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
         "item_id": 509,
         "name": "星々を統べる輝き+",
         "aliases": ("星々を統べる輝き+", "星々を統べる輝き"),
+        "plan": "logic",
         "mode": "stage",
         "source_type": "pIdol",
+        "p_idol_id": 163,
         "rarity": "SSR",
         "description": "直接効果で好印象が4回増加毎: 2T 好印象追加発動+1 & 好印象強化+10%",
     },
@@ -34,6 +38,7 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
         "item_id": 404,
         "name": "咲季の完全食・改",
         "aliases": ("咲季の完全食・改", "咲季の完全食"),
+        "plan": "logic",
         "mode": "stage",
         "source_type": "support",
         "rarity": "SSR",
@@ -43,6 +48,7 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
         "item_id": 429,
         "name": "H.I.F応援棒（黄）",
         "aliases": ("H.I.F応援棒", "応援棒"),
+        "plan": "logic",
         "mode": "stage",
         "source_type": "produce",
         "rarity": "SSR",
@@ -52,6 +58,7 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
         "item_id": 436,
         "name": "ポーチ（黄）",
         "aliases": ("花ロボ(黄)", "花ロボ（黄）", "花ロボ", "ポーチ(黄)", "ポーチ（黄）", "ポーチ"),
+        "plan": "logic",
         "mode": "produce",
         "source_type": "produce",
         "rarity": "SSR",
@@ -61,6 +68,7 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
         "item_id": 447,
         "name": "H.I.Fワッペン",
         "aliases": ("H.I.Fワッペン", "HIFワッペン", "ワッペン"),
+        "plan": "free",
         "mode": "produce",
         "source_type": "produce",
         "rarity": "SSR",
@@ -70,6 +78,7 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
         "item_id": 61,
         "name": "美鈴からの贈り物",
         "aliases": ("美鈴からの贈り物",),
+        "plan": "free",
         "mode": "produce",
         "source_type": "support",
         "rarity": "SR",
@@ -79,6 +88,7 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
         "item_id": 510,
         "name": "過激め？チョイス",
         "aliases": ("過激め?チョイス", "過激め？チョイス"),
+        "plan": "logic",
         "mode": "produce",
         "source_type": "support",
         "rarity": "SSR",
@@ -88,6 +98,7 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
         "item_id": 487,
         "name": "素敵なお仕事",
         "aliases": ("素敵なお仕事",),
+        "plan": "free",
         "mode": "produce",
         "source_type": "support",
         "rarity": "SSR",
@@ -95,17 +106,23 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
     },
     {
         "item_id": 9139,
+        "icon_item_id": 424,
         "name": "憧れ続けた輝き",
         "aliases": ("憧れ続けた輝き",),
         "mode": "stage",
         "source_type": "pIdol",
         "rarity": "SSR",
+        "p_idol_id": 139,
+        "upgraded": False,
+        "upgrade_pair_id": 425,
         "description": "好調が8ターン以上の場合、好調効果のスキルカードを4回使用するごとに、絶好調1ターン・使用数+1・1ドロー・固定体力消費1",
     },
     {
         "item_id": 9140,
+        "icon_item_id": 295,
         "name": "包まれるやさしさ",
         "aliases": ("包まれるやさしさ",),
+        "plan": "sense",
         "mode": "stage",
         "source_type": "support",
         "rarity": "SSR",
@@ -113,8 +130,10 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
     },
     {
         "item_id": 9141,
+        "icon_item_id": 239,
         "name": "ひとりだちシューズ",
         "aliases": ("ひとりだちシューズ",),
+        "plan": "free",
         "mode": "stage",
         "source_type": "support",
         "rarity": "SSR",
@@ -122,8 +141,10 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
     },
     {
         "item_id": 9142,
+        "icon_item_id": 124,
         "name": "ほっこりまんぶく",
-        "aliases": ("ほっこりまんぶく",),
+        "aliases": ("ほっこりまんぶく", "ほっこりまんぷく"),
+        "plan": "sense",
         "mode": "produce",
         "source_type": "support",
         "rarity": "SSR",
@@ -131,6 +152,7 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
     },
     {
         "item_id": 9136,
+        "icon_item_id": 416,
         "name": "夢を創るステッキ",
         "aliases": ("夢を創るステッキ",),
         "mode": "stage",
@@ -143,6 +165,7 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
     },
     {
         "item_id": 91361,
+        "icon_item_id": 417,
         "name": "夢を創るステッキ+",
         "aliases": ("夢を創るステッキ+",),
         "mode": "stage",
@@ -561,7 +584,177 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
         "upgrade_pair_id": 409,
         "description": "直接効果で好調が7ターン以上増加した時、集中が13以上の場合、好調が集中の75%分増加・集中半分・絶好調2ターン・元気+2",
     },
+    {
+        "item_id": 87,
+        "name": "転がり続ける元気の源",
+        "aliases": ("転がり続ける元気の源",),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 31,
+        "upgraded": False,
+        "upgrade_pair_id": 88,
+        "description": "メンタルスキルカード使用後、やる気が5以上の場合、やる気+3・スキルカード使用数追加+1（レッスン内1回）",
+    },
+    {
+        "item_id": 88,
+        "name": "転がり続ける元気の源+",
+        "aliases": ("転がり続ける元気の源+", "転がり続ける元気の源＋"),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 31,
+        "upgraded": True,
+        "upgrade_pair_id": 87,
+        "description": "メンタルスキルカード使用後、やる気が5以上の場合、やる気+5・スキルカード使用数追加+1（レッスン内1回）",
+    },
+    {
+        "item_id": 180,
+        "name": "海の向こうまで",
+        "aliases": ("海の向こうまで",),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 64,
+        "upgraded": False,
+        "upgrade_pair_id": 181,
+        "description": "ターン開始後、やる気が5以上の場合、やる気1.3倍・スキルカードを引く・固定体力消費1（レッスン内3回）",
+    },
+    {
+        "item_id": 181,
+        "name": "海の向こうまで+",
+        "aliases": ("海の向こうまで+", "海の向こうまで＋"),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 64,
+        "upgraded": True,
+        "upgrade_pair_id": 180,
+        "description": "ターン開始後、やる気が5以上の場合、やる気1.3倍・スキルカードを引く（レッスン内3回）",
+    },
+    {
+        "item_id": 226,
+        "name": "相手への深い愛",
+        "aliases": ("相手への深い愛",),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 79,
+        "upgraded": False,
+        "upgrade_pair_id": 227,
+        "description": "アクティブスキルカード使用時、やる気が8以上の場合、元気+2（やる気効果を2.2倍適用）・固定体力消費2（レッスン内2回）",
+    },
+    {
+        "item_id": 227,
+        "name": "相手への深い愛+",
+        "aliases": ("相手への深い愛+", "相手への深い愛＋"),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 79,
+        "upgraded": True,
+        "upgrade_pair_id": 226,
+        "description": "アクティブスキルカード使用時、やる気が8以上の場合、元気+2（やる気効果を2.2倍適用）（レッスン内2回）",
+    },
+    {
+        "item_id": 158,
+        "name": "これでばっちり",
+        "aliases": ("これでばっちり",),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 57,
+        "upgraded": False,
+        "upgrade_pair_id": 159,
+        "description": "体力回復効果のスキルカード使用後、元気の50%分好印象増加させ、元気を0にする・好印象の200%分パラメータ上昇・固定体力消費5（レッスン内1回）",
+    },
+    {
+        "item_id": 159,
+        "name": "これでばっちり+",
+        "aliases": ("これでばっちり+", "これでばっちり＋"),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 57,
+        "upgraded": True,
+        "upgrade_pair_id": 158,
+        "description": "体力回復効果のスキルカード使用後、元気の70%分好印象増加させ、元気を0にする・好印象の200%分パラメータ上昇・固定体力消費5（レッスン内1回）",
+    },
+    {
+        "item_id": 356,
+        "name": "ふさわしい、私",
+        "aliases": ("ふさわしい、私", "ふさわしい私"),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 118,
+        "upgraded": False,
+        "upgrade_pair_id": 357,
+        "description": "直接効果でやる気が増加後、元気が7以上の場合、やる気+4・元気+1・固定体力消費2（レッスン内2回）",
+    },
+    {
+        "item_id": 357,
+        "name": "ふさわしい、私+",
+        "aliases": ("ふさわしい、私+", "ふさわしい、私＋", "ふさわしい私+", "ふさわしい私＋"),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 118,
+        "upgraded": True,
+        "upgrade_pair_id": 356,
+        "description": "直接効果でやる気が増加後、元気が7以上の場合、やる気+6・元気+1・固定体力消費2（レッスン内2回）",
+    },
+    {
+        "item_id": 378,
+        "name": "だから、おいで",
+        "aliases": ("だから、おいで", "だからおいで"),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 122,
+        "upgraded": False,
+        "upgrade_pair_id": 379,
+        "description": "ターン開始時、好印象が6以上の場合、好印象+10・パラメータ上昇量減少60%（2ターン）・メンタルスキルカード使用時、やる気+1（5回）（レッスン内1回）",
+    },
+    {
+        "item_id": 379,
+        "name": "だから、おいで+",
+        "aliases": ("だから、おいで+", "だから、おいで＋", "だからおいで+", "だからおいで＋"),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 122,
+        "upgraded": True,
+        "upgrade_pair_id": 378,
+        "description": "ターン開始時、好印象が6以上の場合、好印象+13・パラメータ上昇量減少60%（2ターン）・メンタルスキルカード使用時、やる気+1（5回）（レッスン内1回）",
+    },
+    {
+        "item_id": 343,
+        "name": "高くジャンプ！",
+        "aliases": ("高くジャンプ！", "高くジャンプ!"),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 113,
+        "upgraded": False,
+        "upgrade_pair_id": 344,
+        "description": "ターン内にスキルカードを2回使用するごとに、元気+5・好印象増加量増加+50%（1ターン）・固定体力消費1（レッスン内2回）",
+    },
+    {
+        "item_id": 344,
+        "name": "高くジャンプ！+",
+        "aliases": ("高くジャンプ！+", "高くジャンプ！＋", "高くジャンプ!+", "高くジャンプ!＋"),
+        "mode": "stage",
+        "source_type": "pIdol",
+        "rarity": "SSR",
+        "p_idol_id": 113,
+        "upgraded": True,
+        "upgrade_pair_id": 343,
+        "description": "ターン内にスキルカードを2回使用するごとに、元気+7・好印象増加量増加+50%（1ターン）（レッスン内2回）",
+    },
 ]
+KNOWN_P_ITEM_DEFS.extend(SENSE_KNOWN_P_ITEM_DEFS)
+KNOWN_P_ITEM_DEFS.extend(NON_PIDOL_KNOWN_P_ITEM_DEFS)
 
 
 def _normalize_title_line(raw: str) -> str:
@@ -607,7 +800,7 @@ def match_p_item_by_text(title: str, body: str = "") -> Dict[str, Any]:
     for item_def in KNOWN_P_ITEM_DEFS:
         for alias in item_def["aliases"]:
             norm_a = alias.replace("（", "(").replace("）", ")").replace("＋", "+")
-            if norm_a and (norm_a in norm_t or norm_t in norm_a):
+            if len(norm_t) >= 2 and norm_a and (norm_a in norm_t or norm_t in norm_a):
                 plus_match = 1 if (norm_a.endswith("+") == t_has_plus) else 0
                 sub_candidates.append((plus_match, len(norm_a), item_def))
     if sub_candidates:
@@ -628,7 +821,7 @@ def match_p_item_by_text(title: str, body: str = "") -> Dict[str, Any]:
         return _to_meta(best_def)
 
     # Body-text fallback when title OCR is garbled near viewport boundaries
-    norm_body = (body or "").replace("＋", "+")
+    norm_body = (body or "").translate(str.maketrans("０１２３４５６７８９＋", "0123456789+"))
     body_rules = (
         (("直接効果" in body and "好印象" in body and "4回" in body), 509),
         (("2回使用" in body and "好印象強化" in body), 404),
@@ -637,8 +830,9 @@ def match_p_item_by_text(title: str, body: str = "") -> Dict[str, Any]:
         (("スター性+10" in body or ("スキルカード獲得時" in body and "スター性" in body)), 447),
         (("SPレッスン終了時" in body or "ボーカルSP" in body), 61),
         (("ロジック" in body and ("ボーカル" in body or "強化" in body)), 510),
-        (("チェンジ時" in body or "体力回復2" in body), 487),
-        (("絶好調1ターン" in body and "4回使用" in body), 9139),
+        (("チェンジ時" in body or ("体力回復2" in body and "集中" not in body and "レッスン内" not in body)), 487),
+        (("絶好調1ターン" in norm_body and "4回使用" in norm_body and ("6ターン以上" in norm_body or ("8ターン以上" not in norm_body and "固定体力消費" not in norm_body))), 425),
+        (("絶好調1ターン" in norm_body and "4回使用" in norm_body), 9139),
         (("絶好調4ターン" in body and "元気+10" in body), 9140),
         (("ひとりだち" in body or ("50%以下" in body and "ダンス" in body)), 9141),
         (("好調効果のスキルカード獲得時" in body and "Pドリンク" in body), 9142),
@@ -656,8 +850,8 @@ def match_p_item_by_text(title: str, body: str = "") -> Dict[str, Any]:
         (("80%" in norm_body and ("20%" in norm_body or "好印象強化" in norm_body or "強化状態を消費" in norm_body)), 386),
         (("メタモルフォーゼ" in norm_body and "好調1ターン" in norm_body), 513),
         (("メタモルフォーゼ" in norm_body), 512),
-        (("残り2ターン" in norm_body and "パラメータ+5" in norm_body), 515),
-        (("残り2ターン" in norm_body and "パラメータ+3" in norm_body), 514),
+        (("残り2ターン" in norm_body and "ターン開始" not in norm_body and "パラメータ+5" in norm_body), 515),
+        (("残り2ターン" in norm_body and "ターン開始" not in norm_body and "パラメータ+3" in norm_body), 514),
         (("パラメータ上昇量減少10%" in norm_body and "集中+3" in norm_body), 519),
         (("パラメータ上昇量減少10%" in norm_body and "集中+2" in norm_body), 518),
         (("メンタルスキルカード" in norm_body and "3回使用" in norm_body and "集中+6" in norm_body and "元気+5" in norm_body), 521),
@@ -678,11 +872,30 @@ def match_p_item_by_text(title: str, body: str = "") -> Dict[str, Any]:
         (("好調" in norm_body and ("7ターン以上" in norm_body or "7以上" in norm_body) and "集中" in norm_body and "75%" in norm_body and ("絶好調1" in norm_body or "絶好調+1" in norm_body or "半分" in norm_body)), 409),
         (("強化状態" in norm_body and "好調" in norm_body and ("3ターン以上" in norm_body or "3以上" in norm_body) and "集中+2" in norm_body and ("2枚引く" in norm_body or "カードを2枚" in norm_body)), 385),
         (("強化状態" in norm_body and "好調" in norm_body and ("3ターン以上" in norm_body or "3以上" in norm_body) and "集中+2" in norm_body), 384),
+        (("メンタルスキルカード" in norm_body and "やる気" in norm_body and "5以上" in norm_body and "やる気+5" in norm_body), 88),
+        (("メンタルスキルカード" in norm_body and "やる気" in norm_body and "5以上" in norm_body and ("やる気+3" in norm_body or "使用数追加+1" in norm_body)), 87),
+        (("やる気1.3倍" in norm_body and any(tok in norm_body for tok in ("固定体力消費1", "体力消費1", "消費体力1"))), 180),
+        (("やる気1.3倍" in norm_body), 181),
+        (("2.2倍" in norm_body and any(tok in norm_body for tok in ("固定体力消費2", "体力消費2", "消費体力2"))), 226),
+        (("2.2倍" in norm_body and ("やる気" in norm_body or "アクティブ" in norm_body)), 227),
+        (("体力回復効果" in norm_body and "元気を0" in norm_body and "70%" in norm_body), 159),
+        (("体力回復効果" in norm_body and "元気を0" in norm_body and ("50%" in norm_body or "200%" in norm_body)), 158),
+        (("やる気" in norm_body and "元気" in norm_body and "7以上" in norm_body and "やる気+6" in norm_body), 357),
+        (("やる気" in norm_body and "元気" in norm_body and "7以上" in norm_body and ("やる気+4" in norm_body or "元気+1" in norm_body)), 356),
+        (("好印象" in norm_body and ("6以上" in norm_body or "60%" in norm_body) and "好印象+13" in norm_body), 379),
+        (("好印象" in norm_body and ("6以上" in norm_body or "60%" in norm_body) and ("好印象+10" in norm_body or "やる気+1" in norm_body or "メンタル" in norm_body)), 378),
+        (("2回使用" in norm_body and "50%" in norm_body and "好印象" in norm_body and "元気+7" in norm_body), 344),
+        (("2回使用" in norm_body and "50%" in norm_body and "好印象" in norm_body and ("元気+5" in norm_body or any(tok in norm_body for tok in ("固定体力消費1", "体力消費1", "消費体力1")))), 343),
     )
     for matched_cond, known_id in body_rules:
         if matched_cond:
             item_def = next(d for d in KNOWN_P_ITEM_DEFS if d["item_id"] == known_id)
             return _to_meta(item_def, use_canonical_name=True)
+
+    sense_id = match_sense_p_item_by_body(norm_body)
+    if sense_id is not None:
+        item_def = next(d for d in KNOWN_P_ITEM_DEFS if d["item_id"] == sense_id)
+        return _to_meta(item_def, use_canonical_name=True)
 
     is_stage = ("レッスン内" in body or "ターン" in body or "毎ターン" in body or "試験" in body) and (
         "プロデュース中" not in body

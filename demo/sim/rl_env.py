@@ -355,7 +355,7 @@ class GakumasActionCodec:
 class GakumasFeatureEncoder:
     """Strictly information-set-safe state encoder (invariant to draw_pile order)."""
 
-    SCALAR_DIMS = 17 + 22 + 29 + 8 + 7 + 7 + 5 + 5 + 3 + 3 + 6 + 6 + 3 + 2 + 3 + 3 + 4
+    SCALAR_DIMS = 17 + 22 + 29 + 8 + 7 + 7 + 5 + 5 + 3 + 3 + 6 + 6 + 3 + 2 + 3 + 3 + 4 + 6 + 6 + 6
 
     def __init__(self, codec: GakumasActionCodec):
         self.codec = codec
@@ -767,7 +767,11 @@ class GakumasFeatureEncoder:
         active_gi_counters = getattr(sim, "p_item_active_gi_counters", None) or {}
         for it in (sim.config.p_items or ()):
             n_act = int(getattr(it, "trigger_every_n_active_cards", 0) or 0)
-            if it.mode == "stage" and n_act > 0:
+            if (
+                it.mode == "stage"
+                and n_act > 0
+                and (int(getattr(it, "require_min_gi", 0) or 0) > 0 or int(getattr(it, "grant_indirect_gi", 0) or 0) > 0)
+            ):
                 lim = it.max_triggers if it.max_triggers is not None else 2
                 rem_u = max(0, lim - int(sim.p_item_trigger_counts.get(it.item_id, 0) or 0))
                 ume146_item_rem += rem_u
@@ -902,7 +906,11 @@ class GakumasFeatureEncoder:
         kotone106_item_rem = sum(
             max(0, (it.max_triggers if it.max_triggers is not None else 1) - int(sim.p_item_trigger_counts.get(it.item_id, 0) or 0))
             for it in (sim.config.p_items or ())
-            if it.mode == "stage" and bool(getattr(it, "trigger_after_mental_card", False))
+            if (
+                it.mode == "stage"
+                and bool(getattr(it, "trigger_after_mental_card", False))
+                and int(getattr(it, "grant_mental_double_card_effect_ttl", 0) or 0) > 0
+            )
         )
         c588_passive_active = 1.0 if any(
             tr.phase == "mentalCardUsed"
@@ -973,6 +981,119 @@ class GakumasFeatureEncoder:
         obs[idx + 2] = c795_turn_pending
         obs[idx + 3] = 1.0 if (has_china124_item and gc_cur >= 3) else 0.0
         idx += 4
+
+        # 3p. #31 (#87/#88), #64 (#180/#181), #79 (#226/#227, #500/#501), #57 (#158/#159) (6 dims)
+        ume31_ready = 0.0
+        lilja64_rem = 0
+        sena79_item_rem = 0
+        rinami57_unused = False
+        rinami57_max_pct = 0.0
+        mot_cur = int(buffs.get("motivation", 0) or 0)
+        for it in (sim.config.p_items or ()):
+            if it.mode != "stage":
+                continue
+            lim = it.max_triggers if it.max_triggers is not None else 1
+            rem_trig = max(0, lim - int(sim.p_item_trigger_counts.get(it.item_id, 0) or 0))
+            if (
+                bool(getattr(it, "trigger_after_mental_card", False))
+                and int(getattr(it, "require_min_mot", 0) or 0) > 0
+                and rem_trig > 0
+            ):
+                min_m = int(getattr(it, "require_min_mot", 0) or 0)
+                ume31_ready = max(ume31_ready, 1.0 if mot_cur >= min_m else 0.5)
+            if int(getattr(it, "trigger_after_start_of_turn_min_mot", 0) or 0) > 0:
+                lilja64_rem += rem_trig
+            if (
+                int(getattr(it, "trigger_every_n_active_cards", 0) or 0) > 0
+                and int(getattr(it, "require_min_mot", 0) or 0) > 0
+            ):
+                sena79_item_rem += rem_trig
+            if (
+                str(getattr(it, "trigger_after_effect_card_name", "") or "").strip() == "fixedStamina"
+                and rem_trig > 0
+            ):
+                rinami57_unused = True
+                rinami57_max_pct = max(
+                    rinami57_max_pct,
+                    float(getattr(it, "grant_gi_pct_of_genki", 0.0) or 0.0),
+                )
+        c500_eot_ticks = 0.0
+        for tr in sim.triggers:
+            if tr.limit is not None and tr.triggers_count >= tr.limit:
+                continue
+            if tr.ttl is not None and tr.ttl < 0:
+                continue
+            owner = all_inst.get(tr.owner_uid)
+            if owner is not None and owner.cfg.base_id == 500 and tr.phase == "endOfTurn":
+                if tr.limit is not None:
+                    c500_eot_ticks += float(max(0, tr.limit - tr.triggers_count))
+                else:
+                    c500_eot_ticks += 1.0
+        obs[idx] = ume31_ready
+        obs[idx + 1] = min(3.0, float(lilja64_rem)) / 3.0
+        obs[idx + 2] = min(2.0, float(sena79_item_rem)) / 2.0
+        obs[idx + 3] = min(8.0, float(c500_eot_ticks)) / 8.0
+        obs[idx + 4] = 1.0 if rinami57_unused else 0.0
+        obs[idx + 5] = (
+            min(100.0, float(sim.genki) * rinami57_max_pct) / 100.0 if rinami57_unused else 0.0
+        )
+        idx += 6
+
+        # 3q. #118 (#356/#357, prideTurns), #122 (#378/#379), #113 (#343/#344) (6 dims)
+        pride_turns = max(0, int(buffs.get("prideTurns", 0) or 0))
+        tsubame118_rem = 0
+        misuzu122_ready = 0.0
+        temari113_rem = 0
+        for it in (sim.config.p_items or ()):
+            if it.mode != "stage":
+                continue
+            lim = it.max_triggers if it.max_triggers is not None else 1
+            rem_trig = max(0, lim - int(sim.p_item_trigger_counts.get(it.item_id, 0) or 0))
+            if int(getattr(it, "trigger_on_direct_mot_min_genki", 0) or 0) > 0:
+                tsubame118_rem += rem_trig
+            min_gi_sot = int(getattr(it, "trigger_start_of_turn_min_gi", 0) or 0)
+            if min_gi_sot > 0 and rem_trig > 0:
+                misuzu122_ready = max(misuzu122_ready, 1.0 if gi >= min_gi_sot else 0.5)
+            if (
+                int(getattr(it, "trigger_on_nth_card_in_turn", 0) or 0) == 2
+                and float(getattr(it, "grant_gi_gain_buff", 0.0) or 0.0) > 0.0
+            ):
+                temari113_rem += rem_trig
+        misuzu122_mental_mot_rem = 0
+        for tr in sim.triggers:
+            if tr.limit is not None and tr.triggers_count >= tr.limit:
+                continue
+            if tr.ttl is not None and tr.ttl < 0:
+                continue
+            if tr.owner_uid in (-378, -379) and tr.phase == "mentalCardUsed":
+                lim_tr = tr.limit if tr.limit is not None else 5
+                misuzu122_mental_mot_rem += max(0, lim_tr - int(tr.triggers_count or 0))
+        obs[idx] = min(6.0, float(pride_turns)) / 6.0
+        obs[idx + 1] = (min(min(max(0, gi), max(0, mot_cur)) * 0.02, 0.5) / 0.5) if pride_turns > 0 else 0.0
+        obs[idx + 2] = min(2.0, float(tsubame118_rem)) / 2.0
+        obs[idx + 3] = misuzu122_ready
+        obs[idx + 4] = min(5.0, float(misuzu122_mental_mot_rem)) / 5.0
+        obs[idx + 5] = min(2.0, float(temari113_rem)) / 2.0
+        idx += 6
+
+        # 3r. Universal Sense P-item & state features (6 dims)
+        dsl_p_item_rem_triggers = 0
+        for tr in sim.triggers:
+            if tr.p_item_id is not None and tr.limit is not None:
+                if tr.ttl is not None and tr.ttl < 0:
+                    continue
+                dsl_p_item_rem_triggers += max(0, int(tr.limit) - int(tr.triggers_count or 0))
+        obs[idx] = min(
+            1.0,
+            float(getattr(sim, "consumed_stamina", 0) or 0) / float(max(1, int(sim.max_stamina or 1))),
+        )
+        obs[idx + 1] = 1.0 if float(sim.stamina) <= float(sim.max_stamina) * 0.5 else 0.0
+        obs[idx + 2] = min(3.0, float(int(buffs.get("doubleBuffCostTurns", 0) or 0))) / 3.0
+        obs[idx + 3] = min(3.0, float(int(buffs.get("nullifyGenkiTurns", 0) or 0))) / 3.0
+        obs[idx + 4] = min(5.0, float(dsl_p_item_rem_triggers)) / 5.0
+        obs[idx + 5] = min(4.0, float(sim.pending_extra_turns())) / 4.0
+        idx += 6
+        assert idx == self.SCALAR_DIMS == 151
 
         # 4. Drink counts
         for dr in sim.available_drinks:

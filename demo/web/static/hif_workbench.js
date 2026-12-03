@@ -19,10 +19,9 @@ const LOADOUT_MODE_SHORT = {
 };
 
 const WIKI_GROUP_TITLES = {
-  exile_trouble_1: "1. 除外眠気（每场1次 · 使用后除外山札/弃牌中1张《眠気》）",
+  exile_trouble_1: "1. 除外眠気（每场1次 · 使用后随机除外山札/弃牌中1张《眠気》）",
   extra_use_draw_1: "2. 追加使用数+1 & 抽1牌（每场1次 · 使用后+1使用数并抽1张牌）",
-  extra_use_1: "3. 追加使用数+1（每场1次 · 使用后不耗行动点）",
-  extra_use_2: "4. 追加使用数+1（每场2次 · 可多次免费连动）",
+  extra_use_2: "3. 追加使用数+1（每场2次 · 使用后+1使用数，最多触发2次）",
 };
 
 const hifState = {
@@ -376,6 +375,133 @@ function renderRunTab() {
   }
 }
 
+const PLAN_LABEL_ZH = {
+  free: "全职业",
+  sense: "感性",
+  logic: "理性",
+  anomaly: "非凡",
+};
+
+function createPItemIconEl(item, size = 20) {
+  const srcType = String(item?.source_type || "support");
+  const fallbackSpan = () => {
+    const iconEl = makeEl(
+      "span",
+      `icon-start hif-pitem-fallback-icon hif-pitem-fallback-icon--${srcType}`,
+    );
+    iconEl.style.setProperty("--icon-style-size", `${size}px`);
+    iconEl.setAttribute("aria-hidden", "true");
+    return iconEl;
+  };
+  const iconUrl = item?.icon_url;
+  if (!iconUrl) {
+    return fallbackSpan();
+  }
+  const img = document.createElement("img");
+  img.src = iconUrl;
+  img.alt = "";
+  img.width = size;
+  img.height = size;
+  img.loading = "lazy";
+  img.decoding = "async";
+  img.className = size <= 24 ? "hif-pitem-chip-icon" : "hif-pitem-icon";
+  img.addEventListener(
+    "error",
+    () => {
+      img.replaceWith(fallbackSpan());
+    },
+    { once: true },
+  );
+  return img;
+}
+
+function renderPItemPresets() {
+  const st = hifState.state;
+  const cat = hifState.catalog;
+  const presetBox = byId("hif-pitem-presets");
+  if (!st || !cat || !presetBox) return;
+
+  presetBox.replaceChildren();
+  const activePid = st.selected_p_idol_id ? Number(st.selected_p_idol_id) : null;
+  const activePlan = (st.selected_plan || "logic").toLowerCase();
+  const q = (byId("hif-pitem-filter-q")?.value || "").trim().toLowerCase();
+  const srcFilter = byId("hif-pitem-filter-source")?.value || "all";
+
+  const scopedPresets = (cat.p_items || []).filter((preset) => {
+    if (preset.source_type === "pIdol") {
+      if (!activePid || Number(preset.p_idol_id) !== activePid) return false;
+    } else {
+      const pPlan = String(preset.plan || "free").toLowerCase();
+      if (pPlan && pPlan !== "free" && pPlan !== activePlan) return false;
+    }
+    if (srcFilter === "pIdol" && preset.source_type !== "pIdol") return false;
+    if (srcFilter === "stage" && preset.mode !== "stage") return false;
+    if (srcFilter === "support" && preset.source_type !== "support") return false;
+    if (srcFilter === "produce" && preset.source_type !== "produce") return false;
+    if (q) {
+      const hay = `${preset.item_id || ""} ${preset.name || ""} ${preset.description || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const bucketRank = (preset) => {
+    if (preset.source_type === "pIdol") {
+      return preset.upgraded ? 1 : 0;
+    }
+    const pPlan = String(preset.plan || "free").toLowerCase();
+    const isPlanSpecific = pPlan === activePlan;
+    if (preset.mode === "stage") return isPlanSpecific ? 2 : 3;
+    return isPlanSpecific ? 4 : 5;
+  };
+
+  const sortedPresets = [...scopedPresets].sort((a, b) => {
+    const diff = bucketRank(a) - bucketRank(b);
+    if (diff !== 0) return diff;
+    return Number(a.item_id || 0) - Number(b.item_id || 0);
+  });
+
+  if (sortedPresets.length === 0) {
+    presetBox.appendChild(makeEl("span", "muted-note", "当前筛选条件下无可用 P 道具"));
+    return;
+  }
+
+  for (const preset of sortedPresets) {
+    const chip = makeEl("button", "hif-preset-chip");
+    chip.type = "button";
+    const planLabel = PLAN_LABEL_ZH[String(preset.plan || "free").toLowerCase()] || preset.plan || "全职业";
+    chip.title = `${preset.name} [${planLabel} · ${preset.mode === "stage" ? "战中" : "培育期"} · ${preset.source_type || "support"}]${preset.description ? `\n${preset.description}` : ""}`;
+    if (activePid && preset.source_type === "pIdol" && Number(preset.p_idol_id) === activePid) {
+      chip.classList.add("is-highlighted");
+    }
+    chip.appendChild(createPItemIconEl(preset, 20));
+    chip.appendChild(makeEl("span", "hif-preset-chip-label", preset.name));
+    chip.addEventListener("click", async () => {
+      const curItems = [...(hifState.state?.p_items || [])];
+      if (
+        curItems.some(
+          (it) =>
+            Number(it.item_id) === Number(preset.item_id) ||
+            (it.canonical_name === preset.canonical_name && (!it.plan || !preset.plan || it.plan === preset.plan)),
+        )
+      ) {
+        hifState.ctx.showToast(`已存在道具：${preset.name}`);
+        return;
+      }
+      const pairIdx = preset.upgrade_pair_id != null
+        ? curItems.findIndex((it) => Number(it.item_id) === Number(preset.upgrade_pair_id))
+        : -1;
+      if (pairIdx >= 0) {
+        curItems[pairIdx] = { ...preset };
+      } else {
+        curItems.push({ ...preset });
+      }
+      await saveLoadout({ p_items: curItems });
+    });
+    presetBox.appendChild(chip);
+  }
+}
+
 /* ==================== Tab 2: Cards & P-Items Manual/Auto Editor ==================== */
 async function renderLoadoutTab() {
   const st = hifState.state;
@@ -468,41 +594,8 @@ async function renderLoadoutTab() {
     });
   }
 
-  // P-Item presets & active list
-  const presetBox = byId("hif-pitem-presets");
-  presetBox.replaceChildren();
-  const activePid = st.selected_p_idol_id ? Number(st.selected_p_idol_id) : null;
-  const sortedPresets = [...(cat.p_items || [])].sort((a, b) => {
-    const aMatch = activePid && Number(a.p_idol_id) === activePid ? 0 : 1;
-    const bMatch = activePid && Number(b.p_idol_id) === activePid ? 0 : 1;
-    return aMatch - bMatch;
-  });
-
-  for (const preset of sortedPresets) {
-    const chip = makeEl("button", "hif-preset-chip", `+ ${preset.name}`);
-    chip.type = "button";
-    chip.title = preset.description || "";
-    if (activePid && Number(preset.p_idol_id) === activePid) {
-      chip.classList.add("is-highlighted");
-    }
-    chip.addEventListener("click", async () => {
-      const curItems = [...(hifState.state?.p_items || [])];
-      if (curItems.some((it) => it.canonical_name === preset.canonical_name || Number(it.item_id) === Number(preset.item_id))) {
-        hifState.ctx.showToast(`已存在道具：${preset.name}`);
-        return;
-      }
-      const pairIdx = preset.upgrade_pair_id != null
-        ? curItems.findIndex((it) => Number(it.item_id) === Number(preset.upgrade_pair_id))
-        : -1;
-      if (pairIdx >= 0) {
-        curItems[pairIdx] = { ...preset };
-      } else {
-        curItems.push({ ...preset });
-      }
-      await saveLoadout({ p_items: curItems });
-    });
-    presetBox.appendChild(chip);
-  }
+  // P-Item presets (strictly scoped to active P-idol + active profession/free) & equipped list
+  renderPItemPresets();
 
   const pItemList = byId("hif-pitem-list");
   const pItems = st.p_items || [];
@@ -512,13 +605,22 @@ async function renderLoadoutTab() {
   for (let i = 0; i < pItems.length; i++) {
     const it = pItems[i];
     const row = makeEl("div", "hif-pitem-row");
-    const left = makeEl("div", "hif-pitem-info");
-    left.appendChild(makeEl("strong", "", `${it.canonical_name || it.name} (${it.rarity || "SSR"} · ${it.mode === "stage" ? "战中" : "培育期"} · ${it.source_type || "support"})`));
-    if (it.description) {
-      left.appendChild(makeEl("span", "muted-note", it.description));
-    }
-    const actionsWrap = makeEl("div", "hif-item-actions");
     const catMatch = catPItems.find((p) => Number(p.item_id) === Number(it.item_id) || p.canonical_name === (it.canonical_name || it.name));
+    const iconUrl = it.icon_url || catMatch?.icon_url || null;
+    const planCode = String(it.plan || catMatch?.plan || "").toLowerCase();
+    const planLabel = planCode ? (PLAN_LABEL_ZH[planCode] || planCode) : "";
+    const metaParts = [it.rarity || "SSR", ...(planLabel ? [planLabel] : []), it.mode === "stage" ? "战中" : "培育期", it.source_type || "support"];
+
+    const left = makeEl("div", "hif-pitem-left");
+    left.appendChild(createPItemIconEl({ ...it, icon_url: iconUrl }, 32));
+    const info = makeEl("div", "hif-pitem-info");
+    info.appendChild(makeEl("strong", "", `${it.canonical_name || it.name} (${metaParts.join(" · ")})`));
+    if (it.description) {
+      info.appendChild(makeEl("span", "muted-note", it.description));
+    }
+    left.appendChild(info);
+
+    const actionsWrap = makeEl("div", "hif-item-actions");
     const pairId = it.upgrade_pair_id ?? catMatch?.upgrade_pair_id;
     const pairDef = pairId != null ? catPItems.find((p) => Number(p.item_id) === Number(pairId)) : null;
     if (pairDef) {
@@ -755,7 +857,46 @@ function formatHookPills(hooks) {
   return tags;
 }
 
+function buildHookCardOption(cardId, name, rarity, iconUrl) {
+  const opt = document.createElement("option");
+  opt.value = String(cardId);
+  if (iconUrl) {
+    opt.dataset.iconUrl = iconUrl;
+    const img = document.createElement("img");
+    img.src = iconUrl;
+    img.alt = "";
+    img.width = 24;
+    img.height = 24;
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.className = "hif-hook-opt-icon";
+    opt.appendChild(img);
+  }
+  opt.appendChild(makeEl("span", "hif-hook-opt-label", `${name} (#${cardId} · ${rarity})`));
+  return opt;
+}
+
+function syncHookCardPreviewIcon(cardId) {
+  const sel = byId("hif-hook-card-select");
+  const previewImg = byId("hif-hook-card-preview-icon");
+  if (!previewImg) return;
+  const targetVal = cardId != null ? String(cardId) : String(sel?.value || "");
+  const matchedOpt =
+    sel && [...(sel.options || [])].find((o) => o.value === targetVal)
+    || sel?.selectedOptions?.[0]
+    || null;
+  const iconUrl = matchedOpt?.dataset?.iconUrl || findCardMeta(targetVal)?.icon_url || "";
+  if (iconUrl) {
+    previewImg.src = iconUrl;
+    previewImg.hidden = false;
+  } else {
+    previewImg.removeAttribute("src");
+    previewImg.hidden = true;
+  }
+}
+
 function loadHookFormForCard(cardId) {
+  syncHookCardPreviewIcon(cardId);
   const hooks = (hifState.state?.card_memory_hooks || {})[String(cardId)] || {};
   byId("hif-hook-force-init").checked = Boolean(hooks.force_initial_hand);
   byId("hif-hook-exile").checked = Boolean(hooks.exiles_trouble_on_play);
@@ -779,10 +920,14 @@ async function renderMemoryTab(options = {}) {
   }
   byId("hif-wiki-plan-tag").textContent = plan.toUpperCase();
 
-  // Populate card select (Deck cards first, then rest of plan pool)
+  // Populate card select (Deck cards first, then rest of plan pool) with leading card icons
   const sel = byId("hif-hook-card-select");
   const prevSel = sel.value;
   sel.replaceChildren();
+  const selBtn = document.createElement("button");
+  selBtn.type = "button";
+  selBtn.appendChild(document.createElement("selectedcontent"));
+  sel.appendChild(selBtn);
 
   const seenInSelect = new Set();
   const deckGroup = document.createElement("optgroup");
@@ -790,9 +935,7 @@ async function renderMemoryTab(options = {}) {
   for (const dc of st.deck_cards || []) {
     if (seenInSelect.has(dc.card_id)) continue;
     seenInSelect.add(dc.card_id);
-    const opt = makeEl("option", "", `${dc.name} (#${dc.card_id} · ${dc.rarity})`);
-    opt.value = String(dc.card_id);
-    deckGroup.appendChild(opt);
+    deckGroup.appendChild(buildHookCardOption(dc.card_id, dc.name, dc.rarity, dc.icon_url));
   }
   if (deckGroup.childElementCount > 0) sel.appendChild(deckGroup);
 
@@ -801,15 +944,16 @@ async function renderMemoryTab(options = {}) {
   for (const pc of planCards) {
     if (seenInSelect.has(pc.id) || (pc.type || "") === "trouble") continue;
     seenInSelect.add(pc.id);
-    const opt = makeEl("option", "", `${pc.name} (#${pc.id} · ${pc.rarity})`);
-    opt.value = String(pc.id);
-    poolGroup.appendChild(opt);
+    poolGroup.appendChild(buildHookCardOption(pc.id, pc.name, pc.rarity, pc.icon_url));
   }
   sel.appendChild(poolGroup);
   if (prevSel && [...sel.options].some((o) => o.value === prevSel)) {
     sel.value = prevSel;
+    syncHookCardPreviewIcon(sel.value);
   } else if (sel.options.length > 0) {
     loadHookFormForCard(sel.value);
+  } else {
+    syncHookCardPreviewIcon("");
   }
 
   // Render active hooks
@@ -861,12 +1005,14 @@ async function renderMemoryTab(options = {}) {
   const planGroups = (memCat.plans || {})[plan] || {};
   for (const [gKey, entries] of Object.entries(planGroups)) {
     const sec = makeEl("div", "hif-wiki-group");
-    sec.appendChild(makeEl("h3", "hif-wiki-group-title", WIKI_GROUP_TITLES[gKey] || gKey));
+    const baseTitle = WIKI_GROUP_TITLES[gKey] || gKey;
+    sec.appendChild(makeEl("h3", "hif-wiki-group-title", `${baseTitle}（${entries.length}张）`));
     const chipWrap = makeEl("div", "hif-chip-pool");
     for (const entry of entries) {
       const chip = makeEl("button", "hif-preset-chip", `+ ${entry.upgraded_name || entry.name}`);
       chip.type = "button";
-      chip.title = `${entry.template_label_ja}\n点击一键绑定到 #${entry.upgraded_card_id || entry.card_id}`;
+      const rarityBadge = entry.rarity ? `[${entry.rarity}] ` : "";
+      chip.title = `${rarityBadge}${entry.template_label_ja}\n点击一键绑定到 #${entry.upgraded_card_id || entry.card_id}`;
       const targetCid = String(entry.upgraded_card_id || entry.card_id);
       if ((st.card_memory_hooks || {})[targetCid] || (st.card_memory_hooks || {})[String(entry.card_id)]) {
         chip.classList.add("is-highlighted");
@@ -874,7 +1020,8 @@ async function renderMemoryTab(options = {}) {
       chip.addEventListener("click", async () => {
         const curHooks = { ...(hifState.state?.card_memory_hooks || {}) };
         const existing = { ...(curHooks[targetCid] || {}) };
-        curHooks[targetCid] = { ...existing, ...(entry.hooks || {}) };
+        const preserved = existing.force_initial_hand ? { force_initial_hand: true } : {};
+        curHooks[targetCid] = { ...preserved, ...(entry.hooks || {}) };
         await hifState.ctx.apiPost("/api/hif/memories", { card_memory_hooks: curHooks });
         await refreshHifState();
         hifState.ctx.showToast(`已绑定 H.I.F 回忆：${entry.upgraded_name || entry.name} -> ${entry.template_label_zh}`);
@@ -883,6 +1030,15 @@ async function renderMemoryTab(options = {}) {
     }
     sec.appendChild(chipWrap);
     wikiBox.appendChild(sec);
+  }
+  const unimplList = (memCat.unimplemented_sr || {})[plan] || [];
+  if (unimplList.length > 0) {
+    const names = unimplList.map((u) => u.name).filter(Boolean).join(" / ");
+    if (names) {
+      wikiBox.appendChild(
+        makeEl("p", "muted-note hif-wiki-unimpl-note", `未实装 H.I.F 专属アビリティ的 SR 卡（勿在ゼミ浪费重抽）：${names}`),
+      );
+    }
   }
 
   renderMemorySummary(st);
@@ -1676,6 +1832,9 @@ function bindHifEvents() {
     await saveLoadout({ p_items: next });
     hifState.ctx.showToast(`已添加 P 道具：${nm}`);
   });
+
+  byId("hif-pitem-filter-q")?.addEventListener("input", renderPItemPresets);
+  byId("hif-pitem-filter-source")?.addEventListener("change", renderPItemPresets);
 
   for (const id of [
     "hif-card-picker-q",

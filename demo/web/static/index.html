@@ -385,7 +385,17 @@
                 <section class="glass-card panel-card">
                   <div class="panel-header">
                     <h2 class="panel-title">已装备（固有）P 道具 (<span id="hif-pitem-count">0</span> 件)</h2>
-                    <span class="muted-note">含角色固有、支援与 H.I.F 剧本道具</span>
+                    <span class="muted-note">仅显示当前角色固有与当前职业可用道具</span>
+                  </div>
+                  <div class="hif-pitem-filters">
+                    <input id="hif-pitem-filter-q" type="search" placeholder="搜索当前职业 P 道具名称 / 效果..." aria-label="搜索当前职业 P 道具">
+                    <select id="hif-pitem-filter-source" aria-label="按来源筛选 P 道具">
+                      <option value="all">全部可用（固有/支援/剧本）</option>
+                      <option value="pIdol">仅当前角色固有</option>
+                      <option value="stage">仅战中触发 (stage)</option>
+                      <option value="support">支援卡道具 (support)</option>
+                      <option value="produce">剧本/共通 (produce)</option>
+                    </select>
                   </div>
                   <div id="hif-pitem-presets" class="hif-chip-pool" aria-label="常见 P 道具一键添加"></div>
                   <div id="hif-pitem-list" class="hif-pitem-list"></div>
@@ -468,7 +478,12 @@
                 <div class="hif-hook-editor">
                   <div class="form-row">
                     <label for="hif-hook-card-select">1. 选择目标技能卡（优先列出当前卡组）</label>
-                    <select id="hif-hook-card-select"></select>
+                    <div class="hif-hook-select-wrap">
+                      <img id="hif-hook-card-preview-icon" class="hif-hook-preview-icon" alt="" width="30" height="30" decoding="async" hidden>
+                      <select id="hif-hook-card-select" name="hif_hook_card_id" class="hif-rich-card-select">
+                        <button type="button"><selectedcontent></selectedcontent></button>
+                      </select>
+                    </div>
                   </div>
 
                   <div class="hif-hook-checks">
@@ -513,7 +528,7 @@
                   <h2 class="panel-title">攻略站 H.I.F 专属アビリティ速查（点击一键绑定）</h2>
                   <span id="hif-wiki-plan-tag" class="panel-badge">LOGIC</span>
                 </div>
-                <p class="muted-note hif-wiki-hint">数据源：学園アイドルマスターコンテスト Wiki*「HIF/メモリーアビリティ」。注：所有 SSR（虹）卡及自带眠气的开关 SR 卡无 H.I.F 专属アビリティ。</p>
+                <p class="muted-note hif-wiki-hint">数据源：学園アイドルマスターコンテスト Wiki* (<code>wikiwiki.jp/gakumas/HIF/メモリーアビリティ</code>)。官方固定为 3 类アビリティ；所有 SSR（虹）卡及自带眠气的开关 SR 卡未实装专属アビリティ；2026.10.15 新增 5 张开关卡（競争原理 / 安定感 / ごきげんスキップ / ラッシュ / ブースト）Wiki 暂未收录，可在左侧手动配置。</p>
                 <div id="hif-wiki-presets-container" class="hif-wiki-presets"></div>
               </section>
             </div>

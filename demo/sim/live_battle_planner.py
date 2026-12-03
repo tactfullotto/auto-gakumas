@@ -35,14 +35,21 @@ from demo.sim.battle_simulator import (
     _build_kanae_165_hif_p_items,
     _build_kanae_166_hif_p_items,
     _build_kotone_106_hif_p_items,
+    _build_lilja_64_hif_p_items,
     _build_lilja_134_hif_p_items,
     _build_lilja_141_hif_p_items,
+    _build_misuzu_122_hif_p_items,
     _build_misuzu_151_hif_p_items,
+    _build_rinami_57_hif_p_items,
     _build_saki_130_hif_p_items,
+    _build_sena_79_hif_p_items,
     _build_sena_155_hif_p_items,
     _build_sense_hif_p_items,
+    _build_temari_113_hif_p_items,
     _build_temari_138_hif_p_items,
+    _build_tsubame_118_hif_p_items,
     _build_tsubame_167_hif_p_items,
+    _build_ume_31_hif_p_items,
     _build_ume_127_hif_p_items,
     _build_ume_136_hif_p_items,
     _build_ume_146_hif_p_items,
@@ -52,6 +59,11 @@ from demo.sim.battle_simulator import (
 )
 from demo.sim.ismcts import ISMCTSAgent, ISMCTSConfig
 from demo.sim.maskable_ppo import MaskablePPOConfig, MaskablePPOTrainer, PolicyValueNet
+from demo.sim.p_item_dsl import (
+    SENSE_DEFAULT_P_ITEM_BY_PID,
+    build_non_pidol_stage_p_item_configs,
+    build_sense_dsl_p_item_configs,
+)
 from demo.sim.rl_env import GakumasActionCodec, GakumasBattleEnv, GakumasFeatureEncoder
 
 
@@ -78,7 +90,75 @@ _KNOWN_STAGE_P_ITEMS: Dict[int, PItemConfig] = {
         + _build_china_114_hif_p_items(include_upgraded=True)
         + _build_kotone_106_hif_p_items(include_upgraded=True)
         + _build_saki_130_hif_p_items(include_upgraded=True)
+        + _build_ume_31_hif_p_items(include_upgraded=True)
+        + _build_lilja_64_hif_p_items(include_upgraded=True)
+        + _build_sena_79_hif_p_items(include_upgraded=True)
+        + _build_rinami_57_hif_p_items(include_upgraded=True)
+        + _build_tsubame_118_hif_p_items(include_upgraded=True)
+        + _build_misuzu_122_hif_p_items(include_upgraded=True)
+        + _build_temari_113_hif_p_items(include_upgraded=True)
     )
+}
+_SENSE_DSL_STAGE_P_ITEMS = build_sense_dsl_p_item_configs()
+assert not (set(_KNOWN_STAGE_P_ITEMS) & set(_SENSE_DSL_STAGE_P_ITEMS)), (
+    f"Overlapping P-item IDs: {sorted(set(_KNOWN_STAGE_P_ITEMS) & set(_SENSE_DSL_STAGE_P_ITEMS))}"
+)
+_KNOWN_STAGE_P_ITEMS.update(_SENSE_DSL_STAGE_P_ITEMS)
+for _np_id, _np_cfg in build_non_pidol_stage_p_item_configs().items():
+    _KNOWN_STAGE_P_ITEMS.setdefault(_np_id, _np_cfg)
+
+_SENSE_DSL_FALLBACK_SIGS_BY_PID: Dict[int, Tuple[int, ...]] = {
+    1: (183,),
+    2: (185,),
+    4: (189,),
+    7: (195,),
+    9: (199,),
+    10: (201,),
+    11: (203,),
+    13: (207,),
+    16: (213,),
+    18: (217,),
+    19: (219,),
+    20: (221,),
+    22: (225,),
+    25: (231,),
+    27: (235,),
+    32: (279,),
+    34: (285,),
+    36: (309,),
+    37: (313,),
+    39: (317,),
+    43: (327,),
+    44: (329,),
+    45: (331,),
+    46: (333,),
+    49: (343,),
+    51: (347,),
+    53: (351,),
+    56: (359,),
+    58: (363,),
+    63: (461,),
+    66: (469,),
+    67: (471,),
+    70: (479,),
+    75: (489,),
+    85: (525,),
+    89: (537,),
+    95: (563,),
+    97: (567, 837),
+    101: (575,),
+    104: (581,),
+    111: (611,),
+    115: (623, 830),
+    121: (641,),
+    139: (812, 814),
+    142: (826,),
+    145: (844,),
+    150: (860,),
+    152: (866,),
+    154: (870,),
+    158: (884,),
+    160: (910,),
 }
 _BANNED_DRINK_IDS = frozenset({19})  # #19 初星スペシャル青汁 (banned)
 
@@ -167,6 +247,20 @@ def build_p_items_from_loadout(
     plan_l = (plan or "logic").lower()
     if not equipped_p_items:
         if scenario_id in ("hif_honsen", "hif"):
+            _logic_default_item_by_pid = {
+                31: 87,
+                64: 180,
+                79: 226,
+                57: 158,
+                118: 356,
+                122: 378,
+                113: 343,
+            }
+            if p_idol_id is not None and int(p_idol_id) in _logic_default_item_by_pid:
+                res = [_KNOWN_STAGE_P_ITEMS[_logic_default_item_by_pid[int(p_idol_id)]]]
+                if is_r2:
+                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                return res
             if p_idol_id is not None and int(p_idol_id) == 106:
                 res = [_KNOWN_STAGE_P_ITEMS[319]]
                 if is_r2:
@@ -177,7 +271,12 @@ def build_p_items_from_loadout(
                 if is_r2:
                     res.append(_KNOWN_STAGE_P_ITEMS[429])
                 return res
-            _sense_default_item_by_pid = {124: 384, 127: 393, 134: 409}
+            _sense_default_item_by_pid = {
+                **SENSE_DEFAULT_P_ITEM_BY_PID,
+                124: 384,
+                127: 393,
+                134: 409,
+            }
             if p_idol_id is not None and int(p_idol_id) in _sense_default_item_by_pid:
                 res = [_KNOWN_STAGE_P_ITEMS[_sense_default_item_by_pid[int(p_idol_id)]]]
                 if is_r2:
@@ -451,7 +550,17 @@ def build_live_battle_config(
     plan_l = (plan or "logic").lower()
     if not deck_cfgs:
         # Fallback starter deck if scan wasn't available
-        if p_idol_id is not None and int(p_idol_id) == 106:
+        if p_idol_id is not None and int(p_idol_id) in (31, 64, 79, 57, 118, 122, 113):
+            fallback_ids = {
+                31: (273, 159, 137, 139, 97, 23),
+                64: (465, 159, 137, 139, 97, 23),
+                79: (501, 159, 137, 139, 97, 23),
+                57: (361, 159, 137, 129, 299, 23),
+                118: (633, 159, 137, 139, 97, 23),
+                122: (730, 159, 137, 129, 299, 23),
+                113: (615, 159, 137, 129, 299, 23),
+            }[int(p_idol_id)]
+        elif p_idol_id is not None and int(p_idol_id) == 106:
             fallback_ids = (589, 875, 159, 105, 113, 75, 23)
         elif p_idol_id is not None and int(p_idol_id) == 114:
             fallback_ids = (619, 835, 159, 105, 113, 75, 23)
@@ -487,6 +596,8 @@ def build_live_battle_config(
             fallback_ids = (928, 159, 105, 113, 75, 23)
         elif p_idol_id is not None and int(p_idol_id) == 167:
             fallback_ids = (930, 159, 105, 113, 75, 23)
+        elif p_idol_id is not None and int(p_idol_id) in _SENSE_DSL_FALLBACK_SIGS_BY_PID:
+            fallback_ids = (*_SENSE_DSL_FALLBACK_SIGS_BY_PID[int(p_idol_id)], 159, 105, 113, 75, 23)
         else:
             fallback_ids = (812, 814, 159, 105, 113, 75, 23) if plan_l == "sense" else (920, 922, 159, 129, 127, 137, 23)
         for fallback_cid in fallback_ids:
