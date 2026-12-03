@@ -293,7 +293,7 @@ def test_hif_catalog_and_idol_selection(web_server):
     assert st["selected_plan"] == "logic"
     assert st["selected_p_idol_id"] == 163
     assert any(cid in st["deck_ids"] for cid in (919, 920, 921, 922))
-    assert any(it.get("item_id") == 509 for it in st["p_items"])
+    assert any(it.get("item_id") == 508 and it.get("upgrade_pair_id") == 509 for it in st["p_items"])
 
     # Switch to Sense idol (#158 Agitato 葛城リーリヤ)
     s2_status, s2_res = _post_json(

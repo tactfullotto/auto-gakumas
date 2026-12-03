@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -100,8 +101,35 @@ class GakumasActionCodec:
                 extra_keys.append((ekey, extra_name))
 
         plan_l = str(getattr(config, "plan", "logic") or "logic").lower()
+        # Register cards dynamically spawned by deck cards or stage P-items (e.g. #755/#756 -> #757 私を超えて（翔）, #286/#287 -> addCardToHand(N))
+        gen_re = re.compile(r"addCardTo(?:Hand|Deck|TopOfDeck|DeckAtRandom)\(\s*(\d+)")
+        gen_ids: set[int] = set()
+        for cfg in config.deck:
+            for dsl_s in (cfg.dsl_actions or "", cfg.dsl_effects or ""):
+                for m_g in gen_re.finditer(dsl_s):
+                    gen_ids.add(int(m_g.group(1)))
+        for it in (getattr(config, "p_items", None) or ()):
+            for m_g in gen_re.finditer(str(getattr(it, "dsl_effects", "") or "")):
+                gen_ids.add(int(m_g.group(1)))
+        for gcid in sorted(gen_ids):
+            g_name = f"#{gcid}"
+            g_up_id: Optional[int] = None
+            if db is not None:
+                grow = db.get_card_by_id(gcid)
+                if grow:
+                    g_name = f"#{gcid} {grow['name']}"
+                    if not grow.get("upgraded"):
+                        u_row = db.get_card_by_id(gcid + 1)
+                        if u_row and int(u_row.get("base_id") or 0) == int(grow.get("base_id") or gcid):
+                            g_up_id = int(u_row["id"])
+            extra_keys.append(((gcid, False, False), g_name))
+            if g_up_id is not None:
+                u_row = db.get_card_by_id(g_up_id) if db is not None else None
+                u_name = f"#{g_up_id} {u_row['name']}" if u_row else f"#{g_up_id}"
+                extra_keys.append(((g_up_id, False, False), u_name))
+
         has_basic_padding_pitem = any(
-            int(getattr(it, "item_id", 0) or 0) == 429
+            int(getattr(it, "item_id", 0) or 0) in (427, 428, 429, 430, 440, 441)
             or "addrandombasiccard" in str(getattr(it, "dsl_effects", "") or "").lower()
             for it in (getattr(config, "p_items", None) or ())
         )
@@ -355,7 +383,7 @@ class GakumasActionCodec:
 class GakumasFeatureEncoder:
     """Strictly information-set-safe state encoder (invariant to draw_pile order)."""
 
-    SCALAR_DIMS = 17 + 22 + 29 + 8 + 7 + 7 + 5 + 5 + 3 + 3 + 6 + 6 + 3 + 2 + 3 + 3 + 4 + 6 + 6 + 6
+    SCALAR_DIMS = 17 + 22 + 29 + 8 + 7 + 7 + 5 + 5 + 3 + 3 + 6 + 6 + 3 + 2 + 3 + 3 + 4 + 6 + 6 + 6 + 6
 
     def __init__(self, codec: GakumasActionCodec):
         self.codec = codec
@@ -595,7 +623,7 @@ class GakumasFeatureEncoder:
         obs[idx + 27] = econ["unplayable_mot_in_hand"] / 4.0
         obs[idx + 28] = min(
             1.5,
-            (mot + (sim.turns_remaining * 1.2 if t129_active > 0.5 else 0.0))
+            (mot + (sim.effective_turns_remaining() * 1.2 if t129_active > 0.5 else 0.0))
             / max(1.0, float(econ["spenders_total_cost"])),
         )
         idx += 29
@@ -1093,7 +1121,16 @@ class GakumasFeatureEncoder:
         obs[idx + 4] = min(5.0, float(dsl_p_item_rem_triggers)) / 5.0
         obs[idx + 5] = min(4.0, float(sim.pending_extra_turns())) / 4.0
         idx += 6
-        assert idx == self.SCALAR_DIMS == 151
+
+        # 3s. Debuffs & play-lock state (6 dims)
+        obs[idx] = min(5.0, float(int(buffs.get("poorConditionTurns", 0) or 0))) / 5.0
+        obs[idx + 1] = min(5.0, float(int(buffs.get("uneaseTurns", 0) or 0))) / 5.0
+        obs[idx + 2] = min(3.0, float(int(buffs.get("noActiveTurns", 0) or 0))) / 3.0
+        obs[idx + 3] = min(3.0, float(int(buffs.get("noMentalTurns", 0) or 0))) / 3.0
+        obs[idx + 4] = min(3.0, float(int(buffs.get("noCardUseTurns", 0) or 0))) / 3.0
+        obs[idx + 5] = min(5.0, float(int(buffs.get("costIncrease", 0) or 0))) / 5.0
+        idx += 6
+        assert idx == self.SCALAR_DIMS == 157
 
         # 4. Drink counts
         for dr in sim.available_drinks:

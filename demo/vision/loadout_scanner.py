@@ -24,15 +24,56 @@ from demo.vision.win_ocr import get_win_ocr
 
 KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
     {
-        "item_id": 509,
-        "name": "星々を統べる輝き+",
-        "aliases": ("星々を統べる輝き+", "星々を統べる輝き"),
+        "item_id": 508,
+        "name": "星々を統べる輝き",
+        "aliases": ("星々を統べる輝き",),
         "plan": "logic",
         "mode": "stage",
         "source_type": "pIdol",
         "p_idol_id": 163,
         "rarity": "SSR",
+        "upgraded": False,
+        "upgrade_pair_id": 509,
+        "description": "直接効果で好印象が4回増加毎: 2T 好印象追加発動+1 & 好印象強化+10%・固定体力消費1",
+    },
+    {
+        "item_id": 509,
+        "name": "星々を統べる輝き+",
+        "aliases": ("星々を統べる輝き+", "星々を統べる輝き＋"),
+        "plan": "logic",
+        "mode": "stage",
+        "source_type": "pIdol",
+        "p_idol_id": 163,
+        "rarity": "SSR",
+        "upgraded": True,
+        "upgrade_pair_id": 508,
         "description": "直接効果で好印象が4回増加毎: 2T 好印象追加発動+1 & 好印象強化+10%",
+    },
+    {
+        "item_id": 390,
+        "name": "最初の鳥",
+        "aliases": ("最初の鳥",),
+        "plan": "logic",
+        "mode": "stage",
+        "source_type": "pIdol",
+        "p_idol_id": 126,
+        "rarity": "SSR",
+        "upgraded": False,
+        "upgrade_pair_id": 391,
+        "description": "2ターンごと、元気が30以上の場合、体力回復+1・除外にある『私を超えて（翔）』の枚数×元気の20%分パラメータ上昇",
+    },
+    {
+        "item_id": 391,
+        "name": "最初の鳥+",
+        "aliases": ("最初の鳥+", "最初の鳥＋"),
+        "plan": "logic",
+        "mode": "stage",
+        "source_type": "pIdol",
+        "p_idol_id": 126,
+        "rarity": "SSR",
+        "upgraded": True,
+        "upgrade_pair_id": 390,
+        "description": "2ターンごと、元気が30以上の場合、体力回復+2・除外にある『私を超えて（翔）』の枚数×元気の25%分パラメータ上昇",
     },
     {
         "item_id": 404,
@@ -115,7 +156,7 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
         "p_idol_id": 139,
         "upgraded": False,
         "upgrade_pair_id": 425,
-        "description": "好調が8ターン以上の場合、好調効果のスキルカードを4回使用するごとに、絶好調1ターン・使用数+1・1ドロー・固定体力消費1",
+        "description": "好調が8ターン以上の場合、好調効果のスキルカードを4回使用するごとに、絶好調1ターン・使用数+1・1ドロー・固定体力消費1（レッスン内5回）",
     },
     {
         "item_id": 9140,
@@ -137,7 +178,7 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
         "mode": "stage",
         "source_type": "support",
         "rarity": "SSR",
-        "description": "【ダンズレッスンのみ】ターン時、体力が50%以下の場合",
+        "description": "【ダンスターンのみ】ターン開始時、体力が50%以下の場合、最大体力の15%分体力回復（レッスン内2回）",
     },
     {
         "item_id": 9142,
@@ -174,7 +215,7 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
         "p_idol_id": 136,
         "upgraded": True,
         "upgrade_pair_id": 9136,
-        "description": "3ターンごとのターン終了時、元気の130%分パラメータ上昇・元気を0にする・次のターン、スキルカードを引く（レッスン内3回）",
+        "description": "3ターンごとのターン終了時、元気の130%分パラメータ上昇・元気を0にする・次のターン、スキルカードを2枚引く（レッスン内3回）",
     },
     {
         "item_id": 445,
@@ -823,7 +864,10 @@ def match_p_item_by_text(title: str, body: str = "") -> Dict[str, Any]:
     # Body-text fallback when title OCR is garbled near viewport boundaries
     norm_body = (body or "").translate(str.maketrans("０１２３４５６７８９＋", "0123456789+"))
     body_rules = (
-        (("直接効果" in body and "好印象" in body and "4回" in body), 509),
+        (("直接効果" in norm_body and "好印象" in norm_body and "4回" in norm_body and any(tok in norm_body for tok in ("固定体力消費1", "体力消費1", "消費体力1", "体力-1"))), 508),
+        (("直接効果" in norm_body and "好印象" in norm_body and "4回" in norm_body), 509),
+        ((("2ターンごと" in norm_body or "偶数ターン" in norm_body) and "元気" in norm_body and "30" in norm_body and ("25%" in norm_body or "体力回復+2" in norm_body or "体力回復2" in norm_body)), 391),
+        ((("2ターンごと" in norm_body or "偶数ターン" in norm_body) and "元気" in norm_body and "30" in norm_body), 390),
         (("2回使用" in body and "好印象強化" in body), 404),
         (("22枚" in body or "応援棒" in body or "補填" in body), 429),
         (("ドリンク" in body and "試験開始時" in body), 436),
@@ -1286,6 +1330,10 @@ def _score_customization_candidate(
         added_vals = list((c_ctr - b_ctr).elements())
         if added_vals and all(o_ctr[v] >= c_ctr[v] for v in set(added_vals)):
             score += 4.5 + (0.8 if all(v not in o_vals for v in (b_ctr - c_ctr)) else 0.0)
+            strong_text_evidence += 1
+        elif added_vals and all(o_ctr[v] >= 1 for v in set(added_vals)) and all(v not in b_vals for v in set(added_vals)):
+            # Partial OCR capture of multi-clause scaled card (e.g. #427 キセキの魔法+ showing one 660% clause)
+            score += 4.5 + (0.5 if all(v not in o_vals for v in (b_ctr - c_ctr)) else 0.0)
             strong_text_evidence += 1
         else:
             score -= 4.5

@@ -224,7 +224,7 @@ def _should_forbid_zeroing_double(
     )
     if not is_2x_target:
         return False
-    if sim.turns_remaining > 1:
+    if sim.effective_turns_remaining() > 1:
         return True
     if not has_other_double_target:
         return False
@@ -262,7 +262,15 @@ class SenseBattleRules(BasePlanBattleRules):
         return bool(re.search(r"\b(goodConditionTurns|concentration)\s*=\s*0\b", dsl))
 
     def is_double_effect_enabler(self, cfg: Any) -> bool:
-        return cfg.base_id == 162 or "doubleCardEffectCards+=" in (cfg.dsl_actions or "")
+        if cfg.base_id == 162:
+            return True
+        # #308/#309 入道雲と、きみ(+) is a goodCondition/halfCost tempo card with a 1-turn active-only retrigger,
+        # not an unconditional double-effect enabler to hold until the finisher window.
+        if cfg.base_id == 308:
+            return False
+        dsl = cfg.dsl_actions or ""
+        top_part = re.split(r"\bat\s*:", re.sub(r"\{[^}]*\}", "", dsl), maxsplit=1)[0]
+        return "doubleCardEffectCards+=" in top_part
 
     def is_timed_score_buff_card(self, cfg: Any) -> bool:
         if cfg.base_id == 775:
@@ -298,8 +306,9 @@ class SenseBattleRules(BasePlanBattleRules):
         has_kimegao: Optional[bool] = None,
         has_senobi: Optional[bool] = None,
     ) -> bool:
-        # Hold Sense zeroing finisher (#618/#619) until final turn (turns_remaining == 1).
-        if card_cfg is not None and self.is_resource_zeroing_finisher(card_cfg) and sim.turns_remaining > 1:
+        eff_rem = sim.effective_turns_remaining()
+        # Hold Sense zeroing finisher (#618/#619) until final turn (effective_turns_remaining == 1).
+        if card_cfg is not None and self.is_resource_zeroing_finisher(card_cfg) and eff_rem > 1:
             return True
         if fin_window <= 0:
             return False
@@ -311,19 +320,19 @@ class SenseBattleRules(BasePlanBattleRules):
         if sim.double_card_effect_cards > 0 and (has_fin or not has_zfin):
             return False
         if card_cfg is not None:
-            if sim.double_card_effect_cards == 0 and sim.turns_remaining > fin_window:
+            if sim.double_card_effect_cards == 0 and eff_rem > fin_window:
                 if self.is_late_scaling_finisher(card_cfg):
                     return True
                 if has_fin and self.is_double_effect_enabler(card_cfg):
                     return True
-            if has_any_fin and self.is_timed_score_buff_card(card_cfg) and sim.turns_remaining > max(3, fin_window + 1):
+            if has_any_fin and self.is_timed_score_buff_card(card_cfg) and eff_rem > max(3, fin_window + 1):
                 return True
         if drink_cfg is not None and has_any_fin:
-            if self.is_tutor_drink(drink_cfg) and sim.turns_remaining > fin_window:
+            if self.is_tutor_drink(drink_cfg) and eff_rem > fin_window:
                 return True
             if self.is_score_buff_drink(drink_cfg):
                 dur = self.score_buff_drink_duration(drink_cfg)
-                if dur > 0 and sim.turns_remaining > dur:
+                if dur > 0 and eff_rem > dur:
                     return True
         return False
 
@@ -365,9 +374,10 @@ class SenseBattleRules(BasePlanBattleRules):
                 },
                 True,
             )
+        eff_rem = sim.effective_turns_remaining()
         if (
-            sim.turns_remaining > 1
-            and sim.turns_remaining <= max(2, fin_window)
+            eff_rem > 1
+            and eff_rem <= max(2, fin_window)
             and len(sim.draw_pile) <= 3
             and any(c.cfg.base_id == 813 for c in sim.draw_pile)
             and end_turn_action_id in action_map
@@ -421,9 +431,10 @@ class SenseBattleRules(BasePlanBattleRules):
                     or (root_map.get(a, ("", -1))[0] == "drink" and self.is_score_buff_drink(sim.available_drinks[root_map[a][1]]))
                 ]
                 return pruned, True
+        eff_rem = sim.effective_turns_remaining()
         if (
-            sim.turns_remaining > 1
-            and sim.turns_remaining <= max(2, fin_window)
+            eff_rem > 1
+            and eff_rem <= max(2, fin_window)
             and len(sim.draw_pile) <= 3
             and any(c.cfg.base_id == 813 for c in sim.draw_pile)
             and end_turn_action_id in root_legal
@@ -502,7 +513,7 @@ class LogicBattleRules(BasePlanBattleRules):
             return True
         if (
             self.is_senobi_delayed_burst_card(card_cfg)
-            and sim.turns_remaining < self.SENOBI_PLAY_MIN_TURNS_REMAINING
+            and sim.effective_turns_remaining() < self.SENOBI_PLAY_MIN_TURNS_REMAINING
             and has_other_double_target
         ):
             return True
@@ -777,7 +788,7 @@ class LogicBattleRules(BasePlanBattleRules):
                 if naked_burst and len(naked_burst) < len(out_map):
                     for aid in naked_burst:
                         out_map.pop(aid, None)
-                if sim.turns_remaining >= 2:
+                if sim.effective_turns_remaining() >= 2:
                     narrowed = {
                         aid: v
                         for aid, v in out_map.items()

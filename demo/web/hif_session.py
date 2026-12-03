@@ -278,6 +278,7 @@ class HifWorkbenchSession:
             "ppo_episodes": 2000,
             "ismcts_sims": 64,
             "stop_on_home_return": True,
+            "async_pretrain_after_shop": True,
             "library_out": "",
             "csv_out": "",
             "debug_dir": "",
@@ -669,6 +670,8 @@ class HifWorkbenchSession:
                 self.run_config["ismcts_sims"] = max(8, min(512, int(payload["ismcts_sims"])))
             if "stop_on_home_return" in payload and payload["stop_on_home_return"] is not None:
                 self.run_config["stop_on_home_return"] = bool(payload["stop_on_home_return"])
+            if "async_pretrain_after_shop" in payload and payload["async_pretrain_after_shop"] is not None:
+                self.run_config["async_pretrain_after_shop"] = bool(payload["async_pretrain_after_shop"])
             for txt_k in ("library_out", "csv_out", "debug_dir"):
                 if txt_k in payload and payload[txt_k] is not None:
                     self.run_config[txt_k] = str(payload[txt_k]).strip()
@@ -1176,6 +1179,7 @@ class HifWorkbenchSession:
                     loadout_mode=loadout_mode,
                     ppo_episodes=int(cfg["ppo_episodes"]),
                     ismcts_sims=int(cfg["ismcts_sims"]),
+                    async_pretrain_after_shop=bool(cfg.get("async_pretrain_after_shop", True)),
                     initial_loadout_dict=loadout_dict,
                     preferences=prefs_dict,
                     library_out=cfg["library_out"] or None,

@@ -39,6 +39,7 @@ def build_local_hif_runner(
     loadout_mode: str = "auto",  # 'auto' | 'manual' | 'hybrid'
     ppo_episodes: int = 2000,
     ismcts_sims: int = 64,
+    async_pretrain_after_shop: bool = True,
     initial_library: Optional[str] = None,
     initial_loadout_dict: Optional[Dict[str, Any]] = None,
     preferences: Optional[Dict[str, Any]] = None,
@@ -110,6 +111,7 @@ def build_local_hif_runner(
         planner_cfg=LiveBattlePlannerConfig(
             ppo_episodes=ppo_episodes,
             ismcts_simulations=ismcts_sims,
+            async_pretrain_after_shop=bool(async_pretrain_after_shop),
         ),
         library_out_path=library_out,
         preferences=prefs_obj,
@@ -380,6 +382,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--delay", type=float, default=0.5, help="Delay between steps in seconds")
     parser.add_argument("--ppo-episodes", type=int, default=2000, help="PPO training episodes per battle")
     parser.add_argument("--ismcts-sims", type=int, default=64, help="SO-ISMCTS simulations per battle decision")
+    parser.add_argument("--no-async-pretrain", action="store_true", help="Disable post-shop background subprocess PPO pretraining")
     parser.add_argument("--initial-library", default=None, help="Optional initial produce library or Web config JSON")
     parser.add_argument("--loadout-mode", default="auto", choices=("auto", "hybrid", "manual"), help="Loadout capture mode (auto/hybrid/manual)")
     parser.add_argument("--library-out", default=None, help="Optional JSON output path for scanned produce library")
@@ -402,6 +405,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         loadout_mode=args.loadout_mode,
         ppo_episodes=args.ppo_episodes,
         ismcts_sims=args.ismcts_sims,
+        async_pretrain_after_shop=(not args.no_async_pretrain),
         initial_library=args.initial_library,
         library_out=args.library_out,
         checkpoint_path=args.checkpoint,

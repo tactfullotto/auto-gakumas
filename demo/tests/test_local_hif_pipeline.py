@@ -3029,7 +3029,7 @@ def test_motivation_cost_model_pbrs_and_live_buff_alignment():
 
     db = GakumasDB("gakumas_library.db")
     try:
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
 
         # 1. Explicit live T1 buffs (3/3) must NOT be inflated to 6/6 by 花ロボ(黄) (#436), while buffs=None falls back to 6/6
         p_items = [{"item_id": 436, "canonical_name": "花ロボ(黄)", "mode": "produce"}]
@@ -5672,7 +5672,7 @@ def test_sense_feature_encoder_and_draw_pile_order_invariance():
     from demo.sim.battle_simulator import BattleConfig, HeadlessBattleSimulator, TurnMultiplierSpec, _make_card_config
     from demo.sim.rl_env import GakumasBattleEnv, GakumasFeatureEncoder
 
-    assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+    assert GakumasFeatureEncoder.SCALAR_DIMS == 157
     db = GakumasDB("gakumas_library.db")
     try:
         cfg = BattleConfig(
@@ -12038,7 +12038,7 @@ def test_lilja_141_signatures_and_p_item_upgrade_states():
         assert planner._sim.p_item_mot_counters.get(445, 0) % 5 == 3  # 5 - 2 == 3
 
         env_l = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         sim_e1 = HeadlessBattleSimulator(cfg_auto, db=db, seed=9)
         sim_e2 = sim_e1.clone()
         sim_e2.draw_pile = list(reversed(sim_e2.draw_pile))
@@ -12327,7 +12327,7 @@ def test_temari_138_signatures_and_p_item_upgrade_states():
         assert rules.should_hold_action(sim_mid, card_cfg=_make_card_config(db, 153), fin_window=2) is False
 
         env_t = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         sim_e1 = HeadlessBattleSimulator(cfg_auto, db=db, seed=7)
         sim_e2 = sim_e1.clone()
         sim_e2.draw_pile = list(reversed(sim_e2.draw_pile))
@@ -12706,7 +12706,7 @@ def test_sena_155_signatures_extra_turns_and_replay_extra_use():
         assert [it.item_id for it in cfg_plus.p_items if it.mode == "stage"] == [486]
 
         env_s = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         sim_e1 = HeadlessBattleSimulator(cfg_auto, db=db, seed=5)
         sim_e2 = sim_e1.clone()
         sim_e2.draw_pile = list(reversed(sim_e2.draw_pile))
@@ -12934,7 +12934,7 @@ def test_ume_146_signatures_delayed_burst_and_active_p_item():
         assert [it.item_id for it in cfg_plus.p_items if it.mode == "stage"] == [460]
 
         env_u = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         env_u.reset(seed=5)
         s1 = env_u.sim.clone()
         s2 = env_u.sim.clone()
@@ -13220,7 +13220,7 @@ def test_hiro_125_buff_cost_p_item_and_full_hp_signature():
         assert [it.item_id for it in cfg_plus.p_items if it.mode == "stage"] == [387]
 
         env_h = GakumasBattleEnv(cfg_auto, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         env_h.reset(seed=6)
         s1 = env_h.sim.clone()
         s2 = env_h.sim.clone()
@@ -13587,9 +13587,9 @@ def test_sense_kanae_164_165_166_tsubame_167_and_933_mechanics():
             scenario_id="hif_honsen",
             total_turns=12,
         )
-        assert [it.item_id for it in cfg_live167.p_items if it.mode == "stage"] == [520, 429]
+        assert [it.item_id for it in cfg_live167.p_items if it.mode == "stage"] == [520, 427]
         env_s = GakumasBattleEnv(cfg_live167, db=db)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         env_s.reset(seed=7)
         s_a = env_s.sim.clone()
         s_b = env_s.sim.clone()
@@ -13737,12 +13737,12 @@ def test_hiro_140_garakuta_sense_p_item_replay_and_conc_addition():
         assert sim2.buffs["costReduction"] == 1
         assert sim2.card_uses_remaining == 1  # -1 (spend) + 0 (#818 cond False) + 1 (#443) = 1
 
-        # Below 80% after heal/cost (#816 at stamina=30 -> 27 < 35.2): #443 must NOT trigger
+        # Below 80% after heal/cost (#816 stamina-=3 with costReduction=1 -> stamina 30->28 < 35.2): #443 must NOT trigger
         _put_hand(sim2, c816)
         sim2.stamina = 30
         sim2.card_uses_remaining = 1
         sim2.play_card(sim2.hand.index(c816))
-        assert sim2.stamina == 27
+        assert sim2.stamina == 28
         assert sim2.p_item_trigger_counts[443] == 1
         assert c816 in sim2.exhaust_pile
 
@@ -13851,7 +13851,7 @@ def test_hiro_140_garakuta_sense_p_item_replay_and_conc_addition():
         # 5. RL encoder SCALAR_DIMS == 151 and draw-pile order invariance
         env = GakumasBattleEnv(cfg_loop, db=db)
         obs0, _ = env.reset(seed=7)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         assert len(obs0) == env.obs_dim
         sim_clone = env.sim.clone()
         sim_clone.draw_pile = list(reversed(sim_clone.draw_pile))
@@ -14407,7 +14407,7 @@ def test_misuzu_151_nee_icchauyo_sense_p_item_and_conc_addition():
         # 7. RL encoder SCALAR_DIMS == 151, #151 dims, and draw-pile order invariance
         env = GakumasBattleEnv(cfg_loop, db=db)
         obs0, _ = env.reset(seed=7)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         assert len(obs0) == env.obs_dim
         sim_rl = env.sim.clone()
         sim_rl.buffs["concentration"] = 13
@@ -14497,7 +14497,7 @@ def test_china_114_sora_to_yakusoku_sense_p_item_and_signature_cards():
             total_turns=12,
         )
         assert any(c.card_id == 835 for c in cfg_auto.deck)
-        assert {it.item_id for it in cfg_auto.p_items} == {346, 429}
+        assert {it.item_id for it in cfg_auto.p_items} == {346, 427}
         sim_hif = HeadlessBattleSimulator(cfg_auto, db=db, seed=11)
         c835 = next((c for c in sim_hif.hand if c.cfg.card_id == 835), None)
         assert c835 is not None
@@ -14631,7 +14631,7 @@ def test_china_114_sora_to_yakusoku_sense_p_item_and_signature_cards():
         # 5. RL encoder SCALAR_DIMS == 151, #114 dims (121..122), and draw-pile order invariance
         env = GakumasBattleEnv(cfg_346, db=db)
         obs0, _ = env.reset(seed=7)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         assert len(obs0) == env.obs_dim
         sim_rl = env.sim.clone()
         sim_rl.p_item_trigger_counts[346] = 1
@@ -14710,7 +14710,7 @@ def test_kotone_106_shuki_sense_mental_only_p_item_and_signature_cards():
             total_turns=12,
         )
         assert any(c.card_id == 875 for c in cfg_auto.deck)
-        assert {it.item_id for it in cfg_auto.p_items} == {319, 429}
+        assert {it.item_id for it in cfg_auto.p_items} == {319, 427}
         sim_hif = HeadlessBattleSimulator(cfg_auto, db=db, seed=11)
         c875 = next((c for c in sim_hif.hand if c.cfg.card_id == 875), None)
         assert c875 is not None
@@ -14901,7 +14901,7 @@ def test_kotone_106_shuki_sense_mental_only_p_item_and_signature_cards():
         # 5. RL encoder SCALAR_DIMS == 151, #106 dims (123..125), and draw-pile order invariance
         env = GakumasBattleEnv(cfg_319, db=db)
         obs0, _ = env.reset(seed=7)
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         assert len(obs0) == env.obs_dim
         assert abs(obs0[123] - 1.0) < 1e-6  # #319 unused
         assert abs(obs0[124] - 0.0) < 1e-6  # no armed mental retrigger yet
@@ -15224,7 +15224,7 @@ def test_saki_130_wildest_flower_logic_p_item_and_card_has_effect():
         assert sim3.buffs["goodImpressionTurns"] == 20
 
         # 5. RL encoder SCALAR_DIMS == 151, section 3n (obs[126..128]), and draw-pile order invariance
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         env = GakumasBattleEnv(cfg_402, db=db)
         env.reset(seed=7)
         obs0 = env.encoder.encode(env.sim)
@@ -15354,7 +15354,7 @@ def test_ume_127_endless_dance_sense_p_item_and_signature_card():
             total_turns=12,
         )
         assert any(c.card_id == 764 for c in cfg_auto.deck)
-        assert {it.item_id for it in cfg_auto.p_items} == {393, 429}
+        assert {it.item_id for it in cfg_auto.p_items} == {393, 427}
 
         # 3. #763/#764 狂い咲け！(+): repeatable Active (+1/+3 conc, +1 use, removed>=4 -> score+5)
         cfg_cards = build_live_battle_config(
@@ -15519,7 +15519,7 @@ def test_ume_127_endless_dance_sense_p_item_and_signature_card():
         assert sim394.genki == 17  # 18 - 3 + 2 (#394 bonus)
 
         # 5. RL encoder SCALAR_DIMS == 151, obs[129], and draw-pile order invariance
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         env = GakumasBattleEnv(cfg_393, db=db)
         env.reset(seed=7)
         e_sim = env.sim
@@ -15616,7 +15616,7 @@ def test_lilja_134_tokimeki_emotion_sense_p_item_and_signature_card():
             total_turns=12,
         )
         assert any(c.card_id == 796 for c in cfg_auto.deck)
-        assert {it.item_id for it in cfg_auto.p_items} == {409, 429}
+        assert {it.item_id for it in cfg_auto.p_items} == {409, 427}
 
         # 3. #795/#796 いつかあなたの隣で(+): repeatable Active (+7 GC, cost 8/5, next-turn score+=goodConditionTurns)
         cfg_795 = build_live_battle_config(
@@ -15735,7 +15735,7 @@ def test_lilja_134_tokimeki_emotion_sense_p_item_and_signature_card():
         assert sim410.genki == 7
 
         # 5. RL encoder SCALAR_DIMS == 151, obs[130..131], and draw-pile order invariance
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         env = GakumasBattleEnv(cfg_409, db=db)
         env.reset(seed=7)
         e_sim = env.sim
@@ -15836,7 +15836,7 @@ def test_china_124_michinaru_hirogaru_sense_p_item_and_signature_card():
             total_turns=12,
         )
         assert any(c.card_id == 740 for c in cfg_auto.deck)
-        assert {it.item_id for it in cfg_auto.p_items} == {384, 429}
+        assert {it.item_id for it in cfg_auto.p_items} == {384, 427}
 
         # 3. #739/#740 どきどきはそのまま(+):
         #    Requires goodConditionTurns >= 2; if:concentration>=10 checks pre-action snapshot!
@@ -15967,7 +15967,7 @@ def test_china_124_michinaru_hirogaru_sense_p_item_and_signature_card():
         assert len(sim385.hand) == 5
 
         # 5. RL encoder SCALAR_DIMS == 151, obs[132], and draw-pile order invariance
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         env = GakumasBattleEnv(cfg_384, db=db)
         env.reset(seed=7)
         e_sim = env.sim
@@ -16152,7 +16152,7 @@ def test_ume_31_rolling_riceball_logic_p_item_and_signature_card():
         assert sim88.buffs["motivation"] == 10 and sim88.card_uses_remaining == 1
 
         # 5. RL encoder SCALAR_DIMS == 151, obs[133], no 3m Kotone pollution, draw-pile invariance
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         env = GakumasBattleEnv(cfg_87, db=db)
         env.reset(seed=7)
         e_sim = env.sim
@@ -16288,7 +16288,7 @@ def test_lilja_64_white_night_logic_p_item_and_signature_card():
         assert sim181.buffs["motivation"] == 7 and len(sim181.hand) == 4 and sim181.stamina == 30
 
         # 5. RL encoder SCALAR_DIMS == 151, obs[134], draw-pile invariance
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         env = GakumasBattleEnv(cfg_180, db=db)
         env.reset(seed=7)
         e_sim = env.sim
@@ -16411,7 +16411,7 @@ def test_sena_79_happy_millefeuille_logic_p_item_and_signature_card():
         assert sim227.score == 22
 
         # 5. RL encoder SCALAR_DIMS == 151, obs[135..136], zero 3g (#146) collision, draw-pile invariance
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         env = GakumasBattleEnv(cfg_226, db=db)
         env.reset(seed=7)
         e_sim = env.sim
@@ -16549,7 +16549,7 @@ def test_rinami_57_luv_logic_p_item_and_signature_card():
         assert sim159.stamina == 29
 
         # 5. RL encoder SCALAR_DIMS == 151, obs[137..138], draw-pile invariance
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         env = GakumasBattleEnv(cfg_159, db=db)
         env.reset(seed=7)
         e_sim = env.sim
@@ -16821,7 +16821,7 @@ def test_tsubame_118_pride_and_p_items():
         assert sim357.stamina == 28
 
         # 5. RL encoder SCALAR_DIMS == 151, obs[139..141], draw-pile invariance
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         env = GakumasBattleEnv(cfg_356, db=db)
         env.reset(seed=7)
         e_sim = env.sim
@@ -17042,7 +17042,7 @@ def test_misuzu_122_boundary_and_p_items():
         assert sim379.p_item_trigger_counts[356] == 0  # Indirect mot+=1 did NOT fire direct motivationIncreased
 
         # 5. RL encoder obs[142..143], draw-pile invariance
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         env = GakumasBattleEnv(cfg_378, db=db)
         env.reset(seed=7)
         e_sim = env.sim
@@ -17281,7 +17281,7 @@ def test_temari_113_jump_and_p_items():
         assert sim344.buffs["goodImpressionTurns"] == 5
 
         # 5. RL encoder obs[144], #404 isolation (must NOT set obs[144]), draw-pile invariance
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
         env = GakumasBattleEnv(cfg_343, db=db)
         env.reset(seed=7)
         e_sim = env.sim

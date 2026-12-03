@@ -132,7 +132,7 @@ def test_sense_completeness_gate_62_idols_excl_131():
         items_r2 = build_p_items_from_loadout(
             None, scenario_id="hif_honsen", total_turns=12, plan="sense", p_idol_id=pid
         )
-        assert any(it.item_id == 429 for it in items_r2), f"Missing R2 H.I.F item #429 for #{pid}"
+        assert any(it.item_id == 427 for it in items_r2), f"Missing R2 Sense H.I.F item #427 for #{pid}"
 
         pid_defs = defs_by_pid.get(pid, [])
         assert len(pid_defs) >= 2, f"Missing base/+ P-item defs for #{pid}"
@@ -770,7 +770,7 @@ def test_sense_hiro_53_china_49_hiro_37_56_temari_11_sr_25():
 
 
 def test_sense_62_idols_batch_sim_and_rl_encoder():
-    """Batch smoke run across all 62 Sense P-idols plus SCALAR_DIMS==151 and obs[145..150] verification."""
+    """Batch smoke run across all 62 Sense P-idols plus SCALAR_DIMS==157 and obs[145..156] verification."""
     db = GakumasDB("gakumas_library.db")
     conn = sqlite3.connect("gakumas_library.db")
     try:
@@ -781,7 +781,7 @@ def test_sense_62_idols_batch_sim_and_rl_encoder():
             ).fetchall()
         ]
         assert len(pids) == 62
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 151
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
 
         for pid in pids:
             sig = IDOL_SIGNATURE_START_CARD[pid]

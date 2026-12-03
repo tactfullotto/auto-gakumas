@@ -343,6 +343,8 @@ function renderRunTab() {
   setVal("hif-debug-dir", rc.debug_dir || "");
   const chkHome = byId("hif-stop-home");
   if (chkHome) chkHome.checked = Boolean(rc.stop_on_home_return ?? true);
+  const chkAsyncPretrain = byId("hif-async-pretrain");
+  if (chkAsyncPretrain) chkAsyncPretrain.checked = Boolean(rc.async_pretrain_after_shop ?? true);
 
   const kpi = st.runtime_kpi || {};
   byId("hif-step-badge").textContent = `STEP ${st.step_count || 0}`;
@@ -1600,6 +1602,7 @@ async function saveRunConfig() {
     ppo_episodes: Number(byId("hif-ppo-episodes")?.value || 2000),
     ismcts_sims: Number(byId("hif-ismcts-sims")?.value || 64),
     stop_on_home_return: Boolean(byId("hif-stop-home")?.checked ?? true),
+    async_pretrain_after_shop: Boolean(byId("hif-async-pretrain")?.checked ?? true),
     library_out: byId("hif-library-out")?.value?.trim() || "",
     csv_out: byId("hif-csv-out")?.value?.trim() || "",
     debug_dir: byId("hif-debug-dir")?.value?.trim() || "",

@@ -71,7 +71,7 @@ _CORE_KEEP_CARD_IDS = frozenset({
     807, 808, 809, 810, 815, 816, 817, 818, 819, 820, 821, 822, 835, 845, 846, 853, 861, 862, 871, 872, 873, 874, 875, 741, 742, 158, 159, 126, 127, 128, 129, 296, 297, 298, 299,
     170, 171, 172, 173, 174, 175, 178, 179, 304, 305, 520, 521, 588, 589, 616, 617, 618, 619,
     728, 777, 778, 136, 137, 710, 711, 98, 99, 130, 131, 138, 139,
-    180, 181, 724, 725, 739, 740, 763, 764, 781, 783, 784, 795, 796,
+    180, 181, 724, 725, 739, 740, 755, 756, 763, 764, 781, 783, 784, 795, 796, 799, 800, 854, 876,
     # Sense signature cards (SSR/SR/R + Legend #830/#837, excluding trouble #23 眠気)
     182, 183, 184, 185, 188, 189, 194, 195, 198, 199,
     200, 201, 202, 203, 206, 207, 212, 213, 216, 217, 218, 219,
@@ -85,7 +85,7 @@ _CORE_KEEP_CARD_IDS = frozenset({
 _CORE_KEEP_BASE_IDS = frozenset({
     272, 360, 464, 500, 614, 632, 729,
     919, 921, 923, 925, 927, 929, 933, 807, 809, 815, 817, 819, 821, 835, 845, 853, 861, 871, 873, 875, 741, 158, 126, 128, 296, 298, 170, 172, 174, 178, 304, 520, 588, 616, 618,
-    728, 777, 136, 710, 98, 130, 138, 180, 724, 725, 739, 763, 781, 783, 795,
+    728, 777, 136, 710, 98, 130, 138, 180, 724, 725, 739, 755, 763, 781, 783, 795, 799, 854, 876,
     # Sense signature base IDs (SSR/SR/R + Legend #830/#837, excluding trouble #23 眠気)
     182, 184, 188, 194, 198, 200, 202, 206, 212, 216, 218, 220, 224, 230, 234, 278, 284,
     308, 312, 316, 326, 328, 330, 332, 342, 346, 350, 358, 362,
@@ -167,6 +167,8 @@ class LocalHybridDecisionAgent:
         self._customize_done_count: int = 0
         self._shop_card_popup_guard: bool = False
         self._shop_expecting_drink_confirm: bool = False
+        self._shop_pending_drink_id: Optional[int] = None
+        self._shop_bought_drink_ids: List[int] = []
         self._shop_expecting_priority_card_confirm: Optional[int] = None
         self._shop_expecting_priority_card_is_change: bool = False
         self._shop_attempted_drink_ids: Set[int] = set()
@@ -416,6 +418,8 @@ class LocalHybridDecisionAgent:
         self._customize_done_count = 0
         self._shop_card_popup_guard = False
         self._shop_expecting_drink_confirm = False
+        self._shop_pending_drink_id = None
+        self._shop_bought_drink_ids.clear()
         self._shop_expecting_priority_card_confirm = None
         self._shop_expecting_priority_card_is_change = False
         self._shop_attempted_drink_ids.clear()
@@ -437,7 +441,11 @@ class LocalHybridDecisionAgent:
         self._rest_hp_recheck_confirmed = False
         self._rest_hp_recheck_week = None
         self._rest_hp_recheck_cancels = 0
+        self.battle_planner.cancel_pretrain("reset_session")
         self.battle_planner.reset_battle()
+
+    def cancel_pretrain(self, reason: str = "") -> bool:
+        return self.battle_planner.cancel_pretrain(reason)
 
     def reset_battle(self) -> None:
         self.battle_planner.reset_battle()
@@ -3134,6 +3142,7 @@ class LocalHybridDecisionAgent:
             self._shop_card_popup_guard = False
             self._shop_expecting_drink_confirm = True
             ex_did = int((drink_exchange.payload or {}).get("drink_id") or 0)
+            self._shop_pending_drink_id = ex_did if ex_did > 0 else None
             if ex_did > 0:
                 self._shop_attempted_drink_ids.add(ex_did)
             self._shop_refresh_since_purchase = 0
@@ -3143,6 +3152,7 @@ class LocalHybridDecisionAgent:
                 source="local_hybrid",
             )
         self._shop_expecting_drink_confirm = False
+        self._shop_pending_drink_id = None
 
         has_affordable_drink_opt = any(
             (
@@ -3259,11 +3269,63 @@ class LocalHybridDecisionAgent:
             self._shop_clicked_slots.add(best_key)
             if best_key in ("強化", "削除", "カスタマイズ", "セレクトチェンジ"):
                 self._shop_last_clicked_feature = best_key
+
+        is_exiting_shop = bool(
+            best is exit_act
+            or best_name in ("終了", "次へ")
+            or any(k in str((best.payload or {}).get("title") or best.description) for k in ("离开商店", "終了", "次へ"))
+        )
+        if (
+            is_exiting_shop
+            and obs is not None
+            and self.tracker is not None
+            and getattr(self.battle_planner.cfg, "async_pretrain_after_shop", False)
+        ):
+            target = self._infer_post_shop_battle_target(obs, is_final_shop=is_final_shop)
+            if target is not None:
+                t_week, t_turns, t_stage = target
+                try:
+                    self.battle_planner.start_async_pretrain(
+                        obs,
+                        self.tracker,
+                        target_week=t_week,
+                        target_turns=t_turns,
+                        stage_name=t_stage,
+                        extra_drink_ids=list(self._shop_bought_drink_ids),
+                    )
+                except Exception as pre_err:
+                    logger.warning("Failed starting post-shop async PPO pretrain: %s", pre_err)
+
         return DecisionResult(
             choice_id=best.choice_id,
             reason=f"LocalAgent(shop no-new-card): Chosen {best.description}",
             source="local_hybrid",
         )
+
+    @staticmethod
+    def _infer_post_shop_battle_target(
+        obs: ScreenObservation,
+        *,
+        is_final_shop: bool = False,
+    ) -> Optional[Tuple[int, int, str]]:
+        """Map a pre-battle shop observation (e.g. H.I.F W6 相談 / W8 インターバル) to (target_week, total_turns, label)."""
+        scen = str(obs.scenario_id or "").strip().lower()
+        wk = int(obs.week or 0)
+        blob = f"{obs.week_activity or ''} {obs.raw_text or ''}"
+        if scen in ("hif_honsen", "hif"):
+            if is_final_shop or wk >= 8 or "インターバル" in blob:
+                return (9, 12, "H.I.F 本戦 Round 2 (Async Pretrain)")
+            if wk in (0, 5, 6) or "相談" in blob:
+                return (7, 9, "H.I.F 本戦 Round 1 (Async Pretrain)")
+            return None
+        from demo.core.scenarios import SCENARIO_REGISTRY
+
+        spec = SCENARIO_REGISTRY.get(scen)
+        if spec is not None and wk > 0:
+            nxt = spec.weeks.get(wk + 1)
+            if nxt is not None and nxt.scene_type == "battle_turn":
+                return (wk + 1, max(1, int(nxt.battle_turns or 8)), f"{nxt.title} (Async Pretrain)")
+        return None
 
     def _decide_popup(
         self,
@@ -3435,6 +3497,9 @@ class LocalHybridDecisionAgent:
                 self.tracker.produce_deck.append(bought_cid)
         if self._shop_expecting_drink_confirm and ("交換しますか" in raw_l or "交換確認" in raw_l or any("交換" in str((a.payload or {}).get("name") or a.description) for a in safe_acts)):
             self._shop_expecting_drink_confirm = False
+            if self._shop_pending_drink_id and self._shop_pending_drink_id not in self._shop_bought_drink_ids:
+                self._shop_bought_drink_ids.append(int(self._shop_pending_drink_id))
+            self._shop_pending_drink_id = None
 
         # In H.I.F retry modal, pick 再挑戦 only when explicitly offered safely
         confirm_order = (
@@ -3559,6 +3624,8 @@ class LocalHybridDecisionAgent:
                 and not is_mid_battle_move_modal
                 and (not in_active_battle or has_post_battle_reward_cue)
             )
+            if scene in ("home", "produce_setup"):
+                self.battle_planner.cancel_pretrain(f"scene={scene}")
             if scene in ("produce_schedule", "shop", "home", "produce_setup") or should_reset_on_reward:
                 self.battle_planner.reset_battle()
         if scene in ("produce_schedule", "battle_turn", "home", "produce_setup"):
@@ -3570,6 +3637,8 @@ class LocalHybridDecisionAgent:
             self._shop_refresh_count = 0
             self._shop_refresh_noop_streak = 0
             self._shop_expecting_drink_confirm = False
+            self._shop_pending_drink_id = None
+            self._shop_bought_drink_ids.clear()
             self._shop_expecting_priority_card_confirm = None
             self._shop_expecting_priority_card_is_change = False
             self._shop_attempted_drink_ids.clear()

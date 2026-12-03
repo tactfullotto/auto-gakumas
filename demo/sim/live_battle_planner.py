@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
+import atexit
 from dataclasses import dataclass, field
 import hashlib
 import json
 import logging
+import multiprocessing
+import os
 from pathlib import Path
 import random
 import re
+import tempfile
+import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+import uuid
+import weakref
 
 import numpy as np
 
@@ -40,9 +47,11 @@ from demo.sim.battle_simulator import (
     _build_lilja_141_hif_p_items,
     _build_misuzu_122_hif_p_items,
     _build_misuzu_151_hif_p_items,
+    _build_misuzu_163_unupgraded_p_item,
     _build_rinami_57_hif_p_items,
     _build_saki_130_hif_p_items,
     _build_sena_79_hif_p_items,
+    _build_sena_126_hif_p_items,
     _build_sena_155_hif_p_items,
     _build_sense_hif_p_items,
     _build_temari_113_hif_p_items,
@@ -67,13 +76,45 @@ from demo.sim.p_item_dsl import (
 from demo.sim.rl_env import GakumasActionCodec, GakumasBattleEnv, GakumasFeatureEncoder
 
 
+_HIF_CHEERING_STICK_IDS = frozenset({427, 428, 429, 430, 440, 441})
+_HIF_POUCH_ITEM_IDS = frozenset({431, 432, 433, 434, 435, 436, 437, 438, 439, 568, 628, 688})
+
+
+def _default_hif_cheering_stick_id(plan: str) -> int:
+    pl = str(plan or "logic").strip().lower()
+    if pl == "sense":
+        return 427
+    if pl == "anomaly":
+        return 440
+    return 429
+
+
+def _is_hif_pouch_or_flower_robo(item: Dict[str, Any]) -> bool:
+    iid = int(item.get("item_id") or 0)
+    if iid in _HIF_POUCH_ITEM_IDS:
+        return True
+    if iid in (23, 24) or str(item.get("source_type") or "").strip().lower() == "pidol":
+        return False
+    cname = str(item.get("canonical_name") or item.get("name") or "").strip()
+    if not cname:
+        return False
+    return (
+        "花ロボ" in cname
+        or cname == "ポーチ"
+        or cname.startswith(("ポーチ（", "ポーチ("))
+    )
+
+
 _KNOWN_STAGE_P_ITEMS: Dict[int, PItemConfig] = {
     it.item_id: it
     for it in (
         _build_hif_p_items(include_cheering_stick=True)
+        + [_build_misuzu_163_unupgraded_p_item()]
+        + _build_china_114_hif_p_items(include_upgraded=True)
         + _build_sense_hif_p_items()
         + _build_china_124_hif_p_items(include_upgraded=True)
         + _build_hiro_125_hif_p_items(include_upgraded=True)
+        + _build_sena_126_hif_p_items(include_upgraded=True)
         + _build_ume_127_hif_p_items(include_upgraded=True)
         + _build_lilja_134_hif_p_items(include_upgraded=True)
         + _build_ume_136_hif_p_items(include_upgraded=True)
@@ -87,7 +128,6 @@ _KNOWN_STAGE_P_ITEMS: Dict[int, PItemConfig] = {
         + _build_tsubame_167_hif_p_items(include_upgraded=True)
         + _build_hiro_140_hif_p_items(include_upgraded=True)
         + _build_misuzu_151_hif_p_items(include_upgraded=True)
-        + _build_china_114_hif_p_items(include_upgraded=True)
         + _build_kotone_106_hif_p_items(include_upgraded=True)
         + _build_saki_130_hif_p_items(include_upgraded=True)
         + _build_ume_31_hif_p_items(include_upgraded=True)
@@ -255,6 +295,7 @@ def build_p_items_from_loadout(
                 118: 356,
                 122: 378,
                 113: 343,
+                126: 390,
             }
             if p_idol_id is not None and int(p_idol_id) in _logic_default_item_by_pid:
                 res = [_KNOWN_STAGE_P_ITEMS[_logic_default_item_by_pid[int(p_idol_id)]]]
@@ -264,12 +305,12 @@ def build_p_items_from_loadout(
             if p_idol_id is not None and int(p_idol_id) == 106:
                 res = [_KNOWN_STAGE_P_ITEMS[319]]
                 if is_r2:
-                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                    res.append(_KNOWN_STAGE_P_ITEMS[427])
                 return res
             if p_idol_id is not None and int(p_idol_id) == 114:
                 res = [_KNOWN_STAGE_P_ITEMS[346]]
                 if is_r2:
-                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                    res.append(_KNOWN_STAGE_P_ITEMS[427])
                 return res
             _sense_default_item_by_pid = {
                 **SENSE_DEFAULT_P_ITEM_BY_PID,
@@ -280,7 +321,7 @@ def build_p_items_from_loadout(
             if p_idol_id is not None and int(p_idol_id) in _sense_default_item_by_pid:
                 res = [_KNOWN_STAGE_P_ITEMS[_sense_default_item_by_pid[int(p_idol_id)]]]
                 if is_r2:
-                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                    res.append(_KNOWN_STAGE_P_ITEMS[427])
                 return res
             if p_idol_id is not None and int(p_idol_id) == 125:
                 res = [_KNOWN_STAGE_P_ITEMS[386]]
@@ -310,7 +351,7 @@ def build_p_items_from_loadout(
             if p_idol_id is not None and int(p_idol_id) == 140:
                 res = [_KNOWN_STAGE_P_ITEMS[442]]
                 if is_r2:
-                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                    res.append(_KNOWN_STAGE_P_ITEMS[427])
                 return res
             if p_idol_id is not None and int(p_idol_id) == 146:
                 res = [_KNOWN_STAGE_P_ITEMS[459]]
@@ -320,7 +361,7 @@ def build_p_items_from_loadout(
             if p_idol_id is not None and int(p_idol_id) == 151:
                 res = [_KNOWN_STAGE_P_ITEMS[475]]
                 if is_r2:
-                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                    res.append(_KNOWN_STAGE_P_ITEMS[427])
                 return res
             if p_idol_id is not None and int(p_idol_id) == 155:
                 res = [_KNOWN_STAGE_P_ITEMS[485]]
@@ -330,26 +371,27 @@ def build_p_items_from_loadout(
             if p_idol_id is not None and int(p_idol_id) == 164:
                 res = [_KNOWN_STAGE_P_ITEMS[512]]
                 if is_r2:
-                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                    res.append(_KNOWN_STAGE_P_ITEMS[427])
                 return res
             if p_idol_id is not None and int(p_idol_id) == 165:
                 res = [_KNOWN_STAGE_P_ITEMS[514]]
                 if is_r2:
-                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                    res.append(_KNOWN_STAGE_P_ITEMS[427])
                 return res
             if p_idol_id is not None and int(p_idol_id) == 166:
                 res = [_KNOWN_STAGE_P_ITEMS[518]]
                 if is_r2:
-                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                    res.append(_KNOWN_STAGE_P_ITEMS[427])
                 return res
             if p_idol_id is not None and int(p_idol_id) == 167:
                 res = [_KNOWN_STAGE_P_ITEMS[520]]
                 if is_r2:
-                    res.append(_KNOWN_STAGE_P_ITEMS[429])
+                    res.append(_KNOWN_STAGE_P_ITEMS[427])
                 return res
-            if plan_l == "logic":
+            if plan_l == "logic" and p_idol_id in (None, 163):
                 return _build_hif_p_items(include_cheering_stick=is_r2)
-            return [_KNOWN_STAGE_P_ITEMS[429]] if is_r2 else []
+            stick_id = _default_hif_cheering_stick_id(plan_l)
+            return [_KNOWN_STAGE_P_ITEMS[stick_id]] if is_r2 else []
         return []
 
     out: List[PItemConfig] = []
@@ -365,16 +407,16 @@ def build_p_items_from_loadout(
             continue
 
         matched_known = next(
-            (it for it in _KNOWN_STAGE_P_ITEMS.values() if norm_c and it.name == norm_c),
+            (it for it in _KNOWN_STAGE_P_ITEMS.values() if it.item_id != 27092 and norm_c and it.name == norm_c),
             None,
         ) or next(
             (
                 it for it in _KNOWN_STAGE_P_ITEMS.values()
-                if norm_c and (it.name in norm_c or norm_c in it.name) and (it.name.endswith("+") == norm_c.endswith("+"))
+                if it.item_id != 27092 and norm_c and (it.name in norm_c or norm_c in it.name) and (it.name.endswith("+") == norm_c.endswith("+"))
             ),
             None,
         ) or next(
-            (it for it in _KNOWN_STAGE_P_ITEMS.values() if cname and cname in it.name),
+            (it for it in _KNOWN_STAGE_P_ITEMS.values() if it.item_id != 27092 and cname and cname in it.name),
             None,
         )
         if matched_known is not None:
@@ -395,9 +437,9 @@ def build_p_items_from_loadout(
         )
         seen_ids.add(out[-1].item_id)
 
-    # In H.I.F 本戦 Round 2 (when 応援棒 has joined after R1 or >=11T), always ensure #429 is modeled
-    if scenario_id in ("hif_honsen", "hif") and is_r2 and 429 not in seen_ids:
-        out.append(_KNOWN_STAGE_P_ITEMS[429])
+    # In H.I.F 本戦 Round 2 (when 応援棒 has joined after R1 or >=11T), ensure one plan-matched cheering stick is modeled
+    if scenario_id in ("hif_honsen", "hif") and is_r2 and not (seen_ids & _HIF_CHEERING_STICK_IDS):
+        out.append(_KNOWN_STAGE_P_ITEMS[_default_hif_cheering_stick_id(plan_l)])
     return out
 
 
@@ -572,6 +614,8 @@ def build_live_battle_config(
             }[int(p_idol_id)]
         elif p_idol_id is not None and int(p_idol_id) == 125:
             fallback_ids = (742, 159, 137, 139, 97, 23)
+        elif p_idol_id is not None and int(p_idol_id) == 126:
+            fallback_ids = (756, 876, 159, 137, 139, 97, 23)
         elif p_idol_id is not None and int(p_idol_id) == 130:
             fallback_ids = (784, 853, 159, 137, 129, 23)
         elif p_idol_id is not None and int(p_idol_id) == 136:
@@ -691,9 +735,7 @@ def build_live_battle_config(
             init_fpc = max(init_fpc, mp_totals["fullPowerCharge"])
 
     if scenario_id in ("hif_honsen", "hif") and any(
-        int(it.get("item_id") or 0) == 436
-        or "ポーチ" in str(it.get("canonical_name") or it.get("name") or "")
-        or "花ロボ" in str(it.get("canonical_name") or it.get("name") or "")
+        _is_hif_pouch_or_flower_robo(it)
         for it in (equipped_p_items or ())
     ):
         if plan_l == "sense":
@@ -760,8 +802,224 @@ def build_live_battle_config(
     )
 
 
-_POLICY_DISK_CACHE_VERSION = "v12"
+_POLICY_DISK_CACHE_VERSION = "v13"
 _MAX_POLICY_DISK_CACHE_FILES = 64
+
+
+def _build_policy_disk_cache_path(
+    policy_cache_dir: Optional[str],
+    cache_key: Tuple[Any, ...],
+    *,
+    eff_ppo_episodes: int,
+    use_early_stop: bool,
+    early_stop_patience: int,
+    early_stop_min_episodes: int,
+) -> Optional[Path]:
+    if not policy_cache_dir or eff_ppo_episodes < 256:
+        return None
+    disk_payload = json.dumps(
+        {
+            "v": _POLICY_DISK_CACHE_VERSION,
+            "key": cache_key,
+            "patience": int(early_stop_patience) if use_early_stop else 0,
+            "min_ep": int(early_stop_min_episodes) if use_early_stop else 0,
+        },
+        sort_keys=True,
+        default=str,
+    )
+    cache_hash = hashlib.sha256(disk_payload.encode("utf-8")).hexdigest()[:24]
+    return Path(policy_cache_dir) / f"{cache_hash}.npz"
+
+
+def _save_policy_to_disk_cache(net: PolicyValueNet, disk_cache_path: Path) -> None:
+    disk_cache_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = disk_cache_path.with_name(
+        f"{disk_cache_path.stem}.tmp.{os.getpid()}.{uuid.uuid4().hex[:6]}.npz"
+    )
+    net.save_npz(tmp_path)
+    os.replace(tmp_path, disk_cache_path)
+    npz_files = sorted(
+        (p for p in disk_cache_path.parent.glob("*.npz") if ".tmp." not in p.name),
+        key=lambda p: p.stat().st_mtime,
+    )
+    while len(npz_files) > _MAX_POLICY_DISK_CACHE_FILES:
+        oldest = npz_files.pop(0)
+        try:
+            oldest.unlink()
+        except OSError:
+            break
+
+
+def _ppo_pretrain_worker(job_spec: Dict[str, Any]) -> None:
+    """Spawn-safe background subprocess entrypoint for post-shop PPO pretraining."""
+    t0 = time.perf_counter()
+    out_weights = Path(str(job_spec["out_weights_path"]))
+    out_meta = Path(str(job_spec["out_meta_path"]))
+    out_weights.parent.mkdir(parents=True, exist_ok=True)
+    db: Optional[GakumasDB] = None
+    try:
+        db = GakumasDB(str(job_spec["db_path"]))
+        battle_cfg = build_live_battle_config(
+            db=db,
+            deck_card_ids=list(job_spec["deck_ids"]),
+            equipped_p_items=job_spec.get("equipped_p_items"),
+            drinks=list(job_spec.get("drink_ids") or ()),
+            idol_stats=job_spec.get("idol_stats"),
+            stamina=int(job_spec["stamina"]),
+            max_stamina=int(job_spec["max_stamina"]),
+            total_turns=int(job_spec["total_turns"]),
+            week=int(job_spec["week"]),
+            buffs=None,
+            p_idol_id=job_spec.get("p_idol_id"),
+            idol_name=str(job_spec.get("idol_name") or ""),
+            plan=str(job_spec.get("plan") or "logic"),
+            card_memory_hooks=job_spec.get("card_memory_hooks"),
+            card_customizations=job_spec.get("card_customizations"),
+            memory_passives=job_spec.get("memory_passives"),
+            stage_name=str(job_spec.get("stage_name") or f"Week {job_spec['week']}"),
+            scenario_id=str(job_spec.get("scenario_id") or "hif_honsen"),
+            initial_genki=0,
+            live_top_multiplier=None,
+            skip_start_of_stage_stat_items=False,
+        )
+        finisher_window = int(job_spec["finisher_window"])
+        eff_ppo_episodes = int(job_spec["ppo_episodes"])
+        hidden_dim = int(job_spec["ppo_hidden_dim"])
+        ep_per_upd = min(int(job_spec["ppo_episodes_per_update"]), max(1, eff_ppo_episodes))
+        use_early_stop = bool(job_spec["use_early_stop"])
+        early_stop_patience = int(job_spec["early_stop_patience"])
+        early_stop_min_episodes = int(job_spec["early_stop_min_episodes"])
+        seed = int(job_spec["seed"])
+
+        env = GakumasBattleEnv(
+            battle_cfg,
+            db=db,
+            score_scale=1_000_000.0,
+            finisher_play_max_turns_remaining=finisher_window,
+            include_basic_padding=True,
+        )
+
+        disk_cache_raw = job_spec.get("disk_cache_path")
+        disk_cache_path = Path(str(disk_cache_raw)) if disk_cache_raw else None
+        net: Optional[PolicyValueNet] = None
+        summary: Dict[str, Any] = {}
+        if disk_cache_path is not None and disk_cache_path.is_file():
+            try:
+                cand = PolicyValueNet.load_npz(disk_cache_path)
+                if (
+                    cand.obs_dim == env.obs_dim
+                    and cand.num_actions == env.num_actions
+                    and cand.hidden_dim == hidden_dim
+                ):
+                    net = cand
+                    summary = {
+                        "episodes_trained": eff_ppo_episodes,
+                        "best_val_mean": 0.0,
+                        "final_val_mean": 0.0,
+                        "disk_cache_hit": True,
+                    }
+            except Exception:
+                net = None
+
+        if net is None:
+            val_interval = max(2, min(8, max(1, eff_ppo_episodes // max(1, ep_per_upd))))
+            ppo_cfg = MaskablePPOConfig(
+                hidden_dim=hidden_dim,
+                total_episodes=eff_ppo_episodes,
+                episodes_per_update=ep_per_upd,
+                minibatch_size=256,
+                val_interval_updates=val_interval,
+                val_episodes=min(16, max(4, eff_ppo_episodes // 8)),
+                early_stop_patience=early_stop_patience if use_early_stop else 0,
+                early_stop_min_episodes=early_stop_min_episodes if use_early_stop else 0,
+                seed=seed,
+            )
+            trainer = MaskablePPOTrainer(env, ppo_cfg)
+            net, summary = trainer.train()
+            if disk_cache_path is not None:
+                try:
+                    _save_policy_to_disk_cache(net, disk_cache_path)
+                except Exception:
+                    pass
+
+        tmp_w = out_weights.with_name(f"{out_weights.stem}.tmp.{os.getpid()}.npz")
+        net.save_npz(tmp_w)
+        os.replace(tmp_w, out_weights)
+
+        meta_payload = {
+            "ok": True,
+            "elapsed_s": round(time.perf_counter() - t0, 3),
+            "obs_dim": int(env.obs_dim),
+            "num_actions": int(env.num_actions),
+            "hidden_dim": int(hidden_dim),
+            "summary": {
+                "episodes_trained": int(summary.get("episodes_trained", eff_ppo_episodes)),
+                "best_val_mean": float(summary.get("best_val_mean", 0.0)),
+                "final_val_mean": float(summary.get("final_val_mean", 0.0)),
+                "disk_cache_hit": bool(summary.get("disk_cache_hit", False)),
+                "stopped_early": bool(summary.get("stopped_early", False)),
+            },
+        }
+        tmp_m = out_meta.with_name(f"{out_meta.stem}.tmp.{os.getpid()}.json")
+        tmp_m.write_text(json.dumps(meta_payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_m, out_meta)
+    except Exception as exc:
+        try:
+            err_payload = {
+                "ok": False,
+                "error": str(exc),
+                "elapsed_s": round(time.perf_counter() - t0, 3),
+            }
+            tmp_m = out_meta.with_name(f"{out_meta.stem}.tmp.{os.getpid()}.json")
+            tmp_m.write_text(json.dumps(err_payload, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp_m, out_meta)
+        except Exception:
+            pass
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:
+                pass
+
+
+@dataclass
+class _AsyncPretrainJob:
+    """Handle for an in-flight or finished post-shop background PPO pretraining subprocess."""
+
+    job_id: str
+    signature: Tuple[Any, ...]
+    scenario_id: str
+    plan: str
+    p_idol_id: Optional[int]
+    target_week: int
+    target_turns: int
+    deck_ids: Tuple[int, ...]
+    hooks_sig: Tuple[Any, ...]
+    custs_sig: Tuple[Any, ...]
+    p_item_ids: Tuple[int, ...]
+    drink_ids: Tuple[int, ...]
+    ppo_episodes: int
+    ppo_hidden_dim: int
+    finisher_window: int
+    codec: GakumasActionCodec
+    encoder: GakumasFeatureEncoder
+    out_weights_path: Path
+    out_meta_path: Path
+    proc: Any
+    started_at: float
+
+
+_LIVE_PLANNERS: "weakref.WeakSet[LiveBattlePlanner]" = weakref.WeakSet()
+
+
+@atexit.register
+def _cleanup_all_live_planner_pretrain_jobs() -> None:
+    for planner in list(_LIVE_PLANNERS):
+        try:
+            planner.cancel_pretrain("atexit")
+        except Exception:
+            pass
 
 
 @dataclass
@@ -778,6 +1036,8 @@ class LiveBattlePlannerConfig:
     early_stop_patience: int = 3
     early_stop_min_episodes: int = 800
     policy_cache_dir: Optional[str] = "demo/cache/battle_policies"
+    async_pretrain_after_shop: bool = False
+    pretrain_join_timeout_s: float = 120.0
 
 
 class LiveBattlePlanner:
@@ -819,13 +1079,553 @@ class LiveBattlePlanner:
             Tuple[int, Tuple[int, ...], GakumasActionCodec, GakumasFeatureEncoder, PolicyValueNet, Dict[str, Any]],
         ] = {}
         self.banned_drink_ids: set[int] = set(_BANNED_DRINK_IDS)
+        self._pretrain_job: Optional[_AsyncPretrainJob] = None
+        self._last_train_cache_hit: Any = None
+        _LIVE_PLANNERS.add(self)
 
     def set_banned_drink_ids(self, drink_ids: Optional[Sequence[int]]) -> None:
         self.banned_drink_ids = {int(x) for x in (drink_ids or ())}
 
     def close(self) -> None:
+        self.cancel_pretrain("close")
         if self._owns_db:
             self.db.close()
+
+    def _cleanup_pretrain_files(self, job: _AsyncPretrainJob) -> None:
+        for p in (job.out_weights_path, job.out_meta_path):
+            try:
+                if p.exists():
+                    p.unlink()
+            except OSError:
+                pass
+            try:
+                for tmp_p in p.parent.glob(f"{p.stem}.tmp.*"):
+                    tmp_p.unlink()
+            except OSError:
+                pass
+
+    def cancel_pretrain(self, reason: str = "") -> bool:
+        """Terminate any active/finished background pretrain subprocess and remove temp IPC files."""
+        job = self._pretrain_job
+        if job is None:
+            return False
+        self._pretrain_job = None
+        proc = job.proc
+        was_alive = False
+        if proc is not None:
+            try:
+                was_alive = bool(proc.is_alive())
+                if was_alive:
+                    proc.terminate()
+                    proc.join(timeout=2.0)
+                    if proc.is_alive():
+                        proc.kill()
+                        proc.join(timeout=1.0)
+                else:
+                    proc.join(timeout=0.5)
+            except Exception as exc:
+                logger.debug("Ignoring error stopping pretrain subprocess: %s", exc)
+        self._cleanup_pretrain_files(job)
+        if was_alive or reason:
+            logger.info(
+                "Cancelled async PPO pretrain (job=%s, target=W%d/%dT, alive=%s, reason=%s).",
+                job.job_id,
+                job.target_week,
+                job.target_turns,
+                was_alive,
+                reason or "manual",
+            )
+        return True
+
+    def get_pretrain_status(self) -> Dict[str, Any]:
+        """Return non-blocking status snapshot of the post-shop async pretrain job."""
+        job = self._pretrain_job
+        if job is None:
+            return {"status": "idle"}
+        elapsed = round(max(0.0, time.perf_counter() - job.started_at), 2)
+        alive = False
+        pid = None
+        try:
+            pid = job.proc.pid if job.proc is not None else None
+            alive = bool(job.proc is not None and job.proc.is_alive())
+        except Exception:
+            alive = False
+        if alive:
+            status = "running"
+        elif job.out_meta_path.is_file():
+            try:
+                meta = json.loads(job.out_meta_path.read_text(encoding="utf-8"))
+                status = "ready" if (meta.get("ok") and job.out_weights_path.is_file()) else "failed"
+            except Exception:
+                status = "failed"
+        else:
+            status = "failed"
+        return {
+            "status": status,
+            "job_id": job.job_id,
+            "pid": pid,
+            "target_week": job.target_week,
+            "target_turns": job.target_turns,
+            "deck_count": len(job.deck_ids),
+            "drink_ids": list(job.drink_ids),
+            "ppo_episodes": job.ppo_episodes,
+            "elapsed_s": elapsed,
+        }
+
+    def start_async_pretrain(
+        self,
+        obs: ScreenObservation,
+        tracker: Any,
+        *,
+        target_week: int,
+        target_turns: int,
+        stage_name: Optional[str] = None,
+        extra_drink_ids: Optional[Sequence[int]] = None,
+    ) -> bool:
+        """Spawn an independent background subprocess to pretrain PPO right after exiting a pre-battle shop."""
+        if not self.cfg.async_pretrain_after_shop:
+            return False
+
+        deck_ids = [int(cid) for cid in (getattr(tracker, "produce_deck", []) or []) if int(cid or 0) > 0]
+        p_idol_id = getattr(tracker, "p_idol_id", None)
+        if not deck_ids and p_idol_id is None:
+            return False
+
+        t_turns = max(1, int(target_turns))
+        t_week = max(1, int(target_week))
+        plan_l = str(obs.plan or getattr(tracker, "plan", "") or "logic").strip().lower()
+        scenario_id = str(obs.scenario_id or getattr(tracker, "scenario_id", "") or "hif_honsen")
+
+        p_row = self.db.get_p_idol_by_id(p_idol_id) if p_idol_id else None
+        idol_name = f"[{p_row['title']}] {p_row['idol_name']}" if p_row else "秦谷 美鈴"
+
+        from demo.core.idol_guides import get_default_idol_stats
+
+        dflt_battle_stats = get_default_idol_stats(p_idol_id, db=self.db, high=2600, mid=1900, low=1400)
+        obs_stats = obs.idol_stats or {}
+        tr_stats = getattr(tracker, "idol_stats", None) or {}
+        if max((int(v or 0) for v in obs_stats.values()), default=0) > 300:
+            raw_s = obs_stats
+        elif max((int(v or 0) for v in tr_stats.values()), default=0) > 300:
+            raw_s = tr_stats
+        elif scenario_id in ("hif_honsen", "hif"):
+            raw_s = dflt_battle_stats
+        else:
+            raw_s = obs_stats
+        clamped_stats = {
+            k: min(3200, max(0, int(v or 0)))
+            for k, v in raw_s.items()
+        } or None
+
+        # Collect held drinks visible on shop tray + any just-confirmed shop purchases (filtered for banned drinks).
+        cap_drinks = 4 if scenario_id in ("hif_honsen", "hif") else 3
+        drink_ids: List[int] = []
+        for d in (obs.drinks or ()):
+            did = int(getattr(d, "drink_id", 0) or 0)
+            if did <= 0:
+                continue
+            if _is_banned_drink(
+                did,
+                getattr(d, "name", ""),
+                getattr(d, "dsl_summary", ""),
+                banned_ids=self.banned_drink_ids,
+            ):
+                continue
+            if self.db.get_drink_by_id(did) is not None and len(drink_ids) < cap_drinks:
+                drink_ids.append(did)
+        if extra_drink_ids:
+            existing_set = set(drink_ids)
+            for raw_did in extra_drink_ids:
+                did = int(raw_did or 0)
+                if did <= 0 or did in existing_set or len(drink_ids) >= cap_drinks:
+                    continue
+                d_row = self.db.get_drink_by_id(did)
+                if d_row is None:
+                    continue
+                if _is_banned_drink(
+                    did,
+                    str(d_row.get("name") or ""),
+                    str(d_row.get("description") or ""),
+                    banned_ids=self.banned_drink_ids,
+                ):
+                    continue
+                drink_ids.append(did)
+                existing_set.add(did)
+
+        max_stam = max(1, int(obs.max_stamina or getattr(tracker, "max_stamina", 0) or 44))
+        # H.I.F R1 & R2 start at full HP (or current stamina if higher)
+        start_stam = max_stam if scenario_id in ("hif_honsen", "hif") else max(1, int(obs.stamina or max_stam))
+
+        equipped_p_items = [dict(it) for it in (getattr(tracker, "equipped_p_items", None) or ()) if isinstance(it, dict)]
+        card_hooks = {
+            int(k): dict(v)
+            for k, v in (getattr(tracker, "card_memory_hooks", None) or {}).items()
+            if isinstance(v, dict)
+        }
+        card_custs = {
+            int(k): dict(v)
+            for k, v in (getattr(tracker, "card_customizations", None) or {}).items()
+            if isinstance(v, dict)
+        }
+        mem_passives = [dict(p) for p in (getattr(tracker, "memory_passives", None) or ()) if isinstance(p, dict)]
+
+        pre_stage_name = stage_name or f"Week {t_week} (Async Pretrain)"
+        pre_battle_cfg = build_live_battle_config(
+            db=self.db,
+            deck_card_ids=deck_ids,
+            equipped_p_items=equipped_p_items or None,
+            drinks=drink_ids,
+            idol_stats=clamped_stats,
+            stamina=start_stam,
+            max_stamina=max_stam,
+            total_turns=t_turns,
+            week=t_week,
+            buffs=None,
+            p_idol_id=p_idol_id,
+            idol_name=idol_name,
+            plan=plan_l,
+            card_memory_hooks=card_hooks,
+            card_customizations=card_custs,
+            memory_passives=mem_passives,
+            stage_name=pre_stage_name,
+            scenario_id=scenario_id,
+            initial_genki=0,
+            live_top_multiplier=None,
+            skip_start_of_stage_stat_items=False,
+        )
+
+        finisher_window = (
+            max(1, int(self.cfg.finisher_hold_min_turns_remaining) - 1)
+            if self.cfg.prefer_double_effect_before_finisher
+            else 0
+        )
+        eff_ppo_episodes = int(self.cfg.ppo_episodes)
+        if t_turns <= 2:
+            eff_ppo_episodes = min(eff_ppo_episodes, 256 if t_turns == 1 else 512)
+        hooks_sig = tuple(
+            sorted((str(k), tuple(sorted(v.items()))) for k, v in card_hooks.items())
+        )
+        custs_sig = tuple(
+            sorted((str(k), json.dumps(v, sort_keys=True)) for k, v in card_custs.items())
+        )
+        p_item_ids = tuple(it.item_id for it in pre_battle_cfg.p_items)
+        pre_drink_ids = tuple(d.drink_id for d in pre_battle_cfg.drinks)
+        pretrain_sig = (
+            scenario_id,
+            plan_l,
+            p_idol_id,
+            t_week,
+            t_turns,
+            tuple(deck_ids),
+            hooks_sig,
+            custs_sig,
+            p_item_ids,
+            pre_drink_ids,
+            eff_ppo_episodes,
+            int(self.cfg.ppo_hidden_dim),
+            int(self.cfg.finisher_hold_min_turns_remaining),
+            bool(self.cfg.prefer_double_effect_before_finisher),
+        )
+
+        # Idempotent guard: if an identical pretrain job is already running or ready, keep it untouched.
+        existing = self._pretrain_job
+        if existing is not None and existing.signature == pretrain_sig:
+            st = self.get_pretrain_status().get("status")
+            if st in ("running", "ready"):
+                return False
+
+        self.cancel_pretrain("superseded")
+
+        pre_codec = GakumasActionCodec(
+            pre_battle_cfg,
+            db=self.db,
+            finisher_play_max_turns_remaining=finisher_window,
+            include_basic_padding=True,
+        )
+        pre_encoder = GakumasFeatureEncoder(pre_codec)
+
+        use_early_stop = (
+            self.cfg.early_stop_patience > 0
+            and self.cfg.early_stop_min_episodes > 0
+            and eff_ppo_episodes >= self.cfg.early_stop_min_episodes
+        )
+        pre_cache_key = (
+            scenario_id,
+            plan_l,
+            p_idol_id,
+            t_week,
+            t_turns,
+            tuple(deck_ids),
+            hooks_sig,
+            custs_sig,
+            p_item_ids,
+            (
+                pre_battle_cfg.initial_good_impression,
+                pre_battle_cfg.initial_motivation,
+                pre_battle_cfg.initial_good_condition,
+                pre_battle_cfg.initial_concentration,
+            ),
+            pre_drink_ids,
+            tuple(sorted(pre_battle_cfg.idol_stats.items())),
+            eff_ppo_episodes,
+            int(self.cfg.ppo_hidden_dim),
+            int(self.cfg.finisher_hold_min_turns_remaining),
+            bool(self.cfg.prefer_double_effect_before_finisher),
+        )
+        disk_cache_path = _build_policy_disk_cache_path(
+            self.cfg.policy_cache_dir,
+            pre_cache_key,
+            eff_ppo_episodes=eff_ppo_episodes,
+            use_early_stop=use_early_stop,
+            early_stop_patience=int(self.cfg.early_stop_patience),
+            early_stop_min_episodes=int(self.cfg.early_stop_min_episodes),
+        )
+
+        job_id = f"w{t_week}_{t_turns}t_{uuid.uuid4().hex[:8]}"
+        tmp_dir = (
+            Path(self.cfg.policy_cache_dir) / "_pretrain_tmp"
+            if self.cfg.policy_cache_dir
+            else Path(tempfile.gettempdir()) / "gakumas_pretrain"
+        )
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        out_weights_path = tmp_dir / f"{job_id}.npz"
+        out_meta_path = tmp_dir / f"{job_id}.json"
+
+        raw_db_path = getattr(self.db, "raw_path", "gakumas_library.db")
+        db_path_str = (
+            str(raw_db_path)
+            if str(raw_db_path).startswith("file:")
+            else str(Path(str(raw_db_path)).resolve())
+        )
+
+        job_spec: Dict[str, Any] = {
+            "db_path": db_path_str,
+            "out_weights_path": str(out_weights_path),
+            "out_meta_path": str(out_meta_path),
+            "disk_cache_path": str(disk_cache_path) if disk_cache_path is not None else None,
+            "deck_ids": list(deck_ids),
+            "equipped_p_items": equipped_p_items or None,
+            "drink_ids": list(pre_drink_ids),
+            "idol_stats": clamped_stats,
+            "stamina": int(start_stam),
+            "max_stamina": int(max_stam),
+            "total_turns": int(t_turns),
+            "week": int(t_week),
+            "p_idol_id": p_idol_id,
+            "idol_name": idol_name,
+            "plan": plan_l,
+            "card_memory_hooks": card_hooks,
+            "card_customizations": card_custs,
+            "memory_passives": mem_passives,
+            "stage_name": pre_stage_name,
+            "scenario_id": scenario_id,
+            "finisher_window": int(finisher_window),
+            "ppo_episodes": int(eff_ppo_episodes),
+            "ppo_hidden_dim": int(self.cfg.ppo_hidden_dim),
+            "ppo_episodes_per_update": int(self.cfg.ppo_episodes_per_update),
+            "use_early_stop": bool(use_early_stop),
+            "early_stop_patience": int(self.cfg.early_stop_patience),
+            "early_stop_min_episodes": int(self.cfg.early_stop_min_episodes),
+            "seed": int(self.cfg.seed),
+        }
+
+        ctx = multiprocessing.get_context("spawn")
+        proc = ctx.Process(
+            target=_ppo_pretrain_worker,
+            args=(job_spec,),
+            name=f"gakumas-ppo-pretrain-W{t_week}",
+            daemon=True,
+        )
+        started_at = time.perf_counter()
+        proc.start()
+
+        self._pretrain_job = _AsyncPretrainJob(
+            job_id=job_id,
+            signature=pretrain_sig,
+            scenario_id=scenario_id,
+            plan=plan_l,
+            p_idol_id=p_idol_id,
+            target_week=t_week,
+            target_turns=t_turns,
+            deck_ids=tuple(deck_ids),
+            hooks_sig=hooks_sig,
+            custs_sig=custs_sig,
+            p_item_ids=p_item_ids,
+            drink_ids=pre_drink_ids,
+            ppo_episodes=eff_ppo_episodes,
+            ppo_hidden_dim=int(self.cfg.ppo_hidden_dim),
+            finisher_window=int(finisher_window),
+            codec=pre_codec,
+            encoder=pre_encoder,
+            out_weights_path=out_weights_path,
+            out_meta_path=out_meta_path,
+            proc=proc,
+            started_at=started_at,
+        )
+        logger.info(
+            "Started async PPO pretrain subprocess (job=%s, pid=%s, target=W%d/%dT, deckN=%d, drinks=%s, eps=%d).",
+            job_id,
+            proc.pid,
+            t_week,
+            t_turns,
+            len(deck_ids),
+            list(pre_drink_ids),
+            eff_ppo_episodes,
+        )
+        return True
+
+    def _is_pretrain_compatible(
+        self,
+        job: _AsyncPretrainJob,
+        *,
+        scenario_id: str,
+        plan: str,
+        p_idol_id: Optional[int],
+        total_turns: int,
+        deck_ids: Sequence[int],
+        hooks_sig: Tuple[Any, ...],
+        custs_sig: Tuple[Any, ...],
+        live_codec: GakumasActionCodec,
+        eff_ppo_episodes: int,
+        finisher_window: int,
+    ) -> Tuple[bool, str]:
+        """Relaxed compatibility check allowing minor buff/stat/multiplier/drink-order differences."""
+        if job.scenario_id != scenario_id or job.plan != plan or job.p_idol_id != p_idol_id:
+            return False, f"context_mismatch({job.scenario_id}/{job.plan}/{job.p_idol_id}!={scenario_id}/{plan}/{p_idol_id})"
+        if total_turns > job.target_turns or (job.target_turns - total_turns) > 1:
+            return False, f"turns_mismatch(pre={job.target_turns},live={total_turns})"
+        if job.ppo_hidden_dim != int(self.cfg.ppo_hidden_dim) or job.finisher_window != int(finisher_window):
+            return False, "hyperparam_mismatch"
+        if job.ppo_episodes < eff_ppo_episodes:
+            return False, f"episodes_short(pre={job.ppo_episodes}<live={eff_ppo_episodes})"
+        if job.hooks_sig != hooks_sig or job.custs_sig != custs_sig:
+            return False, "hooks_or_customizations_changed"
+
+        pre_card_set = set(job.codec.card_slots)
+        live_card_set = set(live_codec.card_slots)
+        missing_cards = live_card_set - pre_card_set
+        if missing_cards:
+            return False, f"missing_cards={sorted(c[0] for c in missing_cards)}"
+        if abs(len(job.deck_ids) - len(deck_ids)) > 1:
+            return False, f"deck_size_changed(pre={len(job.deck_ids)},live={len(deck_ids)})"
+
+        pre_drink_set = set(job.codec.drink_slots)
+        live_drink_set = set(live_codec.drink_slots)
+        missing_drinks = live_drink_set - pre_drink_set
+        if missing_drinks:
+            return False, f"missing_drinks={sorted(missing_drinks)}"
+
+        if job.codec.card_slots == live_codec.card_slots and job.codec.drink_slots == live_codec.drink_slots:
+            return True, "exact"
+        return True, "superset"
+
+    def _try_consume_pretrain(
+        self,
+        *,
+        scenario_id: str,
+        plan: str,
+        p_idol_id: Optional[int],
+        total_turns: int,
+        deck_ids: Sequence[int],
+        hooks_sig: Tuple[Any, ...],
+        custs_sig: Tuple[Any, ...],
+        live_codec: GakumasActionCodec,
+        eff_ppo_episodes: int,
+        finisher_window: int,
+    ) -> Optional[Tuple[GakumasActionCodec, GakumasFeatureEncoder, PolicyValueNet, Dict[str, Any], str]]:
+        """Consume a compatible background pretrain policy (waiting if still in-flight, or cancelling if incompatible)."""
+        job = self._pretrain_job
+        if job is None:
+            return None
+
+        ok, compat_reason = self._is_pretrain_compatible(
+            job,
+            scenario_id=scenario_id,
+            plan=plan,
+            p_idol_id=p_idol_id,
+            total_turns=total_turns,
+            deck_ids=deck_ids,
+            hooks_sig=hooks_sig,
+            custs_sig=custs_sig,
+            live_codec=live_codec,
+            eff_ppo_episodes=eff_ppo_episodes,
+            finisher_window=finisher_window,
+        )
+        if not ok:
+            logger.info(
+                "Async PPO pretrain (job=%s) incompatible with live Turn 1 (%s); cancelling and retraining synchronously.",
+                job.job_id,
+                compat_reason,
+            )
+            self.cancel_pretrain(f"incompatible:{compat_reason}")
+            return None
+
+        wait_s = 0.0
+        if job.proc is not None and job.proc.is_alive():
+            t_wait = time.perf_counter()
+            logger.info(
+                "Waiting for in-flight async PPO pretrain (job=%s, pid=%s, elapsed=%.1fs, compat=%s)...",
+                job.job_id,
+                job.proc.pid,
+                t_wait - job.started_at,
+                compat_reason,
+            )
+            job.proc.join(timeout=max(1.0, float(self.cfg.pretrain_join_timeout_s)))
+            wait_s = time.perf_counter() - t_wait
+            if job.proc.is_alive():
+                logger.warning(
+                    "Async PPO pretrain (job=%s) timed out after %.1fs wait; terminating and falling back to sync train.",
+                    job.job_id,
+                    wait_s,
+                )
+                self.cancel_pretrain("join_timeout")
+                return None
+        elif job.proc is not None:
+            try:
+                job.proc.join(timeout=0.5)
+            except Exception:
+                pass
+
+        loaded_res: Optional[Tuple[GakumasActionCodec, GakumasFeatureEncoder, PolicyValueNet, Dict[str, Any], str]] = None
+        try:
+            if job.out_meta_path.is_file() and job.out_weights_path.is_file():
+                meta = json.loads(job.out_meta_path.read_text(encoding="utf-8"))
+                if meta.get("ok"):
+                    cand_net = PolicyValueNet.load_npz(job.out_weights_path)
+                    if (
+                        cand_net.obs_dim == job.encoder.obs_dim
+                        and cand_net.num_actions == job.codec.num_actions
+                        and cand_net.hidden_dim == job.ppo_hidden_dim
+                    ):
+                        summary = dict(meta.get("summary") or {})
+                        summary["async_pretrain"] = True
+                        summary["async_pretrain_compat"] = compat_reason
+                        summary["async_pretrain_wait_s"] = round(wait_s, 3)
+                        summary["async_pretrain_elapsed_s"] = float(meta.get("elapsed_s", 0.0))
+                        tag = "async_pretrain_wait" if wait_s > 0.1 else "async_pretrain"
+                        logger.info(
+                            "Reusing async pre-trained PPO policy (job=%s, compat=%s, wait=%.2fs, trainElapsed=%.1fs, eps=%d, bestVal=%.0f).",
+                            job.job_id,
+                            compat_reason,
+                            wait_s,
+                            float(meta.get("elapsed_s", 0.0)),
+                            int(summary.get("episodes_trained", job.ppo_episodes)),
+                            float(summary.get("best_val_mean", 0.0)),
+                        )
+                        loaded_res = (job.codec, job.encoder, cand_net, summary, tag)
+                else:
+                    logger.warning(
+                        "Async PPO pretrain (job=%s) failed in worker: %s",
+                        job.job_id,
+                        meta.get("error", "unknown"),
+                    )
+        except Exception as exc:
+            logger.warning("Failed loading async PPO pretrain result (job=%s): %s", job.job_id, exc)
+        finally:
+            self._pretrain_job = None
+            self._cleanup_pretrain_files(job)
+
+        return loaded_res
 
     def reset_battle(self) -> None:
         """Clear cached per-stage battle simulator/model when exiting battle."""
@@ -1026,6 +1826,8 @@ class LiveBattlePlanner:
 
         if cached_policy is not None:
             codec, encoder, net, summary = cached_policy
+            if self._pretrain_job is not None:
+                self.cancel_pretrain("memory_cache_hit")
         else:
             env = GakumasBattleEnv(
                 self._battle_cfg,
@@ -1041,32 +1843,26 @@ class LiveBattlePlanner:
                 and self.cfg.early_stop_min_episodes > 0
                 and eff_ppo_episodes >= self.cfg.early_stop_min_episodes
             )
-            disk_cache_path: Optional[Path] = None
+            disk_cache_path = _build_policy_disk_cache_path(
+                self.cfg.policy_cache_dir,
+                cache_key,
+                eff_ppo_episodes=eff_ppo_episodes,
+                use_early_stop=use_early_stop,
+                early_stop_patience=int(self.cfg.early_stop_patience),
+                early_stop_min_episodes=int(self.cfg.early_stop_min_episodes),
+            )
             loaded_net: Optional[PolicyValueNet] = None
-            if self.cfg.policy_cache_dir and eff_ppo_episodes >= 256:
-                disk_payload = json.dumps(
-                    {
-                        "v": _POLICY_DISK_CACHE_VERSION,
-                        "key": cache_key,
-                        "patience": int(self.cfg.early_stop_patience) if use_early_stop else 0,
-                        "min_ep": int(self.cfg.early_stop_min_episodes) if use_early_stop else 0,
-                    },
-                    sort_keys=True,
-                    default=str,
-                )
-                cache_hash = hashlib.sha256(disk_payload.encode("utf-8")).hexdigest()[:24]
-                disk_cache_path = Path(self.cfg.policy_cache_dir) / f"{cache_hash}.npz"
-                if disk_cache_path.is_file():
-                    try:
-                        cand_net = PolicyValueNet.load_npz(disk_cache_path)
-                        if (
-                            cand_net.obs_dim == env.obs_dim
-                            and cand_net.num_actions == env.num_actions
-                            and cand_net.hidden_dim == self.cfg.ppo_hidden_dim
-                        ):
-                            loaded_net = cand_net
-                    except Exception:
-                        loaded_net = None
+            if disk_cache_path is not None and disk_cache_path.is_file():
+                try:
+                    cand_net = PolicyValueNet.load_npz(disk_cache_path)
+                    if (
+                        cand_net.obs_dim == env.obs_dim
+                        and cand_net.num_actions == env.num_actions
+                        and cand_net.hidden_dim == self.cfg.ppo_hidden_dim
+                    ):
+                        loaded_net = cand_net
+                except Exception:
+                    loaded_net = None
 
             if loaded_net is not None:
                 net = loaded_net
@@ -1077,40 +1873,44 @@ class LiveBattlePlanner:
                     "disk_cache_hit": True,
                 }
                 cache_hit = "disk"
+                if self._pretrain_job is not None:
+                    self.cancel_pretrain("disk_cache_hit")
             else:
-                ep_per_upd = min(self.cfg.ppo_episodes_per_update, max(1, eff_ppo_episodes))
-                val_interval = max(2, min(8, max(1, eff_ppo_episodes // max(1, ep_per_upd))))
-                ppo_cfg = MaskablePPOConfig(
-                    hidden_dim=self.cfg.ppo_hidden_dim,
-                    total_episodes=eff_ppo_episodes,
-                    episodes_per_update=ep_per_upd,
-                    minibatch_size=256,
-                    val_interval_updates=val_interval,
-                    val_episodes=min(16, max(4, eff_ppo_episodes // 8)),
-                    early_stop_patience=int(self.cfg.early_stop_patience) if use_early_stop else 0,
-                    early_stop_min_episodes=int(self.cfg.early_stop_min_episodes) if use_early_stop else 0,
-                    seed=self.cfg.seed,
+                pre_consumed = self._try_consume_pretrain(
+                    scenario_id=str(obs.scenario_id or ""),
+                    plan=str(obs.plan or "").lower(),
+                    p_idol_id=p_idol_id,
+                    total_turns=total_turns,
+                    deck_ids=deck_ids,
+                    hooks_sig=hooks_sig,
+                    custs_sig=custs_sig,
+                    live_codec=codec,
+                    eff_ppo_episodes=eff_ppo_episodes,
+                    finisher_window=finisher_window,
                 )
-                trainer = MaskablePPOTrainer(env, ppo_cfg)
-                net, summary = trainer.train()
-                if disk_cache_path is not None:
-                    try:
-                        disk_cache_path.parent.mkdir(parents=True, exist_ok=True)
-                        tmp_path = disk_cache_path.with_suffix(".tmp.npz")
-                        net.save_npz(tmp_path)
-                        tmp_path.replace(disk_cache_path)
-                        npz_files = sorted(
-                            (p for p in disk_cache_path.parent.glob("*.npz") if not p.name.endswith(".tmp.npz")),
-                            key=lambda p: p.stat().st_mtime,
-                        )
-                        while len(npz_files) > _MAX_POLICY_DISK_CACHE_FILES:
-                            oldest = npz_files.pop(0)
-                            try:
-                                oldest.unlink()
-                            except OSError:
-                                break
-                    except Exception as cache_err:
-                        logger.debug("Failed saving battle policy cache %s: %s", disk_cache_path, cache_err)
+                if pre_consumed is not None:
+                    codec, encoder, net, summary, cache_hit = pre_consumed
+                else:
+                    ep_per_upd = min(self.cfg.ppo_episodes_per_update, max(1, eff_ppo_episodes))
+                    val_interval = max(2, min(8, max(1, eff_ppo_episodes // max(1, ep_per_upd))))
+                    ppo_cfg = MaskablePPOConfig(
+                        hidden_dim=self.cfg.ppo_hidden_dim,
+                        total_episodes=eff_ppo_episodes,
+                        episodes_per_update=ep_per_upd,
+                        minibatch_size=256,
+                        val_interval_updates=val_interval,
+                        val_episodes=min(16, max(4, eff_ppo_episodes // 8)),
+                        early_stop_patience=int(self.cfg.early_stop_patience) if use_early_stop else 0,
+                        early_stop_min_episodes=int(self.cfg.early_stop_min_episodes) if use_early_stop else 0,
+                        seed=self.cfg.seed,
+                    )
+                    trainer = MaskablePPOTrainer(env, ppo_cfg)
+                    net, summary = trainer.train()
+                    if disk_cache_path is not None:
+                        try:
+                            _save_policy_to_disk_cache(net, disk_cache_path)
+                        except Exception as cache_err:
+                            logger.debug("Failed saving battle policy cache %s: %s", disk_cache_path, cache_err)
 
             self._trained_policy_cache[cache_key] = (codec, encoder, net, summary)
 
@@ -1126,6 +1926,7 @@ class LiveBattlePlanner:
                     summary,
                 )
 
+        self._last_train_cache_hit = cache_hit
         logger.info(
             "Trained battle PPO+ISMCTS policy (W%s, turns=%d, deckN=%d, p_items=%d, stats=%s, eps=%d, bestVal=%.0f, finalVal=%.0f, cacheHit=%s).",
             obs.week,
@@ -1484,15 +2285,23 @@ class LiveBattlePlanner:
             stage_gc_item = next(
                 (
                     it for it in (sim.config.p_items or ())
-                    if it.mode == "stage" and int(getattr(it, "trigger_every_n_gc_cards", 0) or 0) > 0
+                    if it.mode == "stage"
+                    and (
+                        int(getattr(it, "trigger_every_n_gc_cards", 0) or 0) > 0
+                        or it.item_id in (9139, 424, 425)
+                    )
                 ),
                 None,
             )
             if stage_gc_item is not None:
-                n_req = int(stage_gc_item.trigger_every_n_gc_cards)
+                n_req = int(getattr(stage_gc_item, "trigger_every_n_gc_cards", 0) or 4)
                 if 1 <= rem_cnt <= n_req:
-                    cur_c = int(sim.p_item_sense_gc_counters.get(stage_gc_item.item_id, 0) or 0)
-                    sim.p_item_sense_gc_counters[stage_gc_item.item_id] = (cur_c // n_req) * n_req + (n_req - rem_cnt)
+                    iid = int(stage_gc_item.item_id)
+                    cur_c = int(sim.card_effect_counters.get(-iid, sim.p_item_sense_gc_counters.get(iid, 0)) or 0)
+                    synced_c = (cur_c // n_req) * n_req + (n_req - rem_cnt)
+                    sim.p_item_sense_gc_counters[iid] = synced_c
+                    if -iid in sim.card_effect_counters or iid in (9139, 424, 425):
+                        sim.card_effect_counters[-iid] = synced_c
             stage_mot_item = next(
                 (
                     it for it in (sim.config.p_items or ())

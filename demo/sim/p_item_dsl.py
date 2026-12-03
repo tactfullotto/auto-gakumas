@@ -36,6 +36,7 @@ class _ParsedBody:
     limit: Optional[int] = None
     ttl: Optional[int] = None
     delay: Optional[int] = None
+    group: Optional[int] = None
 
 
 def _tokenize(src: str) -> List[_Token]:
@@ -148,6 +149,7 @@ class _PItemDSLParser:
         limit_val: Optional[int] = None
         ttl_val: Optional[int] = None
         delay_val: Optional[int] = None
+        group_val: Optional[int] = None
 
         while self._peek().kind != "RBRACE":
             while self._peek().kind == "SEMI":
@@ -178,7 +180,8 @@ class _PItemDSLParser:
                     ttl_val = dval
                 elif dname == "delay":
                     delay_val = dval
-                # group:<int> is intentionally ignored
+                elif dname == "group":
+                    group_val = dval
                 continue
             if tok.kind == "IDENT":
                 if (
@@ -216,6 +219,7 @@ class _PItemDSLParser:
             limit=limit_val,
             ttl=ttl_val,
             delay=delay_val,
+            group=group_val,
         )
 
     def _parse_signed_int(self) -> int:
@@ -235,10 +239,12 @@ class _PItemDSLParser:
         outer_limit: Optional[int] = None,
         outer_ttl: Optional[int] = None,
         outer_delay: Optional[int] = None,
+        outer_group: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         eff_limit = body.limit if body.limit is not None else outer_limit
         eff_ttl = body.ttl if body.ttl is not None else outer_ttl
         eff_delay = body.delay if body.delay is not None else outer_delay
+        eff_group = body.group if body.group is not None else (outer_group if outer_group is not None else 0)
 
         if len(body.seq) == 1 and body.seq[0][0] == "if" and not body.nested_triggers:
             cond, inner = body.seq[0][1]
@@ -249,6 +255,7 @@ class _PItemDSLParser:
                 outer_limit=eff_limit,
                 outer_ttl=eff_ttl,
                 outer_delay=eff_delay,
+                outer_group=eff_group,
             )
 
         if_indices = [i for i, item in enumerate(body.seq) if item[0] == "if"]
@@ -262,6 +269,7 @@ class _PItemDSLParser:
                     "limit": eff_limit,
                     "ttl": eff_ttl,
                     "delay": eff_delay,
+                    "group": int(eff_group),
                     "counts_as_p_item_trigger": True,
                 }
             ]
@@ -282,6 +290,7 @@ class _PItemDSLParser:
                 "limit": None,
                 "ttl": eff_ttl,
                 "delay": eff_delay,
+                "group": int(eff_group),
                 "counts_as_p_item_trigger": False,
             }
             second_trigs = self._compile_trigger_body(
@@ -291,6 +300,7 @@ class _PItemDSLParser:
                 outer_limit=eff_limit,
                 outer_ttl=eff_ttl,
                 outer_delay=eff_delay,
+                outer_group=eff_group,
             )
             return [first_trig, *second_trigs]
 
@@ -312,14 +322,32 @@ class _PItemDSLParser:
                 "limit": eff_limit,
                 "ttl": eff_ttl,
                 "delay": eff_delay,
+                "group": int(eff_group),
                 "counts_as_p_item_trigger": True,
             }
         ]
 
-    def _compile_inline_if(self, cond: Dict[str, Any], body: _ParsedBody) -> List[Dict[str, Any]]:
+    def _compile_inline_if(
+        self,
+        cond: Dict[str, Any],
+        body: _ParsedBody,
+        *,
+        outer_limit: Optional[int] = None,
+        outer_ttl: Optional[int] = None,
+        outer_delay: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        eff_limit = body.limit if body.limit is not None else outer_limit
+        eff_ttl = body.ttl if body.ttl is not None else outer_ttl
+        eff_delay = body.delay if body.delay is not None else outer_delay
         if len(body.seq) == 1 and body.seq[0][0] == "if" and not body.nested_triggers:
             cond2, inner2 = body.seq[0][1]
-            return self._compile_inline_if({"type": "binary", "op": "&", "left": cond, "right": cond2}, inner2)
+            return self._compile_inline_if(
+                {"type": "binary", "op": "&", "left": cond, "right": cond2},
+                inner2,
+                outer_limit=eff_limit,
+                outer_ttl=eff_ttl,
+                outer_delay=eff_delay,
+            )
         actions: List[Dict[str, Any]] = []
         effects: List[Dict[str, Any]] = []
         for kind, val in body.seq:
@@ -329,7 +357,14 @@ class _PItemDSLParser:
                 c2, i2 = val
                 effects.extend(self._compile_inline_if(c2, i2))
         effects.extend(body.nested_triggers)
-        return [{"conditions": [cond], "actions": actions, "effects": effects}]
+        blk: Dict[str, Any] = {"conditions": [cond], "actions": actions, "effects": effects}
+        if eff_limit is not None:
+            blk["limit"] = eff_limit
+        if eff_ttl is not None:
+            blk["ttl"] = eff_ttl
+        if eff_delay is not None:
+            blk["delay"] = eff_delay
+        return [blk]
 
     def _parse_expr(self) -> Dict[str, Any]:
         return self._parse_or()
@@ -1421,14 +1456,11 @@ def build_sense_dsl_p_item_configs() -> Dict[int, "PItemConfig"]:
 
 _UNSUPPORTED_STAGE_DSL_TOKENS = frozenset({
     "fullPowerChargeIncreased",
-    "staminaDecreased",
     "stanceChanged",
-    "addCardToHand",
     "setEnthusiasmBonus",
     "isFullPower",
     "isPreservation",
     "isStrength",
-    "parentPhase",
     "preservation2",
     "stanceChangedTimes",
     "strengthTimes",

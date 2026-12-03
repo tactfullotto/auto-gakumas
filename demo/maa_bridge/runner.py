@@ -357,9 +357,14 @@ class GakumasRunner:
         return True
 
     def stop(self) -> None:
-        """Stop runner, persist checkpoint if configured, and disconnect controller cleanly."""
+        """Stop runner, cancel any background PPO pretrain, persist checkpoint, and disconnect controller cleanly."""
         self.state = RunnerState.STOPPED
         self._watchdog_stop_evt.set()
+        if hasattr(self.agent, "cancel_pretrain"):
+            try:
+                self.agent.cancel_pretrain("runner_stop")
+            except Exception as e:
+                logger.warning("Error cancelling async pretrain during runner stop: %s", e)
         if self._watchdog_thread is not None and self._watchdog_thread.is_alive():
             self._watchdog_thread.join(timeout=3.0)
         self.save_checkpoint()
