@@ -781,7 +781,7 @@ def test_sense_62_idols_batch_sim_and_rl_encoder():
             ).fetchall()
         ]
         assert len(pids) == 62
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 157
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 158
 
         for pid in pids:
             sig = IDOL_SIGNATURE_START_CARD[pid]

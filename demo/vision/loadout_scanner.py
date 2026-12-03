@@ -17,6 +17,7 @@ import numpy as np
 from demo.core.db import GakumasDB
 from demo.maa_bridge.base_controller import BaseController
 from demo.vision.live_adb_recognizer import LiveScreenRecognizer, _clean_ocr_text, detect_modal_back_button_xy
+from demo.vision.logic_p_item_defs import LOGIC_KNOWN_P_ITEM_DEFS, match_logic_p_item_by_body
 from demo.vision.non_pidol_p_item_defs import NON_PIDOL_KNOWN_P_ITEM_DEFS
 from demo.vision.sense_p_item_defs import SENSE_KNOWN_P_ITEM_DEFS, match_sense_p_item_by_body
 from demo.vision.win_ocr import get_win_ocr
@@ -795,6 +796,7 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
     },
 ]
 KNOWN_P_ITEM_DEFS.extend(SENSE_KNOWN_P_ITEM_DEFS)
+KNOWN_P_ITEM_DEFS.extend(LOGIC_KNOWN_P_ITEM_DEFS)
 KNOWN_P_ITEM_DEFS.extend(NON_PIDOL_KNOWN_P_ITEM_DEFS)
 
 
@@ -807,11 +809,12 @@ def _normalize_title_line(raw: str) -> str:
     return txt.strip()
 
 
-def match_p_item_by_text(title: str, body: str = "") -> Dict[str, Any]:
+def match_p_item_by_text(title: str, body: str = "", *, p_idol_id: Optional[int] = None) -> Dict[str, Any]:
     """Resolve scanned P-item title & body OCR text to structured metadata."""
     clean_t = _normalize_title_line(title).replace("工", "I")
     norm_t = clean_t.replace("（", "(").replace("）", ")").replace("＋", "+")
     t_has_plus = norm_t.endswith("+")
+    pid_filter = int(p_idol_id) if p_idol_id is not None else None
 
     def _to_meta(item_def: Dict[str, Any], *, use_canonical_name: bool = False) -> Dict[str, Any]:
         meta: Dict[str, Any] = {
@@ -864,8 +867,8 @@ def match_p_item_by_text(title: str, body: str = "") -> Dict[str, Any]:
     # Body-text fallback when title OCR is garbled near viewport boundaries
     norm_body = (body or "").translate(str.maketrans("０１２３４５６７８９＋", "0123456789+"))
     body_rules = (
-        (("直接効果" in norm_body and "好印象" in norm_body and "4回" in norm_body and any(tok in norm_body for tok in ("固定体力消費1", "体力消費1", "消費体力1", "体力-1"))), 508),
-        (("直接効果" in norm_body and "好印象" in norm_body and "4回" in norm_body), 509),
+        (("直接効果" in norm_body and "好印象" in norm_body and "4回" in norm_body and "体力が減少" not in norm_body and any(tok in norm_body for tok in ("固定体力消費1", "体力消費1", "消費体力1", "体力-1"))), 508),
+        (("直接効果" in norm_body and "好印象" in norm_body and "4回" in norm_body and "体力が減少" not in norm_body), 509),
         ((("2ターンごと" in norm_body or "偶数ターン" in norm_body) and "元気" in norm_body and "30" in norm_body and ("25%" in norm_body or "体力回復+2" in norm_body or "体力回復2" in norm_body)), 391),
         ((("2ターンごと" in norm_body or "偶数ターン" in norm_body) and "元気" in norm_body and "30" in norm_body), 390),
         (("2回使用" in body and "好印象強化" in body), 404),
@@ -916,18 +919,18 @@ def match_p_item_by_text(title: str, body: str = "") -> Dict[str, Any]:
         (("好調" in norm_body and ("7ターン以上" in norm_body or "7以上" in norm_body) and "集中" in norm_body and "75%" in norm_body and ("絶好調1" in norm_body or "絶好調+1" in norm_body or "半分" in norm_body)), 409),
         (("強化状態" in norm_body and "好調" in norm_body and ("3ターン以上" in norm_body or "3以上" in norm_body) and "集中+2" in norm_body and ("2枚引く" in norm_body or "カードを2枚" in norm_body)), 385),
         (("強化状態" in norm_body and "好調" in norm_body and ("3ターン以上" in norm_body or "3以上" in norm_body) and "集中+2" in norm_body), 384),
-        (("メンタルスキルカード" in norm_body and "やる気" in norm_body and "5以上" in norm_body and "やる気+5" in norm_body), 88),
-        (("メンタルスキルカード" in norm_body and "やる気" in norm_body and "5以上" in norm_body and ("やる気+3" in norm_body or "使用数追加+1" in norm_body)), 87),
+        (("メンタルスキルカード" in norm_body and "やる気" in norm_body and "5以上" in norm_body and "やる気+5" in norm_body and "2回使用" not in norm_body and "消費体力削減" not in norm_body), 88),
+        (("メンタルスキルカード" in norm_body and "やる気" in norm_body and "5以上" in norm_body and "2回使用" not in norm_body and ("やる気+3" in norm_body or "使用数追加+1" in norm_body)), 87),
         (("やる気1.3倍" in norm_body and any(tok in norm_body for tok in ("固定体力消費1", "体力消費1", "消費体力1"))), 180),
         (("やる気1.3倍" in norm_body), 181),
         (("2.2倍" in norm_body and any(tok in norm_body for tok in ("固定体力消費2", "体力消費2", "消費体力2"))), 226),
         (("2.2倍" in norm_body and ("やる気" in norm_body or "アクティブ" in norm_body)), 227),
         (("体力回復効果" in norm_body and "元気を0" in norm_body and "70%" in norm_body), 159),
         (("体力回復効果" in norm_body and "元気を0" in norm_body and ("50%" in norm_body or "200%" in norm_body)), 158),
-        (("やる気" in norm_body and "元気" in norm_body and "7以上" in norm_body and "やる気+6" in norm_body), 357),
-        (("やる気" in norm_body and "元気" in norm_body and "7以上" in norm_body and ("やる気+4" in norm_body or "元気+1" in norm_body)), 356),
+        (("やる気" in norm_body and "元気" in norm_body and "7以上" in norm_body and "ターン開始時" not in norm_body and "やる気+6" in norm_body), 357),
+        (("やる気" in norm_body and "元気" in norm_body and "7以上" in norm_body and "ターン開始時" not in norm_body and ("やる気+4" in norm_body or "元気+1" in norm_body)), 356),
         (("好印象" in norm_body and ("6以上" in norm_body or "60%" in norm_body) and "好印象+13" in norm_body), 379),
-        (("好印象" in norm_body and ("6以上" in norm_body or "60%" in norm_body) and ("好印象+10" in norm_body or "やる気+1" in norm_body or "メンタル" in norm_body)), 378),
+        (("好印象" in norm_body and ("6以上" in norm_body or "60%" in norm_body) and "メンタルスキルカード使用後" not in norm_body and ("好印象+10" in norm_body or "パラメータ上昇量減少60%" in norm_body or "やる気+1" in norm_body)), 378),
         (("2回使用" in norm_body and "50%" in norm_body and "好印象" in norm_body and "元気+7" in norm_body), 344),
         (("2回使用" in norm_body and "50%" in norm_body and "好印象" in norm_body and ("元気+5" in norm_body or any(tok in norm_body for tok in ("固定体力消費1", "体力消費1", "消費体力1")))), 343),
     )
@@ -939,6 +942,11 @@ def match_p_item_by_text(title: str, body: str = "") -> Dict[str, Any]:
     sense_id = match_sense_p_item_by_body(norm_body)
     if sense_id is not None:
         item_def = next(d for d in KNOWN_P_ITEM_DEFS if d["item_id"] == sense_id)
+        return _to_meta(item_def, use_canonical_name=True)
+
+    logic_id = match_logic_p_item_by_body(norm_body, p_idol_id=pid_filter)
+    if logic_id is not None:
+        item_def = next(d for d in KNOWN_P_ITEM_DEFS if d["item_id"] == logic_id)
         return _to_meta(item_def, use_canonical_name=True)
 
     is_stage = ("レッスン内" in body or "ターン" in body or "毎ターン" in body or "試験" in body) and (
@@ -1035,9 +1043,13 @@ def _extract_text_customization_features(norm_text: str) -> Dict[str, Any]:
     for key, pat in _TEXT_NUM_PATTERNS:
         nums[key] = [int(m.group(1)) for m in re.finditer(pat, norm_text)]
 
+    score_vals: List[int] = []
     score_hits = 0
     for m in re.finditer(r"(?<!増加)パラメータ\+(\d+)(?:\([^)]*?(\d+)回[^)]*\))?", norm_text):
-        score_hits += int(m.group(2) or 1)
+        cnt = max(1, int(m.group(2) or 1))
+        score_hits += cnt
+        score_vals.extend([int(m.group(1))] * cnt)
+    nums["score"] = score_vals
 
     pcts: Dict[str, List[int]] = {}
     for key, pat in _TEXT_PCT_PATTERNS:
@@ -1056,7 +1068,9 @@ def _extract_text_customization_features(norm_text: str) -> Dict[str, Any]:
         "has_fih": ("レッスン開始時手札に入る" in norm_text) or ("開始時手札に入る" in norm_text),
         "has_limit_1": bool(re.search(r"レッスン中\s*1\s*回", norm_text)),
         "has_extra_use": ("スキルカード使用数追加" in norm_text) or ("使用数追加+" in norm_text),
-        "has_upgrade_hand": bool(re.search(r"手札.*強化|レッスン中強化", norm_text)),
+        "has_upgrade_hand": bool(
+            re.search(r"手札(?!に入る)[^|]{0,18}(?<!好印象)(?<!集中)(?<!元気)(?<!やる気)強化(?!状態|済み)|レッスン中強化", norm_text)
+        ),
         "has_preservation": "温存に変更" in norm_text,
         "has_strength": "強気に変更" in norm_text,
         "has_stance_lv2": ("強気2段階目" in norm_text) or ("温存2段階目" in norm_text),
@@ -1233,6 +1247,9 @@ def _extract_ast_customization_features(
                 a0 = args[0] or {}
                 if a0.get("type") == "number":
                     pcts["gi_effect_buff_pct"].append(int(round(float(a0.get("value") or 0.0) * 100)))
+        elif ntype == "identifier":
+            if str(node.get("name") or "") == "upgradeHand":
+                flags["has_upgrade_hand"] = True
 
         for sub_k in ("actions", "effects"):
             if sub_k in node:
@@ -1312,7 +1329,7 @@ def _score_customization_candidate(
         else:
             score -= 2.5
 
-    if cand["score_hits"] != base["score_hits"] and obs["score"]:
+    if cand["score_hits"] != base["score_hits"] and obs["score_hits"]:
         if obs["score_hits"] >= cand["score_hits"]:
             score += 4.0
             strong_text_evidence += 1
@@ -1964,7 +1981,7 @@ class HifLoadoutScanner:
                     continue
 
                 if item_sec == "p_item":
-                    p_info = match_p_item_by_text(raw_hdr, body_txt)
+                    p_info = match_p_item_by_text(raw_hdr, body_txt, p_idol_id=meta.get("p_idol_id"))
                     pname_key = p_info["canonical_name"]
                     entry_key = f"p:{pname_key}"
                     if any(

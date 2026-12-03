@@ -1354,7 +1354,8 @@ def test_global_round_up_ceil_int_rules():
 
         # 4. GameStateTracker upward ceiling rules
         tr = GameStateTracker(plan="logic")
-        tr.good_impression_effect_buff = 0.5
+        tr.good_impression_gain_buff = 0.5
+        tr.good_impression_gain_buff_turns = 5
         tr.record_card_play(99901, limit_count=None, dsl_actions="goodImpressionTurns+=3")
         assert tr.buffs["goodImpressionTurns"] == 5  # ceil(3 * 1.5) = 5
 

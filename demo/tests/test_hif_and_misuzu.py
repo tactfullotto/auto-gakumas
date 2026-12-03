@@ -226,7 +226,8 @@ def test_misuzu_rules_and_tracker_gi_recast_and_removed_thresholds():
         assert tr.signature_gi_recasts_remaining == 1
         assert tr.signature_gi_recast_used_turn is True
         assert tr.genki == 16  # 30 - 3*6 + 4 (再演) = 16
-        assert tr.buffs.get("goodImpressionTurns", 0) >= 12  # 3 * ceil(3 * 1.5) = 15
+        assert tr.buffs.get("goodImpressionTurns", 0) == 9  # 3 * 3 = 9 (effect_buff buffs EOT score, not GI stack gain)
+        assert tr.good_impression_effect_buff == pytest.approx(1.0)  # +0.5 initial + 0.5 recast
 
         # Further 3 GI increases same turn must wait until next turn for 2nd recast
         for _ in range(3):

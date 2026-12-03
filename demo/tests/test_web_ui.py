@@ -958,6 +958,70 @@ def test_full_library_card_pool_and_card_customizations_roundtrip(web_server):
         assert sw_res["state"]["p_items"][0]["canonical_name"] == plus_name
         assert sw_res["state"]["p_items"][0].get("upgraded") is True
 
+    # 18b. Full Logic coverage in /api/hif/catalog & /api/hif/select-idol:
+    #      ALL 63 playable Logic P-idols (45 SSR + 6 SR + 12 R) have has_guide=True, April Fools #132 has has_guide=False,
+    #      ZERO synthetic hash-ID duplicate P-items on Logic idols (legacy #136 keeps 9136 <-> 91361; #407/#416/#417 absent),
+    #      and select-idol + upgrade toggle succeed across newly adapted Logic SSR/SR/R idols.
+    logic_catalog_pidols = [p for p in p_idols_cat.values() if str(p.get("plan") or "").lower() == "logic"]
+    assert len(logic_catalog_pidols) == 64
+    assert p_idols_cat[132]["has_guide"] is False
+    playable_logic_pids = {int(lp["id"]) for lp in logic_catalog_pidols if int(lp["id"]) != 132}
+    assert len(playable_logic_pids) == 63
+    for lp in logic_catalog_pidols:
+        if int(lp["id"]) != 132:
+            assert lp["has_guide"] is True, f"Expected has_guide=True for Logic P-idol #{lp['id']}"
+
+    assert 407 not in p_items_cat and 416 not in p_items_cat and 417 not in p_items_cat
+    assert 9136 in p_items_cat and 91361 in p_items_cat
+    assert p_items_cat[9136]["upgrade_pair_id"] == 91361 and p_items_cat[9136]["upgraded"] is False
+    assert p_items_cat[91361]["upgrade_pair_id"] == 9136 and p_items_cat[91361]["upgraded"] is True
+
+    # Verify zero duplicate/hash-ID P-items across all 63 playable Logic P-idols (exact 126 Logic pIdol items)
+    logic_pidol_items_by_pid = {}
+    for it in p_items_cat.values():
+        if str(it.get("source_type") or "") == "pIdol" and it.get("p_idol_id") in playable_logic_pids:
+            iid = int(it["item_id"])
+            assert iid < 10000 or iid == 91361, f"Unexpected synthetic hash-ID P-item on Logic idol: {it}"
+            logic_pidol_items_by_pid.setdefault(int(it["p_idol_id"]), []).append(it)
+    assert set(logic_pidol_items_by_pid.keys()) == playable_logic_pids
+    for pid, its in logic_pidol_items_by_pid.items():
+        assert len(its) == 2, f"Expected exact base/+ pair (2 items) for Logic #{pid}, got {len(its)}: {its}"
+
+    for pid, expected_sigs, base_iid, base_name, plus_iid, plus_name, stat_order in (
+        (159, {888}, 496, "規格外の魅力", 497, "規格外の魅力+", ("visual", "dance", "vocal")),
+        (110, {607}, 333, "アイドルになりたい", 334, "アイドルになりたい+", ("visual", "dance", "vocal")),
+        (107, {601}, 323, "ミラクルヘッド", 324, "ミラクルヘッド+", ("vocal", "visual", "dance")),
+        (98, {569}, 297, "太陽を追い越す歌声", 298, "太陽を追い越す歌声+", ("vocal", "visual", "dance")),
+        (72, {483}, 208, "描いた夢へのあゆみ", 209, "描いた夢へのあゆみ+", ("dance", "visual", "vocal")),
+        (136, {800}, 9136, "夢を創るステッキ", 91361, "夢を創るステッキ+", ("dance", "vocal", "visual")),
+        (117, {631}, 354, "一筆入魂", 355, "一筆入魂+", ("dance", "vocal", "visual")),
+        (12, {205}, 29, "お気にのスニーカー", 30, "お気にのスニーカー+", ("dance", "visual", "vocal")),
+        (100, {573}, 302, "初陣の証・美鈴", 303, "初陣の証・美鈴+", ("vocal", "visual", "dance")),
+        (41, {323}, 116, "初声の証・咲季", 117, "初声の証・咲季+", ("visual", "dance", "vocal")),
+        (3, {187}, 11, "ちびども手作りメダル", 12, "ちびども手作りメダル+", ("dance", "visual", "vocal")),
+    ):
+        assert base_iid in p_items_cat and plus_iid in p_items_cat
+        assert p_items_cat[base_iid]["upgrade_pair_id"] == plus_iid and p_items_cat[base_iid]["upgraded"] is False
+        assert p_items_cat[plus_iid]["upgrade_pair_id"] == base_iid and p_items_cat[plus_iid]["upgraded"] is True
+
+        st_l, res_l = _post_json(f"{base_url}/api/hif/select-idol", {"p_idol_id": pid, "auto_seed_signature": True})
+        assert st_l == 200
+        assert res_l["state"]["p_idol"]["has_guide"] is True
+        l_stats = res_l["state"]["idol_stats"]
+        assert l_stats[stat_order[0]] > l_stats[stat_order[1]] > l_stats[stat_order[2]]
+        l_deck = set(int(c) for c in res_l["state"]["deck_ids"])
+        assert expected_sigs.issubset(l_deck), f"Expected {expected_sigs} in deck for Logic #{pid}, got {l_deck}"
+        l_items = res_l["state"]["p_items"]
+        assert len(l_items) >= 1 and int(l_items[0]["item_id"]) == base_iid
+        assert l_items[0]["canonical_name"] == base_name
+        assert l_items[0].get("upgrade_pair_id") == plus_iid
+
+        sw_st, sw_res = _post_json(f"{base_url}/api/hif/loadout", {"p_items": [p_items_cat[plus_iid]]})
+        assert sw_st == 200
+        assert int(sw_res["state"]["p_items"][0]["item_id"]) == plus_iid
+        assert sw_res["state"]["p_items"][0]["canonical_name"] == plus_name
+        assert sw_res["state"]["p_items"][0].get("upgraded") is True
+
 
 def test_unlimited_preferences_and_pref_search_filters(web_server):
     """Preferences must support >15 cards (e.g. 40+ avoid cards) without cap, and index.html exposes multi-filters."""

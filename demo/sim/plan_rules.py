@@ -9,6 +9,35 @@ if TYPE_CHECKING:
     from demo.sim.battle_simulator import CardConfig, CardInstance, DrinkConfig, HeadlessBattleSimulator
 
 
+def _strip_at_blocks(dsl: str) -> str:
+    """Remove all `at:<phase>[...] { ... }` blocks (including nested braces) from a DSL string."""
+    if not dsl or "at:" not in dsl.lower():
+        return dsl or ""
+    out: List[str] = []
+    i = 0
+    n = len(dsl)
+    while i < n:
+        m = re.match(r"\bat\s*:", dsl[i:], flags=re.IGNORECASE)
+        if m:
+            j = i + m.end()
+            while j < n and dsl[j] != "{":
+                j += 1
+            if j < n and dsl[j] == "{":
+                depth = 1
+                j += 1
+                while j < n and depth > 0:
+                    if dsl[j] == "{":
+                        depth += 1
+                    elif dsl[j] == "}":
+                        depth -= 1
+                    j += 1
+                i = j
+                continue
+        out.append(dsl[i])
+        i += 1
+    return "".join(out)
+
+
 class BasePlanBattleRules:
     """Common/shared drink and card classification shared by all produce plans."""
 
@@ -276,7 +305,8 @@ class SenseBattleRules(BasePlanBattleRules):
         if cfg.base_id == 775:
             return True
         if cfg.limit_count == 1:
-            return bool(re.search(r"setscorebuff\([^,]+,\s*(\d+)\)", (cfg.dsl_actions or "").lower()))
+            top_dsl = _strip_at_blocks(cfg.dsl_actions or "").lower()
+            return bool(re.search(r"setscorebuff\([^,]+,\s*(\d+)\)", top_dsl))
         return False
 
     def is_tutor_drink(self, drink: Any) -> bool:
@@ -554,7 +584,7 @@ class LogicBattleRules(BasePlanBattleRules):
                     continue
                 if not sim.can_play_card(inst):
                     continue
-                cost_var, eff_amt = sim._effective_cost(inst.cfg)
+                cost_var, eff_amt = sim._effective_cost(inst.cfg, owner=inst)
                 if cost_var == "cost":
                     if (sim.genki + post_stam) >= eff_amt:
                         return True

@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 from demo.core.db import GakumasDB
 from demo.core.hif_catalog import ProducePreferences
 from demo.core.idol_guides import PIdolGuide, get_p_idol_guide, resolve_p_idol_id
+from demo.core.rules import strip_phased_dsl_blocks
 from demo.core.tracker import GameStateTracker
 from demo.schemas import DecisionResult, LegalAction, ScreenObservation
 from demo.sim.live_battle_planner import LiveBattlePlanner, LiveBattlePlannerConfig
@@ -70,6 +71,7 @@ _CORE_KEEP_CARD_IDS = frozenset({
     919, 920, 921, 922, 923, 924, 925, 926, 927, 928, 929, 930, 933, 934,
     807, 808, 809, 810, 815, 816, 817, 818, 819, 820, 821, 822, 835, 845, 846, 853, 861, 862, 871, 872, 873, 874, 875, 741, 742, 158, 159, 126, 127, 128, 129, 296, 297, 298, 299,
     170, 171, 172, 173, 174, 175, 178, 179, 304, 305, 520, 521, 588, 589, 616, 617, 618, 619,
+    162, 163, 584, 585, 743, 744, 771, 772,
     728, 777, 778, 136, 137, 710, 711, 98, 99, 130, 131, 138, 139,
     180, 181, 724, 725, 739, 740, 755, 756, 763, 764, 781, 783, 784, 795, 796, 799, 800, 854, 876,
     # Sense signature cards (SSR/SR/R + Legend #830/#837, excluding trouble #23 眠気)
@@ -81,19 +83,33 @@ _CORE_KEEP_CARD_IDS = frozenset({
     524, 525, 536, 537, 562, 563, 566, 567, 574, 575, 580, 581,
     610, 611, 622, 623, 640, 641,
     811, 812, 813, 814, 825, 826, 830, 837, 843, 844, 859, 860, 865, 866, 869, 870, 883, 884, 909, 910,
+    # Logic signature cards (SSR/SR/R + Legend #831/#832/#833 + #126 extra #757/#758, excluding April Fools #132)
+    186, 187, 190, 191, 192, 193, 196, 197,
+    204, 205, 208, 209, 210, 211, 214, 215, 222, 223, 226, 227, 228, 229, 232, 233, 264, 265, 268, 269, 270, 271, 280, 281, 286, 287,
+    314, 315, 320, 321, 322, 323, 324, 325, 334, 335, 336, 337, 344, 345, 348, 349, 354, 355, 356, 357,
+    458, 459, 472, 473, 482, 483, 484, 485, 490, 491,
+    506, 507, 532, 533, 534, 535, 564, 565, 568, 569, 570, 571, 572, 573, 578, 579,
+    600, 601, 602, 603, 606, 607, 630, 631,
+    757, 758, 765, 766, 831, 832, 833, 867, 868, 887, 888,
 })
 _CORE_KEEP_BASE_IDS = frozenset({
     272, 360, 464, 500, 614, 632, 729,
     919, 921, 923, 925, 927, 929, 933, 807, 809, 815, 817, 819, 821, 835, 845, 853, 861, 871, 873, 875, 741, 158, 126, 128, 296, 298, 170, 172, 174, 178, 304, 520, 588, 616, 618,
     728, 777, 136, 710, 98, 130, 138, 180, 724, 725, 739, 755, 763, 781, 783, 795, 799, 854, 876,
+    162, 584, 743, 771,
     # Sense signature base IDs (SSR/SR/R + Legend #830/#837, excluding trouble #23 眠気)
     182, 184, 188, 194, 198, 200, 202, 206, 212, 216, 218, 220, 224, 230, 234, 278, 284,
     308, 312, 316, 326, 328, 330, 332, 342, 346, 350, 358, 362,
     460, 468, 470, 478, 488, 524, 536, 562, 566, 574, 580, 610, 622, 640,
     811, 813, 825, 830, 837, 843, 859, 865, 869, 883, 909,
+    # Logic signature base IDs (SSR/SR/R + Legend #831/#832 + #126 extra #757, excluding April Fools #132)
+    186, 190, 192, 196, 204, 208, 210, 214, 222, 226, 228, 232, 264, 268, 270, 280, 286,
+    314, 320, 322, 324, 334, 336, 344, 348, 354, 356,
+    458, 472, 482, 484, 490, 506, 532, 534, 564, 568, 570, 572, 578, 600, 602, 606, 630,
+    757, 765, 831, 832, 867, 887,
 })
 _ELITE_LOGIC_ACTIVE_BASE_IDS = frozenset({
-    729, 921, 809, 845, 873, 741, 777, 304, 781,
+    729, 921, 809, 845, 873, 741, 777, 304, 781, 584, 743, 771,
 })
 _FORBIDDEN_BASE_IDS_BY_P_IDOL: Dict[int, frozenset] = {
     # [ガラクタロード] 秦谷 美鈴 (logic / GI): #152/#153 届いて！ (clears shield) and #426/#427 キセキの魔法 (HP cost & 眠気 synergy)
@@ -315,7 +331,10 @@ class LocalHybridDecisionAgent:
             return False
         row = self.db.get_card_by_id(cid)
         base_id = int(row.get("base_id") or cid) if row else cid
-        if row and row.get("is_signature"):
+        if row and (
+            row.get("is_signature")
+            or str(row.get("rarity") or "").upper() in ("L", "LEGEND")
+        ):
             return True
         if (
             self._is_keep_card(cid, base_id=base_id)
@@ -375,6 +394,23 @@ class LocalHybridDecisionAgent:
 
         if (cid in _CORE_KEEP_CARD_IDS) or (base_id in _CORE_KEEP_BASE_IDS):
             return True
+
+        if eff_pid is not None and base_id > 0:
+            from demo.sim.p_item_dsl import get_required_trigger_card_base_ids
+
+            if base_id in get_required_trigger_card_base_ids(eff_pid):
+                deck_count_req = 0
+                if self.tracker is not None and self.tracker.produce_deck:
+                    for cid_d in self.tracker.produce_deck:
+                        cid_di = int(cid_d)
+                        if cid_di in family_ids:
+                            deck_count_req += 1
+                            continue
+                        r_d = self.db.get_card_by_id(cid_di)
+                        if r_d and int(r_d.get("base_id") or cid_di) == base_id:
+                            deck_count_req += 1
+                if deck_count_req < 2:
+                    return True
         return False
 
     def _get_card_score_override(self, card_id: Optional[int], base_id: int = 0) -> int:
@@ -809,10 +845,12 @@ class LocalHybridDecisionAgent:
         elif generates_nemuki and not for_removal:
             score -= 350
 
+        is_plan_matched = True
         if row is not None:
             c_plan = str(row.get("plan") or "all").lower()
             if c_plan not in ("all", "free", "", plan.lower()):
                 score -= 800
+                is_plan_matched = False
 
         # Primary `recommended_effect` alignment (guard against anti-synergy cap conditions like `if:goodConditionTurns<=15` on #751 精神統一!)
         is_anti_good_cond_conc_card = bool(
@@ -889,6 +927,11 @@ class LocalHybridDecisionAgent:
         # Protect multiplicative 好印象 scaling (#521 夢色リップ+) & GI effect-buff engines (#920/#617/#778)
         if "goodimpressionturns*=" in dsl or "setgoodimpressionturnseffectbuff" in dsl:
             score += 2_200
+
+        # Strong draft/keep bonus for top-level doubleCardEffectCards+= (#162/#163 国民的アイドル(+))
+        top_level_dsl = strip_phased_dsl_blocks(str(row.get("dsl_actions") or "")).lower() if row is not None else ""
+        if "doublecardeffectcards+=" in top_level_dsl:
+            score += 1_600
 
         deck_count = 0
         family_in_deck = False
@@ -981,12 +1024,35 @@ class LocalHybridDecisionAgent:
         if has_memory_protection:
             score += 2_500 if for_removal else 1_600
 
-        rarity_pts = {"LEGEND": 240, "SSR": 200, "SR": 120, "R": 60, "N": 10}
+        is_legend_card = rarity in ("L", "LEGEND")
+        rarity_pts = {"L": 240, "LEGEND": 240, "SSR": 200, "SR": 120, "R": 60, "N": 10}
         score += rarity_pts.get(rarity, 30)
 
-        # Protect core Logic/H.I.F loop & finisher cards from swaps/removals
+        # Protect core Logic/H.I.F loop, finisher, and Legend cards from swaps/removals
         if is_core_keep:
             score += 2_000
+        elif is_legend_card:
+            if for_removal:
+                score += 2_500
+            elif is_plan_matched:
+                score += 1_800
+
+        # Protect & prioritize mandatory trigger cards required by this idol's unique P-item (`usedCardBaseId==N`)
+        eff_pid_score = p_idol_id if p_idol_id is not None else (
+            getattr(self.tracker, "p_idol_id", None) if self.tracker is not None else None
+        )
+        is_idol_required_trigger = False
+        if eff_pid_score is not None and base_id:
+            from demo.sim.p_item_dsl import get_required_trigger_card_base_ids
+
+            is_idol_required_trigger = base_id in get_required_trigger_card_base_ids(eff_pid_score)
+        has_idol_trigger_protection = bool(is_idol_required_trigger and (not for_removal or deck_count < 2))
+        if is_idol_required_trigger:
+            if for_removal:
+                if deck_count < 2:
+                    score += 4_000
+            elif not family_in_deck:
+                score += 3_200
 
         # Apply user-configured card priorities, locks, and manual numeric score overrides
         user_priority = self._is_priority_card(card_id, base_id=base_id)
@@ -1002,7 +1068,9 @@ class LocalHybridDecisionAgent:
 
         has_strong_user_protection = (
             user_priority
+            or (for_removal and is_legend_card)
             or (for_removal and has_memory_protection)
+            or (for_removal and has_idol_trigger_protection)
             or (for_removal and user_keep)
             or (for_removal and override_delta >= 500)
         )
@@ -1053,7 +1121,7 @@ class LocalHybridDecisionAgent:
 
         # Same-card swap preference: on Page 2 of チェンジ, if Page 1 picked a family matching this card,
         # swapping X -> X preserves deck composition when no unwanted cards remain.
-        if is_same_change_target and not (user_priority or user_keep):
+        if is_same_change_target and not (user_priority or user_keep or is_legend_card):
             if has_removable_unwanted is False:
                 return 500 if not upgraded else 300
             return -100

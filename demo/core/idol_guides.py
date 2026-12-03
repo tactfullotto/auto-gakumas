@@ -2033,6 +2033,26 @@ if _sense_mod is None or hasattr(_sense_mod, "SENSE_IDOL_GUIDE_REGISTRY"):
     _register_sense_guides(SENSE_IDOL_GUIDE_REGISTRY, SENSE_SIGNATURE_CARD_TO_P_IDOL)
 
 
+def _register_logic_guides(
+    guides: Dict[int, PIdolGuide],
+    signature_map: Dict[int, int],
+) -> None:
+    """Merge Logic P-Idol guides and signature card mappings into the main registries."""
+    P_IDOL_GUIDE_REGISTRY.update(guides)
+    for card_id, p_idol_id in signature_map.items():
+        _SIGNATURE_CARD_TO_P_IDOL.setdefault(int(card_id), int(p_idol_id))
+
+
+_logic_mod = sys.modules.get("demo.core.logic_idol_guides")
+if _logic_mod is None or hasattr(_logic_mod, "LOGIC_IDOL_GUIDE_REGISTRY"):
+    from demo.core.logic_idol_guides import (
+        LOGIC_IDOL_GUIDE_REGISTRY,
+        LOGIC_SIGNATURE_CARD_TO_P_IDOL,
+    )
+
+    _register_logic_guides(LOGIC_IDOL_GUIDE_REGISTRY, LOGIC_SIGNATURE_CARD_TO_P_IDOL)
+
+
 def get_p_idol_guide(p_idol_id: Optional[int]) -> Optional[PIdolGuide]:
     """Return the registered strategy guide for a P-Idol ID, if available."""
     if p_idol_id is None:

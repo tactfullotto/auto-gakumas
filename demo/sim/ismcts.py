@@ -443,6 +443,7 @@ class ISMCTSAgent:
             and sim.double_card_effect_cards == 0
             and not sim.has_armed_active_retrigger(same_turn_only=True)
             and not sim.has_armed_mental_retrigger(same_turn_only=True)
+            and not sim.should_preserve_active_troubles()
             and sim.has_trouble_in_deck_or_discard()
         ):
             root_extra_use_aids = {

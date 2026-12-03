@@ -406,7 +406,7 @@ def test_summarize_dsl_actions_deduplication_and_cap():
     # Duplicate clauses deduplication
     repeated_dsl = "addCardToDeck(832); addCardToDeck(832); addCardToDeck(832); addCardToDeck(832)"
     summary = summarize_dsl_actions(repeated_dsl)
-    assert summary == "addCardToDeck(832)"
+    assert summary == "牌库置入卡#832"
 
     # Capping length at 60 characters for verbose multi-clause DSL
     long_dsl = "; ".join([f"score+={i*10}" for i in range(15)])

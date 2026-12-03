@@ -345,7 +345,36 @@ class HifWorkbenchSession:
         with self.lock:
             return self._frame_png_bytes
 
+    def _generated_token_base_ids(self) -> set[int]:
+        """Return base_ids of battle-generated token cards spawned only via `addCard*(N)` (e.g. #832/#757)."""
+        cached = getattr(self, "_generated_token_base_ids_cache", None)
+        if cached is not None:
+            return cached
+        cur = self.db.connection.cursor()
+        spawners = cur.execute(
+            """
+            SELECT dsl_actions, dsl_effects
+            FROM cards
+            WHERE dsl_actions LIKE '%addCard%' OR dsl_effects LIKE '%addCard%'
+            """
+        ).fetchall()
+        spawned_ids: set[int] = set()
+        for row in spawners:
+            txt = f"{row['dsl_actions'] or ''} {row['dsl_effects'] or ''}"
+            for m in re.finditer(r"\baddCard\w*\(\s*(\d+)\s*\)", txt):
+                cid_i = int(m.group(1))
+                if cid_i != 23:  # exclude trouble card #23 眠気
+                    spawned_ids.add(cid_i)
+        token_bases: set[int] = set()
+        for cid_i in spawned_ids:
+            crow = self.db.get_card_by_id(cid_i)
+            if crow is not None and bool(crow.get("is_signature")):
+                token_bases.add(int(crow.get("base_id") or cid_i))
+        self._generated_token_base_ids_cache = token_bases
+        return token_bases
+
     def _signature_card_rows(self, p_idol_id: int) -> List[Dict[str, Any]]:
+        token_bases = self._generated_token_base_ids()
         cur = self.db.connection.cursor()
         rows = cur.execute(
             """
@@ -357,14 +386,22 @@ class HifWorkbenchSession:
             """,
             (int(p_idol_id),),
         ).fetchall()
-        return [dict(r) for r in rows]
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            bid = int(d.get("base_id") or d["id"])
+            if bid in token_bases:
+                continue
+            out.append(d)
+        return out
 
     def build_catalog(self) -> Dict[str, Any]:
         if self._catalog_cache is None:
+            token_bases = self._generated_token_base_ids()
             cur = self.db.connection.cursor()
             sig_rows = cur.execute(
                 """
-                SELECT c.p_idol_id, c.id, c.name, c.upgraded, c.rarity, pc.icon_path
+                SELECT c.p_idol_id, c.id, c.base_id, c.name, c.upgraded, c.rarity, pc.icon_path
                 FROM cards c
                 LEFT JOIN plan_cards pc ON pc.card_id = c.id
                 WHERE c.is_signature = 1 AND c.p_idol_id IS NOT NULL AND c.hidden = 0
@@ -373,7 +410,11 @@ class HifWorkbenchSession:
             ).fetchall()
             sig_by_pid: Dict[int, List[Dict[str, Any]]] = {}
             for r in sig_rows:
-                sig_by_pid.setdefault(int(r["p_idol_id"]), []).append(dict(r))
+                d = dict(r)
+                bid = int(d.get("base_id") or d["id"])
+                if bid in token_bases:
+                    continue
+                sig_by_pid.setdefault(int(d["p_idol_id"]), []).append(d)
 
             pidols_out: List[Dict[str, Any]] = []
             for p_row in self.db.get_p_idols():

@@ -45,6 +45,8 @@ class GakumasActionCodec:
         self.card_slots: List[CardKey] = []
         self.card_key_to_action: Dict[CardKey, int] = {}
         self.card_id_to_fallback_action: Dict[int, int] = {}
+        self.dynamic_card_slots: List[int] = []
+        self._dynamic_card_slot_set: set[int] = set()
         self.drink_slots: List[int] = []
         self.drink_id_to_action: Dict[int, int] = {}
         self.end_turn_action_id: int = -1
@@ -166,6 +168,35 @@ class GakumasActionCodec:
                 aid_star = self._register_card_slot((171, False, False), f"#171 {star_nm}")
                 self.card_id_to_fallback_action.setdefault(170, aid_star)
 
+        # Reserve 5 semantic dynamic card slots ONLY when a deck card, drink, or P-item can spawn
+        # arbitrary random upgraded cards into hand (e.g. #246/#247 花萌ゆ季節(+), Drink#19 青汁).
+        has_random_upgraded_gen = (
+            any(
+                "addrandomupgraded" in f"{cfg.dsl_actions or ''}\n{cfg.dsl_effects or ''}".lower()
+                for cfg in config.deck
+            )
+            or any(
+                "addrandomupgraded" in (dr.dsl_actions or "").lower()
+                for dr in (config.drinks or ())
+            )
+            or any(
+                "addrandomupgraded" in str(getattr(it, "dsl_effects", "") or "").lower()
+                for it in (getattr(config, "p_items", None) or ())
+            )
+        )
+        if has_random_upgraded_gen:
+            dyn_specs = (
+                ((-101, False, False), "#GEN_FREE 生成カード(再動)"),
+                ((-102, False, False), "#GEN_MENTAL 生成カード(M)"),
+                ((-103, False, False), "#GEN_ACTIVE 生成カード(A)"),
+                ((-104, False, False), "#GEN_ACTIVE_LIM1 生成カード(A限1)"),
+                ((-105, False, False), "#GEN_EXTRA 生成カード(予備)"),
+            )
+            for dkey, dlabel in dyn_specs:
+                daid = self._register_card_slot(dkey, dlabel)
+                self.dynamic_card_slots.append(daid)
+            self._dynamic_card_slot_set = set(self.dynamic_card_slots)
+
         for dr in config.drinks:
             if dr.drink_id in self.drink_id_to_action:
                 continue
@@ -212,6 +243,14 @@ class GakumasActionCodec:
             aid = self.card_id_to_fallback_action.get(cfg.base_id)
             if aid is not None:
                 return aid
+        if self.dynamic_card_slots:
+            if cfg._has_card_uses_gain or cfg.free_extra_use_first_play:
+                return self.dynamic_card_slots[0]
+            if cfg.card_type == "mental":
+                return self.dynamic_card_slots[1]
+            if cfg.card_type == "active":
+                return self.dynamic_card_slots[3] if cfg.limit_count == 1 else self.dynamic_card_slots[2]
+            return self.dynamic_card_slots[4]
         return -1
 
     def legal_mask_and_map(
@@ -234,6 +273,16 @@ class GakumasActionCodec:
             elif not sim.can_play_card(inst):
                 continue
             aid = self.card_slot_index(inst.cfg)
+            if (
+                0 <= aid < self.num_card_slots
+                and aid in action_map
+                and aid in self._dynamic_card_slot_set
+                and sim.hand[action_map[aid][1]].cfg.card_id != inst.cfg.card_id
+            ):
+                for cand_aid in (self.dynamic_card_slots[4], *self.dynamic_card_slots[:4]):
+                    if cand_aid not in action_map:
+                        aid = cand_aid
+                        break
             if 0 <= aid < self.num_card_slots and aid not in action_map:
                 mask[aid] = True
                 action_map[aid] = ("card", h_idx)
@@ -383,7 +432,7 @@ class GakumasActionCodec:
 class GakumasFeatureEncoder:
     """Strictly information-set-safe state encoder (invariant to draw_pile order)."""
 
-    SCALAR_DIMS = 17 + 22 + 29 + 8 + 7 + 7 + 5 + 5 + 3 + 3 + 6 + 6 + 3 + 2 + 3 + 3 + 4 + 6 + 6 + 6 + 6
+    SCALAR_DIMS = 17 + 22 + 29 + 8 + 7 + 7 + 5 + 5 + 3 + 3 + 6 + 6 + 3 + 2 + 3 + 3 + 4 + 6 + 6 + 6 + 7
 
     def __init__(self, codec: GakumasActionCodec):
         self.codec = codec
@@ -1122,15 +1171,16 @@ class GakumasFeatureEncoder:
         obs[idx + 5] = min(4.0, float(sim.pending_extra_turns())) / 4.0
         idx += 6
 
-        # 3s. Debuffs & play-lock state (6 dims)
+        # 3s. Debuffs, play-lock & motivation gain buff state (7 dims)
         obs[idx] = min(5.0, float(int(buffs.get("poorConditionTurns", 0) or 0))) / 5.0
         obs[idx + 1] = min(5.0, float(int(buffs.get("uneaseTurns", 0) or 0))) / 5.0
         obs[idx + 2] = min(3.0, float(int(buffs.get("noActiveTurns", 0) or 0))) / 3.0
         obs[idx + 3] = min(3.0, float(int(buffs.get("noMentalTurns", 0) or 0))) / 3.0
         obs[idx + 4] = min(3.0, float(int(buffs.get("noCardUseTurns", 0) or 0))) / 3.0
         obs[idx + 5] = min(5.0, float(int(buffs.get("costIncrease", 0) or 0))) / 5.0
-        idx += 6
-        assert idx == self.SCALAR_DIMS == 157
+        obs[idx + 6] = min(2.0, max(0.0, float(sim.total_mot_gain_buff()))) / 2.0
+        idx += 7
+        assert idx == self.SCALAR_DIMS == 158
 
         # 4. Drink counts
         for dr in sim.available_drinks:

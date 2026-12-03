@@ -3,10 +3,17 @@ Cross-turn game state tracker for Gakumas battle stage.
 """
 
 from collections import Counter
+import json
 import math
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
-from demo.core.rules import _split_top_level_dsl_clauses, ceil_int
+from demo.core.rules import (
+    _split_brace_block,
+    _split_top_level_dsl_clauses,
+    ceil_int,
+    has_immediate_card_uses_gain,
+    strip_phased_dsl_blocks,
+)
 from demo.schemas import ScreenObservation
 
 
@@ -15,6 +22,7 @@ _TURN_DECREMENT_BUFFS: Tuple[str, ...] = (
     "doubleCostTurns",
     "doubleBuffCostTurns",
     "nullifyGenkiTurns",
+    "uneaseTurns",
     "goodConditionTurns",
     "perfectConditionTurns",
     "goodImpressionTurns",
@@ -48,10 +56,17 @@ class GameStateTracker:
         self.battle_played_counts: Dict[int, int] = {}
         self.battle_exhausted_counts: Dict[int, int] = {}
         self.battle_generated_cards: List[int] = []
+        self.battle_pending_random_hand_cards: int = 0
         self.pending_top_deck: List[int] = []
         self.signature_genki_trigger_active: bool = False
         self.signature_genki_counter: int = 0
         self.good_impression_effect_buff: float = 0.0
+        self.good_impression_gain_buff: float = 0.0
+        self.good_impression_gain_buff_turns: int = 0
+        self.motivation_gain_buff: float = 0.0
+        self.motivation_gain_buff_turns: int = 0
+        self.score_debuff: float = 0.0
+        self.score_debuff_turns: int = 0
         self.signature_gi_recast_counter: int = 0
         self.signature_gi_recasts_remaining: int = 2
         self.signature_gi_recast_used_turn: bool = False
@@ -63,6 +78,7 @@ class GameStateTracker:
         self.stamina: int = 30
         self.max_stamina: int = 30
         self.genki: int = 0
+        self._last_card_zeroed_genki: bool = False
         self.score: int = 0
         self.p_points: int = 0
         self.idol_stats: Dict[str, int] = {}
@@ -278,18 +294,18 @@ class GameStateTracker:
         }
 
     def sanitize_produce_deck(self, db: Optional[Any] = None) -> None:
-        """Remove temporary battle-generated token cards (e.g. #757/#758) from persistent produce_deck."""
+        """Remove temporary battle-generated token cards (e.g. #757/#758, #832/#833) from persistent produce_deck."""
         if not self.produce_deck:
             return
         cleaned: List[int] = []
         for cid in self.produce_deck:
             cid_i = int(cid)
-            if cid_i in (757, 758):
+            if cid_i in (757, 758, 832, 833):
                 continue
             if db is not None:
                 try:
                     row = db.get_card_by_id(cid_i)
-                    if row and row.get("base_id") == 757:
+                    if row and row.get("base_id") in (757, 832):
                         continue
                 except Exception:
                     pass
@@ -571,6 +587,18 @@ class GameStateTracker:
         for tk in _TURN_DECREMENT_BUFFS:
             if int(self.buffs.get(tk, 0) or 0) > 0:
                 self.buffs[tk] = max(0, int(self.buffs[tk]) - 1)
+        if self.good_impression_gain_buff_turns > 0:
+            self.good_impression_gain_buff_turns -= 1
+            if self.good_impression_gain_buff_turns <= 0:
+                self.good_impression_gain_buff = 0.0
+        if self.motivation_gain_buff_turns > 0:
+            self.motivation_gain_buff_turns -= 1
+            if self.motivation_gain_buff_turns <= 0:
+                self.motivation_gain_buff = 0.0
+        if self.score_debuff_turns > 0:
+            self.score_debuff_turns -= 1
+            if self.score_debuff_turns <= 0:
+                self.score_debuff = 0.0
 
     def record_turn_end(self, db: Optional[Any] = None) -> List[int]:
         """Record an explicit End Turn / SKIP action, discarding remaining hand cards."""
@@ -621,6 +649,14 @@ class GameStateTracker:
                 self.battle_draw_pile.insert(0, restored)
                 ex_n -= 1
                 self.battle_exhausted_counts[fam] = ex_n
+                if self.battle_pending_random_hand_cards > 0 and (
+                    restored in (246, 247)
+                    or (
+                        cid_row is not None
+                        and "addrandomupgraded" in strip_phased_dsl_blocks(str(cid_row.get("dsl_actions") or "")).lower()
+                    )
+                ):
+                    self.battle_pending_random_hand_cards = max(0, self.battle_pending_random_hand_cards - 1)
                 if fam == 757 and restored in (757, 758):
                     self.used_limit_cards.discard(757)
                     self.used_limit_cards.discard(758)
@@ -677,14 +713,21 @@ class GameStateTracker:
         )
         turn_changed = False
         if not first_obs:
-            if turn is not None and self._battle_tracked_turn is not None and int(turn) != self._battle_tracked_turn:
+            if turn is not None and self._battle_tracked_turn is not None and int(turn) > self._battle_tracked_turn:
                 turn_changed = True
             elif (
                 turns_remaining is not None
                 and self._battle_tracked_turns_remaining is not None
-                and int(turns_remaining) != self._battle_tracked_turns_remaining
+                and int(turns_remaining) < self._battle_tracked_turns_remaining
             ):
                 turn_changed = True
+            elif (
+                turns_remaining is not None
+                and self._battle_tracked_turns_remaining is not None
+                and int(turns_remaining) > self._battle_tracked_turns_remaining
+            ):
+                # Extra-turn grant on the same turn (e.g. #170/#171 私がスター(+)): update remaining turns without discarding hand
+                self._battle_tracked_turns_remaining = int(turns_remaining)
             elif (
                 self.card_uses_remaining <= 0
                 and Counter(obs_cids) != Counter(self.battle_hand)
@@ -709,10 +752,10 @@ class GameStateTracker:
 
         hand_counts = Counter(obs_cids)
         for cid, seen_n in hand_counts.items():
-            # Ignore temporary battle-generated token cards (e.g. 757/758) when checking produce_deck additions
+            # Ignore temporary battle-generated token cards (e.g. 757/758, 832/833) when checking produce_deck additions
             row = db.get_card_by_id(cid) if db is not None else None
             base_id = int(row["base_id"]) if (row and row.get("base_id")) else None
-            if cid in (757, 758) or base_id == 757:
+            if cid in (757, 758, 832, 833) or base_id in (757, 832):
                 # Consume matching pending top-deck entries once drawn into hand
                 while cid in self.pending_top_deck:
                     self.pending_top_deck.remove(cid)
@@ -727,6 +770,31 @@ class GameStateTracker:
 
             if not self.produce_deck:
                 continue
+
+            is_trouble_card = bool(
+                cid == 23
+                or base_id == 23
+                or (row is not None and str(row.get("type") or "").lower() == "trouble")
+            )
+            zone_pool = Counter(self.battle_hand) + Counter(self.battle_draw_pile) + Counter(self.battle_discard_pile)
+            if (
+                self.battle_pending_random_hand_cards > 0
+                and not is_trouble_card
+                and zone_pool.get(cid, 0) < seen_n
+            ):
+                # Temporary card generated into hand mid-battle (e.g. #246/#247 花萌ゆ季節(+), Drink #19):
+                # track battle-locally and NEVER append to persistent produce_deck.
+                add_gen_n = min(self.battle_pending_random_hand_cards, seen_n - zone_pool.get(cid, 0))
+                for _ in range(add_gen_n):
+                    self.battle_pending_random_hand_cards -= 1
+                    self.battle_generated_cards.append(cid)
+                    self.battle_draw_pile.append(cid)
+                self._record_zone_event(
+                    f"局内随机生成临时卡{self._card_label(cid, db=db)} ×{add_gen_n} → 置入【手牌】(不写入整局卡库)"
+                )
+                zone_pool = Counter(self.battle_hand) + Counter(self.battle_draw_pile) + Counter(self.battle_discard_pile)
+                if zone_pool.get(cid, 0) >= seen_n:
+                    continue
 
             fam = self._family_id(cid, base_id=base_id, db=db)
             fam_total = sum(1 for d in self.produce_deck if self._family_id(d, db=db) == fam)
@@ -768,11 +836,6 @@ class GameStateTracker:
             total_known = self._total_battle_copies(cid, base_id=base_id, db=db)
             exhausted_n = int(self.battle_exhausted_counts.get(fam, 0) or 0)
             available_known = max(0, total_known - exhausted_n)
-            is_trouble_card = bool(
-                cid == 23
-                or base_id == 23
-                or (row is not None and str(row.get("type") or "").lower() == "trouble")
-            )
             is_unique_card = bool(
                 row is not None
                 and (
@@ -790,6 +853,12 @@ class GameStateTracker:
             while seen_n > available_known:
                 if is_trouble_card:
                     # Trouble cards generated mid-battle (e.g. #714/#715 -> #23 眠気) must stay battle-local.
+                    self.battle_generated_cards.append(cid)
+                    self.battle_draw_pile.append(cid)
+                    available_known += 1
+                    continue
+                if self.battle_pending_random_hand_cards > 0:
+                    self.battle_pending_random_hand_cards -= 1
                     self.battle_generated_cards.append(cid)
                     self.battle_draw_pile.append(cid)
                     available_known += 1
@@ -871,6 +940,146 @@ class GameStateTracker:
             self._battle_tracked_turn = int(turn)
         if turns_remaining is not None:
             self._battle_tracked_turns_remaining = int(turns_remaining)
+
+    def _eval_tracker_cond(
+        self,
+        cond_expr: str,
+        *,
+        stamina: int,
+        genki: int,
+        buffs: Dict[str, int],
+        exhaust_n: int,
+    ) -> bool:
+        """Evaluate a compact DSL `if:...` condition expression against tracker battle state."""
+        expr = (cond_expr or "").strip()
+        if expr.startswith("if:"):
+            expr = expr[3:].strip()
+        if not expr:
+            return False
+
+        def _lookup_val(tok: str) -> Optional[float]:
+            t = tok.strip()
+            if not t:
+                return None
+            m_ms = re.match(r"^maxStamina\s*\*\s*([\d\.]+)$", t)
+            if m_ms:
+                return float(self.max_stamina) * float(m_ms.group(1))
+            if t == "maxStamina":
+                return float(self.max_stamina)
+            if t == "stamina":
+                return float(stamina)
+            if t == "genki":
+                return float(genki)
+            if t == "turnsRemaining":
+                return float(self.turns_remaining)
+            if t == "turnsElapsed":
+                return float(max(0, self.turn - 1))
+            if t == "cardsUsed":
+                return float(len(self.cards_played_history))
+            m_cc = re.match(r"^countCards\[([^\]]+)\]$", t)
+            if m_cc:
+                pool = m_cc.group(1)
+                cnt = 0
+                if "deck" in pool:
+                    cnt += len(self.battle_draw_pile)
+                if "discarded" in pool:
+                    cnt += len(self.battle_discard_pile)
+                if "hand" in pool:
+                    cnt += len(self.battle_hand)
+                if "removed" in pool and "!removed" not in pool:
+                    cnt += exhaust_n
+                return float(cnt)
+            try:
+                return float(t)
+            except ValueError:
+                pass
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", t):
+                return float(int(buffs.get(t, 0) or 0))
+            return None
+
+        def _eval_atom(atom: str) -> bool:
+            a = atom.strip()
+            while a.startswith("(") and a.endswith(")"):
+                a = a[1:-1].strip()
+            m_cmp = re.match(r"^(.+?)\s*(<=|>=|!=|==|<|>)\s*(.+)$", a)
+            if not m_cmp:
+                return False
+            lv = _lookup_val(m_cmp.group(1))
+            rv = _lookup_val(m_cmp.group(3))
+            if lv is None or rv is None:
+                return False
+            op = m_cmp.group(2)
+            if op == ">=":
+                return lv + 1e-9 >= rv
+            if op == "<=":
+                return lv <= rv + 1e-9
+            if op == ">":
+                return lv > rv + 1e-9
+            if op == "<":
+                return lv + 1e-9 < rv
+            if op == "==":
+                return abs(lv - rv) < 1e-6
+            if op == "!=":
+                return abs(lv - rv) >= 1e-6
+            return False
+
+        parts: List[str] = []
+        buf: List[str] = []
+        bdepth = 0
+        for ch in expr:
+            if ch == "[":
+                bdepth += 1
+            elif ch == "]" and bdepth > 0:
+                bdepth -= 1
+            elif ch == "&" and bdepth == 0:
+                parts.append("".join(buf).strip())
+                buf.clear()
+                continue
+            buf.append(ch)
+        if buf:
+            parts.append("".join(buf).strip())
+        return bool(parts) and all(_eval_atom(p) for p in parts)
+
+    def _immediate_card_uses_gain(
+        self,
+        dsl_actions: str,
+        *,
+        parsed_effects: Optional[Dict[str, Any]],
+        stamina: int,
+        genki: int,
+        buffs: Dict[str, int],
+        exhaust_n: int,
+    ) -> int:
+        """Return immediate `cardUsesRemaining+=` gain granted this play (excluding delayed `at:` & unmet `if:` blocks)."""
+        if not has_immediate_card_uses_gain(dsl_actions or "", parsed_effects=parsed_effects):
+            return 0
+        imm_dsl = strip_phased_dsl_blocks(dsl_actions or "")
+        total_gain = 0
+        for raw_clause in _split_top_level_dsl_clauses(imm_dsl):
+            clause = re.sub(r"^@[a-zA-Z0-9_]+\s+", "", raw_clause).strip()
+            if not clause:
+                continue
+            m_imm = re.match(r"^cardUsesRemaining\+=(\d+)$", clause)
+            if m_imm:
+                total_gain += int(m_imm.group(1))
+                continue
+            if "{" in clause and "cardusesremaining+=" in clause.lower():
+                blk = _split_brace_block(clause)
+                if blk is not None:
+                    hdr, body = blk
+                    if hdr.startswith("if:") and self._eval_tracker_cond(
+                        hdr[3:].strip(),
+                        stamina=stamina,
+                        genki=genki,
+                        buffs=buffs,
+                        exhaust_n=exhaust_n,
+                    ):
+                        for sub in _split_top_level_dsl_clauses(body):
+                            sub_c = re.sub(r"^@[a-zA-Z0-9_]+\s+", "", sub).strip()
+                            m_sub = re.match(r"^cardUsesRemaining\+=(\d+)$", sub_c)
+                            if m_sub:
+                                total_gain += int(m_sub.group(1))
+        return total_gain
 
     def record_card_play(
         self,
@@ -983,6 +1192,13 @@ class GameStateTracker:
                 self.battle_draw_pile.append(gen_cid)
                 self._record_zone_event(f"衍生生成{self._card_label(gen_cid, db=db)} → 置入【牌堆】")
 
+        non_phased_dsl = strip_phased_dsl_blocks(dsl_actions or "")
+        rand_hand_adds = len(re.findall(r"\baddRandomUpgraded(?:SSR)?CardToHand\b", non_phased_dsl))
+        if rand_hand_adds == 0 and not (dsl_actions or "").strip() and card_id in (246, 247):
+            rand_hand_adds = 1
+        if rand_hand_adds > 0:
+            self.battle_pending_random_hand_cards += rand_hand_adds
+
         if card_id in self.pending_top_deck:
             self.pending_top_deck.remove(card_id)
         elif fam in self.pending_top_deck:
@@ -996,34 +1212,47 @@ class GameStateTracker:
                 if base_id is not None:
                     self.used_limit_cards.add(base_id)
 
-        if custom_meta.get("grant_extra_use_now"):
-            self._record_zone_event("触发《やる気は満点》メモリー効果：首次打出免费再动(+1使用次数)")
-        elif "cardusesremaining+=" not in (dsl_actions or "").lower():
-            self.card_uses_remaining = max(0, self.card_uses_remaining - 1)
-
         # Simulate backend Shield (元気) / Green-HP / Red-HP & Motivation / Good Impression ledger
         shield_before = self.genki
         hp_before = self.stamina
+        card_type = str(row.get("type") or "").lower() if row is not None else ""
         if dsl_cost:
             m_cost = re.match(r"^([a-zA-Z]+)-=(\d+)$", dsl_cost)
             if m_cost:
                 cvar, camt = m_cost.group(1), int(m_cost.group(2))
-                if cvar == "cost":
-                    if int(self.buffs.get("nullifyCostCards", 0) or 0) > 0:
+                if cvar in ("cost", "stamina"):
+                    if camt > 0 and int(self.buffs.get("nullifyCostCards", 0) or 0) > 0:
                         eff = 0
-                    elif int(self.buffs.get("halfCostTurns", 0) or 0) > 0:
-                        eff = ceil_int(camt / 2.0)
-                    elif int(self.buffs.get("doubleCostTurns", 0) or 0) > 0:
-                        eff = camt * 2
+                        self.buffs["nullifyCostCards"] = max(0, int(self.buffs["nullifyCostCards"]) - 1)
+                    elif (
+                        camt > 0
+                        and card_type == "active"
+                        and int(self.buffs.get("nullifyCostActiveCards", 0) or 0) > 0
+                    ):
+                        eff = 0
+                        self.buffs["nullifyCostActiveCards"] = max(0, int(self.buffs["nullifyCostActiveCards"]) - 1)
                     else:
-                        eff = camt
-                    shield_used = min(self.genki, eff)
-                    hp_used = max(0, eff - self.genki)
-                    self.genki = max(0, self.genki - shield_used)
-                    if hp_used > 0:
-                        self.stamina = max(1, self.stamina - hp_used)
-                elif cvar == "stamina":
-                    self.stamina = max(1, self.stamina - camt)
+                        eff_float = float(camt)
+                        if int(self.buffs.get("halfCostTurns", 0) or 0) > 0:
+                            eff_float *= 0.5
+                        if int(self.buffs.get("doubleCostTurns", 0) or 0) > 0:
+                            eff_float *= 2.0
+                        eff = ceil_int(eff_float)
+                        eff = max(
+                            0,
+                            eff
+                            - int(self.buffs.get("costReduction", 0) or 0)
+                            + int(self.buffs.get("costIncrease", 0) or 0),
+                        )
+                    if cvar == "cost":
+                        shield_used = min(self.genki, eff)
+                        hp_used = max(0, eff - self.genki)
+                        self.genki = max(0, self.genki - shield_used)
+                        if hp_used > 0:
+                            self.stamina = max(1, self.stamina - hp_used)
+                    else:
+                        if eff > 0:
+                            self.stamina = max(1, self.stamina - eff)
                 elif cvar in (
                     "motivation",
                     "goodImpressionTurns",
@@ -1034,19 +1263,57 @@ class GameStateTracker:
                     eff_camt = camt * 2 if int(self.buffs.get("doubleBuffCostTurns", 0) or 0) > 0 else camt
                     self.buffs[cvar] = max(0, int(self.buffs.get(cvar, 0) or 0) - eff_camt)
 
+        parsed_eff: Optional[Dict[str, Any]] = None
+        if row is not None and (dsl_actions or "") == (row.get("dsl_actions") or ""):
+            raw_pe = row.get("parsed_effects")
+            if isinstance(raw_pe, dict):
+                parsed_eff = raw_pe
+            elif isinstance(raw_pe, str) and raw_pe.strip().startswith("{"):
+                try:
+                    parsed_eff = json.loads(raw_pe)
+                except Exception:
+                    parsed_eff = None
+
+        if custom_meta.get("grant_extra_use_now"):
+            self._record_zone_event("触发《やる気は満点》メモリー効果：首次打出免费再动(+1使用次数)")
+        else:
+            imm_uses = self._immediate_card_uses_gain(
+                dsl_actions or "",
+                parsed_effects=parsed_eff,
+                stamina=self.stamina,
+                genki=self.genki,
+                buffs=self.buffs,
+                exhaust_n=len(self.battle_exhaust_pile),
+            )
+            if imm_uses <= 0:
+                self.card_uses_remaining = max(0, self.card_uses_remaining - 1)
+            elif imm_uses > 1:
+                self.card_uses_remaining = max(0, self.card_uses_remaining - 1 + imm_uses)
+
         # Apply instant action effects in sequence (top-level clauses & countCards[removed] bonuses)
         mot_now = int(self.buffs.get("motivation", 0) or 0)
+        mot_mult = 1.0
         exhaust_n_now = len(self.battle_exhaust_pile)
+        cards_used_before = len(self.cards_played_history)
         direct_gi_increases = 0
 
         def _add_good_impression(base_amt: int) -> None:
             nonlocal direct_gi_increases
             if base_amt <= 0:
                 return
-            mult = 1.0 + max(0.0, self.good_impression_effect_buff)
+            mult = 1.0
+            if self.good_impression_gain_buff_turns > 0 and self.good_impression_gain_buff > 0.0:
+                mult += self.good_impression_gain_buff
             gain = ceil_int(base_amt * mult)
             self.buffs["goodImpressionTurns"] = int(self.buffs.get("goodImpressionTurns", 0) or 0) + max(base_amt, gain)
             direct_gi_increases += 1
+
+        def _add_genki(base_g: int) -> None:
+            if int(self.buffs.get("nullifyGenkiTurns", 0) or 0) <= 0:
+                g_gain = base_g + ceil_int(max(0, mot_now) * mot_mult)
+                self.genki += g_gain
+                if g_gain > 0:
+                    self._last_card_zeroed_genki = False
 
         for raw_clause in _split_top_level_dsl_clauses(dsl_actions or ""):
             clause = re.sub(r"^@[a-zA-Z0-9_]+\s+", "", raw_clause).strip()
@@ -1064,20 +1331,49 @@ class GameStateTracker:
                     cur_gi = int(self.buffs.get("goodImpressionTurns", 0) or 0)
                     self.buffs["goodImpressionTurns"] = ceil_int(cur_gi * float(m_mot_gi_mul.group(2)))
                 continue
+            m_mot_genki = re.match(r"^if:motivation>=(\d+)\s*\{\s*genki\+=(\d+)\s*\}$", clause)
+            if m_mot_genki:
+                if mot_now >= int(m_mot_genki.group(1)):
+                    _add_genki(int(m_mot_genki.group(2)))
+                continue
+            m_mot_mot = re.match(r"^if:motivation>=(\d+)\s*\{\s*motivation\+=(\d+)\s*\}$", clause)
+            if m_mot_mot:
+                if mot_now >= int(m_mot_mot.group(1)):
+                    mot_now += int(m_mot_mot.group(2))
+                    self.buffs["motivation"] = mot_now
+                continue
             if clause.startswith("at:") or "{" in clause:
                 continue
-            if re.match(r"^genki/=2\b", clause):
+            m_mmult = re.match(r"^motivationMultiplier=([\d\.]+)$", clause)
+            if m_mmult:
+                mot_mult = float(m_mmult.group(1))
+            elif re.match(r"^genki=0\b", clause):
+                self.genki = 0
+                self._last_card_zeroed_genki = True
+            elif re.match(r"^genki/=2\b", clause):
                 self.genki = ceil_int(self.genki / 2.0)
-            elif re.match(r"^genki\+=(\d+)", clause):
-                if int(self.buffs.get("nullifyGenkiTurns", 0) or 0) <= 0:
-                    base_g = int(re.match(r"^genki\+=(\d+)", clause).group(1))
-                    self.genki += base_g + max(0, mot_now)
-            elif re.match(r"^fixedGenki\+=(\d+)", clause):
-                self.genki += int(re.match(r"^fixedGenki\+=(\d+)", clause).group(1))
-            elif re.match(r"^motivation\+=(\d+)", clause):
-                self.buffs["motivation"] = int(self.buffs.get("motivation", 0) or 0) + int(
-                    re.match(r"^motivation\+=(\d+)", clause).group(1)
-                )
+            elif re.match(r"^genki\*=([\d\.]+)$", clause):
+                fac_g = float(re.match(r"^genki\*=([\d\.]+)$", clause).group(1))
+                self.genki = ceil_int(self.genki * fac_g)
+            elif re.match(r"^genki\+=(\d+)\+cardsUsed\*(\d+)$", clause):
+                m_gcu = re.match(r"^genki\+=(\d+)\+cardsUsed\*(\d+)$", clause)
+                _add_genki(int(m_gcu.group(1)) + cards_used_before * int(m_gcu.group(2)))
+            elif re.match(r"^genki\+=(\d+)$", clause):
+                _add_genki(int(re.match(r"^genki\+=(\d+)$", clause).group(1)))
+            elif re.match(r"^fixedGenki\+=(\d+)$", clause):
+                fg_gain = int(re.match(r"^fixedGenki\+=(\d+)$", clause).group(1))
+                self.genki += fg_gain
+                if fg_gain > 0:
+                    self._last_card_zeroed_genki = False
+            elif re.match(r"^motivation\*=([\d\.]+)$", clause):
+                fac_m = float(re.match(r"^motivation\*=([\d\.]+)$", clause).group(1))
+                mot_now = ceil_int(max(0, mot_now) * fac_m)
+                self.buffs["motivation"] = mot_now
+            elif re.match(r"^motivation\+=(\d+)$", clause):
+                base_m = int(re.match(r"^motivation\+=(\d+)$", clause).group(1))
+                m_mult = 1.0 + (self.motivation_gain_buff if self.motivation_gain_buff_turns > 0 else 0.0)
+                mot_now += ceil_int(base_m * m_mult)
+                self.buffs["motivation"] = mot_now
             elif re.match(r"^concentration\+=goodConditionTurns\b", clause):
                 cur_c = int(self.buffs.get("concentration", 0) or 0)
                 cur_gc = int(self.buffs.get("goodConditionTurns", 0) or 0)
@@ -1100,8 +1396,21 @@ class GameStateTracker:
                 self.buffs["perfectConditionTurns"] = int(self.buffs.get("perfectConditionTurns", 0) or 0) + int(
                     re.match(r"^perfectConditionTurns\+=(\d+)", clause).group(1)
                 )
-            elif re.match(r"^goodImpressionTurns\+=(\d+)", clause):
-                _add_good_impression(int(re.match(r"^goodImpressionTurns\+=(\d+)", clause).group(1)))
+            elif re.match(r"^goodImpressionTurns\+=(\d+)\*countCards\[([^\]]+)\]$", clause):
+                m_gicc = re.match(r"^goodImpressionTurns\+=(\d+)\*countCards\[([^\]]+)\]$", clause)
+                per_card_gi = int(m_gicc.group(1))
+                pool_expr = m_gicc.group(2)
+                cnt_cards = 0
+                if "deck" in pool_expr:
+                    cnt_cards += len(self.battle_draw_pile)
+                if "discarded" in pool_expr:
+                    cnt_cards += len(self.battle_discard_pile)
+                if "removed" in pool_expr and "!removed" not in pool_expr:
+                    cnt_cards += len(self.battle_exhaust_pile)
+                if cnt_cards > 0:
+                    _add_good_impression(per_card_gi * cnt_cards)
+            elif re.match(r"^goodImpressionTurns\+=(\d+)$", clause):
+                _add_good_impression(int(re.match(r"^goodImpressionTurns\+=(\d+)$", clause).group(1)))
             elif re.match(r"^goodImpressionTurns\*=([\d\.]+)", clause):
                 cur_gi = int(self.buffs.get("goodImpressionTurns", 0) or 0)
                 fac_gi = float(re.match(r"^goodImpressionTurns\*=([\d\.]+)", clause).group(1))
@@ -1109,26 +1418,120 @@ class GameStateTracker:
             elif re.match(r"^setGoodImpressionTurnsEffectBuff\(([\d\.]+)", clause):
                 b_val = float(re.match(r"^setGoodImpressionTurnsEffectBuff\(([\d\.]+)", clause).group(1))
                 self.good_impression_effect_buff += b_val
+            elif re.match(r"^setGoodImpressionTurnsBuff\(([\d\.]+)(?:,(\d+))?\)", clause):
+                m_gib = re.match(r"^setGoodImpressionTurnsBuff\(([\d\.]+)(?:,(\d+))?\)", clause)
+                self.good_impression_gain_buff += float(m_gib.group(1))
+                dur_gib = int(m_gib.group(2)) if m_gib.group(2) else 99
+                self.good_impression_gain_buff_turns = max(self.good_impression_gain_buff_turns, dur_gib)
+            elif re.match(r"^setMotivationBuff\(([\d\.]+)(?:,\s*(\d+))?\)", clause):
+                m_mb = re.match(r"^setMotivationBuff\(([\d\.]+)(?:,\s*(\d+))?\)", clause)
+                self.motivation_gain_buff += float(m_mb.group(1))
+                dur_mb = int(m_mb.group(2)) if m_mb.group(2) else 99
+                self.motivation_gain_buff_turns = max(self.motivation_gain_buff_turns, dur_mb)
+            elif re.match(r"^setScoreDebuff\(([\d\.]+)(?:,\s*(\d+))?\)", clause):
+                if int(self.buffs.get("nullifyDebuff", 0) or 0) > 0:
+                    self.buffs["nullifyDebuff"] = max(0, int(self.buffs["nullifyDebuff"]) - 1)
+                else:
+                    m_sd = re.match(r"^setScoreDebuff\(([\d\.]+)(?:,\s*(\d+))?\)", clause)
+                    self.score_debuff += float(m_sd.group(1))
+                    dur_sd = int(m_sd.group(2)) if m_sd.group(2) else 99
+                    self.score_debuff_turns = max(self.score_debuff_turns, dur_sd)
             elif re.match(r"^prideTurns\+=(\d+)", clause):
                 self.buffs["prideTurns"] = int(self.buffs.get("prideTurns", 0) or 0) + int(
                     re.match(r"^prideTurns\+=(\d+)", clause).group(1)
                 )
+            elif re.match(r"^costReduction\+=(\d+)", clause):
+                self.buffs["costReduction"] = int(self.buffs.get("costReduction", 0) or 0) + int(
+                    re.match(r"^costReduction\+=(\d+)", clause).group(1)
+                )
+            elif re.match(r"^costIncrease\+=(\d+)", clause):
+                self.buffs["costIncrease"] = int(self.buffs.get("costIncrease", 0) or 0) + int(
+                    re.match(r"^costIncrease\+=(\d+)", clause).group(1)
+                )
+            elif re.match(r"^nullifyDebuff\+=(\d+)", clause):
+                self.buffs["nullifyDebuff"] = int(self.buffs.get("nullifyDebuff", 0) or 0) + int(
+                    re.match(r"^nullifyDebuff\+=(\d+)", clause).group(1)
+                )
+            elif re.match(r"^removeDebuffs\((\d+)\)", clause):
+                rem_n = int(re.match(r"^removeDebuffs\((\d+)\)", clause).group(1))
+                for dk in ("uneaseTurns", "doubleCostTurns", "doubleBuffCostTurns", "nullifyGenkiTurns"):
+                    if rem_n <= 0:
+                        break
+                    if int(self.buffs.get(dk, 0) or 0) > 0:
+                        self.buffs[dk] = 0
+                        rem_n -= 1
             elif re.match(r"^halfCostTurns\+=(\d+)", clause):
                 self.buffs["halfCostTurns"] = int(self.buffs.get("halfCostTurns", 0) or 0) + int(
                     re.match(r"^halfCostTurns\+=(\d+)", clause).group(1)
                 )
             elif re.match(r"^doubleCostTurns\+=(\d+)", clause):
-                self.buffs["doubleCostTurns"] = int(self.buffs.get("doubleCostTurns", 0) or 0) + int(
-                    re.match(r"^doubleCostTurns\+=(\d+)", clause).group(1)
-                )
+                if int(self.buffs.get("nullifyDebuff", 0) or 0) > 0:
+                    self.buffs["nullifyDebuff"] = max(0, int(self.buffs["nullifyDebuff"]) - 1)
+                else:
+                    self.buffs["doubleCostTurns"] = int(self.buffs.get("doubleCostTurns", 0) or 0) + int(
+                        re.match(r"^doubleCostTurns\+=(\d+)", clause).group(1)
+                    )
             elif re.match(r"^doubleBuffCostTurns\+=(\d+)", clause):
-                self.buffs["doubleBuffCostTurns"] = int(self.buffs.get("doubleBuffCostTurns", 0) or 0) + int(
-                    re.match(r"^doubleBuffCostTurns\+=(\d+)", clause).group(1)
-                )
+                if int(self.buffs.get("nullifyDebuff", 0) or 0) > 0:
+                    self.buffs["nullifyDebuff"] = max(0, int(self.buffs["nullifyDebuff"]) - 1)
+                else:
+                    self.buffs["doubleBuffCostTurns"] = int(self.buffs.get("doubleBuffCostTurns", 0) or 0) + int(
+                        re.match(r"^doubleBuffCostTurns\+=(\d+)", clause).group(1)
+                    )
             elif re.match(r"^nullifyGenkiTurns\+=(\d+)", clause):
-                self.buffs["nullifyGenkiTurns"] = int(self.buffs.get("nullifyGenkiTurns", 0) or 0) + int(
-                    re.match(r"^nullifyGenkiTurns\+=(\d+)", clause).group(1)
+                if int(self.buffs.get("nullifyDebuff", 0) or 0) > 0:
+                    self.buffs["nullifyDebuff"] = max(0, int(self.buffs["nullifyDebuff"]) - 1)
+                else:
+                    self.buffs["nullifyGenkiTurns"] = int(self.buffs.get("nullifyGenkiTurns", 0) or 0) + int(
+                        re.match(r"^nullifyGenkiTurns\+=(\d+)", clause).group(1)
+                    )
+            elif re.match(r"^uneaseTurns\+=(\d+)", clause):
+                if int(self.buffs.get("nullifyDebuff", 0) or 0) > 0:
+                    self.buffs["nullifyDebuff"] = max(0, int(self.buffs["nullifyDebuff"]) - 1)
+                else:
+                    self.buffs["uneaseTurns"] = int(self.buffs.get("uneaseTurns", 0) or 0) + int(
+                        re.match(r"^uneaseTurns\+=(\d+)", clause).group(1)
+                    )
+            elif re.match(r"^nullifyCostCards\+=(\d+)", clause):
+                self.buffs["nullifyCostCards"] = int(self.buffs.get("nullifyCostCards", 0) or 0) + int(
+                    re.match(r"^nullifyCostCards\+=(\d+)", clause).group(1)
                 )
+            elif re.match(r"^nullifyCostActiveCards\+=(\d+)", clause):
+                self.buffs["nullifyCostActiveCards"] = int(self.buffs.get("nullifyCostActiveCards", 0) or 0) + int(
+                    re.match(r"^nullifyCostActiveCards\+=(\d+)", clause).group(1)
+                )
+            elif re.match(r"^turnsRemaining\+=(\d+)", clause):
+                self.turns_remaining += int(re.match(r"^turnsRemaining\+=(\d+)", clause).group(1))
+            elif re.match(r"^removeRandom\[([^\]]+)\](?:\((\d+)\))?$", clause):
+                m_rt = re.match(r"^removeRandom\[([^\]]+)\](?:\((\d+)\))?$", clause)
+                if m_rt and "trouble" in m_rt.group(1).lower():
+                    rem_cnt = int(m_rt.group(2)) if m_rt.group(2) else 1
+                    piles_to_check: List[List[int]] = [self.battle_draw_pile, self.battle_discard_pile]
+                    if "hand" in m_rt.group(1).lower():
+                        piles_to_check.insert(0, self.battle_hand)
+                    for _ in range(rem_cnt):
+                        exiled_t: Optional[int] = None
+                        for zone_pile in piles_to_check:
+                            exiled_t = self._remove_one_card(zone_pile, 23, base_id=23, db=db)
+                            if exiled_t is None and db is not None:
+                                for z_idx, z_cid in enumerate(zone_pile):
+                                    z_row = db.get_card_by_id(z_cid)
+                                    if z_row and str(z_row.get("type") or "").lower() == "trouble":
+                                        exiled_t = zone_pile.pop(z_idx)
+                                        break
+                            if exiled_t is not None:
+                                break
+                        if exiled_t is not None:
+                            self.battle_exhaust_pile.append(exiled_t)
+                            ex_fam = self._family_id(exiled_t, base_id=23 if exiled_t == 23 else None, db=db)
+                            self.battle_exhausted_counts[ex_fam] = self.battle_exhausted_counts.get(ex_fam, 0) + 1
+                            tot_t = self._total_battle_copies(exiled_t, base_id=ex_fam, db=db) if self.produce_deck else 1
+                            if not self.produce_deck or self.battle_exhausted_counts[ex_fam] >= max(1, tot_t):
+                                self.used_limit_cards.add(exiled_t)
+                            exhaust_n_now = len(self.battle_exhaust_pile)
+                            self._record_zone_event(
+                                f"触发移除干扰牌效果：将{self._card_label(exiled_t, db=db)}移动至【除外】"
+                            )
             elif re.match(r"^fixedStamina\+=(\d+)", clause):
                 self.stamina = min(self.max_stamina, self.stamina + int(re.match(r"^fixedStamina\+=(\d+)", clause).group(1)))
             elif re.match(r"^fixedStamina-=(\d+)", clause):
@@ -1177,6 +1580,11 @@ class GameStateTracker:
         d_row = db.get_drink_by_id(drink_id) if db is not None else None
         if not dsl and d_row:
             dsl = d_row.get("dsl_actions") or ""
+        rand_hand_adds = len(re.findall(r"\baddRandomUpgraded(?:SSR)?CardToHand\b", strip_phased_dsl_blocks(dsl)))
+        if rand_hand_adds == 0 and not dsl.strip() and drink_id == 19:
+            rand_hand_adds = 1
+        if rand_hand_adds > 0:
+            self.battle_pending_random_hand_cards += rand_hand_adds
         shield_before = self.genki
         hp_before = self.stamina
         for clause in _split_top_level_dsl_clauses(dsl):
@@ -1184,12 +1592,18 @@ class GameStateTracker:
                 continue
             m_fg = re.match(r"^fixedGenki\+=(\d+)", clause)
             if m_fg:
-                self.genki += int(m_fg.group(1))
+                fg_v = int(m_fg.group(1))
+                self.genki += fg_v
+                if fg_v > 0:
+                    self._last_card_zeroed_genki = False
                 continue
             m_g = re.match(r"^genki\+=(\d+)", clause)
             if m_g:
                 if int(self.buffs.get("nullifyGenkiTurns", 0) or 0) <= 0:
-                    self.genki += int(m_g.group(1))
+                    g_v = int(m_g.group(1))
+                    self.genki += g_v
+                    if g_v > 0:
+                        self._last_card_zeroed_genki = False
                 continue
             m_m = re.match(r"^motivation\+=(\d+)", clause)
             if m_m:
@@ -1210,9 +1624,19 @@ class GameStateTracker:
             m_gi = re.match(r"^goodImpressionTurns\+=(\d+)", clause)
             if m_gi:
                 base_gi = int(m_gi.group(1))
-                mult = 1.0 + max(0.0, self.good_impression_effect_buff)
+                mult = 1.0
+                if self.good_impression_gain_buff_turns > 0 and self.good_impression_gain_buff > 0.0:
+                    mult += self.good_impression_gain_buff
                 gain = ceil_int(base_gi * mult)
                 self.buffs["goodImpressionTurns"] = int(self.buffs.get("goodImpressionTurns", 0) or 0) + max(base_gi, gain)
+                continue
+            m_nc = re.match(r"^nullifyCostCards\+=(\d+)", clause)
+            if m_nc:
+                self.buffs["nullifyCostCards"] = int(self.buffs.get("nullifyCostCards", 0) or 0) + int(m_nc.group(1))
+                continue
+            m_nca = re.match(r"^nullifyCostActiveCards\+=(\d+)", clause)
+            if m_nca:
+                self.buffs["nullifyCostActiveCards"] = int(self.buffs.get("nullifyCostActiveCards", 0) or 0) + int(m_nca.group(1))
                 continue
             m_dc = re.match(r"^doubleCostTurns\+=(\d+)", clause)
             if m_dc:
@@ -1233,6 +1657,10 @@ class GameStateTracker:
             m_s = re.match(r"^fixedStamina\+=(\d+)", clause)
             if m_s:
                 self.stamina = min(self.max_stamina, self.stamina + int(m_s.group(1)))
+                continue
+            m_s_sub = re.match(r"^fixedStamina-=(\d+)", clause)
+            if m_s_sub:
+                self.stamina = max(1, self.stamina - int(m_s_sub.group(1)))
         if self.genki != shield_before or self.stamina != hp_before:
             dname = (d_row.get("name") if d_row else None) or f"#{drink_id}"
             self._record_shield_event(f"喝《{dname}》: 盾 {shield_before}->{self.genki}, 血 {hp_before}->{self.stamina}")
@@ -1246,12 +1674,19 @@ class GameStateTracker:
         self.battle_played_counts.clear()
         self.battle_exhausted_counts.clear()
         self.battle_generated_cards.clear()
+        self.battle_pending_random_hand_cards = 0
         self.pending_top_deck.clear()
         self.cards_played_history.clear()
         self.drinks_used_history.clear()
         self.signature_genki_trigger_active = False
         self.signature_genki_counter = 0
         self.good_impression_effect_buff = 0.0
+        self.good_impression_gain_buff = 0.0
+        self.good_impression_gain_buff_turns = 0
+        self.motivation_gain_buff = 0.0
+        self.motivation_gain_buff_turns = 0
+        self.score_debuff = 0.0
+        self.score_debuff_turns = 0
         self.signature_gi_recast_counter = 0
         self.signature_gi_recasts_remaining = 2
         self.signature_gi_recast_used_turn = False
@@ -1260,6 +1695,7 @@ class GameStateTracker:
         self.turns_remaining = 10
         self.card_uses_remaining = 1
         self.genki = 0
+        self._last_card_zeroed_genki = False
         self.shield_history.clear()
 
         self.battle_hand.clear()
@@ -1292,6 +1728,10 @@ class GameStateTracker:
             return
         if obs.genki > 0:
             self.genki = int(obs.genki)
+            self._last_card_zeroed_genki = False
+        elif self._last_card_zeroed_genki:
+            self.genki = 0
+            obs.genki = 0
         elif self.genki > 0:
             obs.genki = int(self.genki)
 
@@ -1317,6 +1757,12 @@ class GameStateTracker:
             "doubleCostTurns",
             "doubleBuffCostTurns",
             "nullifyGenkiTurns",
+            "uneaseTurns",
+            "nullifyDebuff",
+            "nullifyCostCards",
+            "nullifyCostActiveCards",
+            "costReduction",
+            "costIncrease",
             "prideTurns",
         ):
             val = int(obs.buffs.get(bk, 0) or 0)
@@ -1331,20 +1777,25 @@ class GameStateTracker:
         gi = int(self.buffs.get("goodImpressionTurns", 0) or 0)
         half_t = int(self.buffs.get("halfCostTurns", 0) or 0)
         pride_t = int(self.buffs.get("prideTurns", 0) or 0)
+        cr_v = int(self.buffs.get("costReduction", 0) or 0)
         dbc_t = int(self.buffs.get("doubleBuffCostTurns", 0) or 0)
         ng_t = int(self.buffs.get("nullifyGenkiTurns", 0) or 0)
+        un_t = int(self.buffs.get("uneaseTurns", 0) or 0)
         ex_n = len(self.battle_exhaust_pile)
         gi_buff_pct = int(round(self.good_impression_effect_buff * 100))
         gi_extra = f"(强化+{gi_buff_pct}%)" if gi_buff_pct > 0 else ""
         pride_seg = f" | 👑プライド: {pride_t}回合" if pride_t > 0 else ""
+        cr_seg = f" | 📉减耗: -{cr_v}" if cr_v > 0 else ""
         debuff_segs = ""
         if dbc_t > 0:
             debuff_segs += f" | ⚠️Buff消耗×2:{dbc_t}T"
         if ng_t > 0:
             debuff_segs += f" | 🚫禁元气:{ng_t}T"
+        if un_t > 0:
+            debuff_segs += f" | 😰不安:{un_t}T"
         base = (
             f"🛡️当前护盾(元気): {self.genki} | ❤️真实体力: {self.stamina}/{self.max_stamina} "
-            f"| 👍好印象: {gi}层{gi_extra} | 🔥干劲(やる気): {mot}{pride_seg}{debuff_segs} | 🚫除外区: {ex_n}张 | 🪶绿血减半: {half_t}回合"
+            f"| 👍好印象: {gi}层{gi_extra} | 🔥干劲(やる気): {mot}{pride_seg}{cr_seg}{debuff_segs} | 🚫除外区: {ex_n}张 | 🪶绿血减半: {half_t}回合"
         )
         if self.shield_history:
             return f"{base}\n  - 盾血流水账: " + " | ".join(self.shield_history[-3:])
@@ -1357,6 +1808,8 @@ class GameStateTracker:
         self.stamina = obs.stamina
         self.max_stamina = obs.max_stamina
         self.genki = obs.genki
+        if obs.genki > 0:
+            self._last_card_zeroed_genki = False
         self.score = obs.score
         if getattr(obs, "p_points", 0) > 0 or obs.scene_type == "shop":
             self.p_points = int(getattr(obs, "p_points", 0) or 0)
@@ -1581,10 +2034,18 @@ class GameStateTracker:
             "battle_played_counts": {str(k): int(v) for k, v in self.battle_played_counts.items()},
             "battle_exhausted_counts": {str(k): int(v) for k, v in self.battle_exhausted_counts.items()},
             "battle_generated_cards": list(self.battle_generated_cards),
+            "battle_pending_random_hand_cards": self.battle_pending_random_hand_cards,
+            "last_card_zeroed_genki": self._last_card_zeroed_genki,
             "pending_top_deck": list(self.pending_top_deck),
             "signature_genki_trigger_active": self.signature_genki_trigger_active,
             "signature_genki_counter": self.signature_genki_counter,
             "good_impression_effect_buff": self.good_impression_effect_buff,
+            "good_impression_gain_buff": self.good_impression_gain_buff,
+            "good_impression_gain_buff_turns": self.good_impression_gain_buff_turns,
+            "motivation_gain_buff": self.motivation_gain_buff,
+            "motivation_gain_buff_turns": self.motivation_gain_buff_turns,
+            "score_debuff": self.score_debuff,
+            "score_debuff_turns": self.score_debuff_turns,
             "signature_gi_recast_counter": self.signature_gi_recast_counter,
             "signature_gi_recasts_remaining": self.signature_gi_recasts_remaining,
             "signature_gi_recast_used_turn": self.signature_gi_recast_used_turn,
@@ -1654,10 +2115,18 @@ class GameStateTracker:
         self.battle_played_counts = {int(k): int(v) for k, v in (data.get("battle_played_counts") or {}).items()}
         self.battle_exhausted_counts = {int(k): int(v) for k, v in (data.get("battle_exhausted_counts") or {}).items()}
         self.battle_generated_cards = [int(x) for x in (data.get("battle_generated_cards") or [])]
+        self.battle_pending_random_hand_cards = int(data.get("battle_pending_random_hand_cards", 0) or 0)
+        self._last_card_zeroed_genki = bool(data.get("last_card_zeroed_genki", False))
         self.pending_top_deck = [int(x) for x in (data.get("pending_top_deck") or [])]
         self.signature_genki_trigger_active = bool(data.get("signature_genki_trigger_active", False))
         self.signature_genki_counter = int(data.get("signature_genki_counter", 0))
         self.good_impression_effect_buff = float(data.get("good_impression_effect_buff", 0.0))
+        self.good_impression_gain_buff = float(data.get("good_impression_gain_buff", 0.0))
+        self.good_impression_gain_buff_turns = int(data.get("good_impression_gain_buff_turns", 0))
+        self.motivation_gain_buff = float(data.get("motivation_gain_buff", 0.0))
+        self.motivation_gain_buff_turns = int(data.get("motivation_gain_buff_turns", 0))
+        self.score_debuff = float(data.get("score_debuff", 0.0))
+        self.score_debuff_turns = int(data.get("score_debuff_turns", 0))
         self.signature_gi_recast_counter = int(data.get("signature_gi_recast_counter", 0))
         self.signature_gi_recasts_remaining = int(data.get("signature_gi_recasts_remaining", 2))
         self.signature_gi_recast_used_turn = bool(data.get("signature_gi_recast_used_turn", False))
@@ -1708,6 +2177,7 @@ class GameStateTracker:
         self.battle_played_counts.clear()
         self.battle_exhausted_counts.clear()
         self.battle_generated_cards.clear()
+        self.battle_pending_random_hand_cards = 0
         self.pending_top_deck.clear()
         self.cards_played_history.clear()
         self.drinks_used_history.clear()
@@ -1723,6 +2193,12 @@ class GameStateTracker:
         self.signature_genki_trigger_active = False
         self.signature_genki_counter = 0
         self.good_impression_effect_buff = 0.0
+        self.good_impression_gain_buff = 0.0
+        self.good_impression_gain_buff_turns = 0
+        self.motivation_gain_buff = 0.0
+        self.motivation_gain_buff_turns = 0
+        self.score_debuff = 0.0
+        self.score_debuff_turns = 0
         self.signature_gi_recast_counter = 0
         self.signature_gi_recasts_remaining = 2
         self.signature_gi_recast_used_turn = False
@@ -1733,5 +2209,6 @@ class GameStateTracker:
         self.stamina = 30
         self.max_stamina = 30
         self.genki = 0
+        self._last_card_zeroed_genki = False
         self.score = 0
         self.buffs.clear()

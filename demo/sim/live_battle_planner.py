@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 from demo.core.db import GakumasDB
 from demo.core.idol_guides import resolve_card_family_meta
+from demo.core.rules import strip_phased_dsl_blocks
 from demo.schemas import LegalAction, RecognizedCard, RecognizedDrink, ScreenObservation
 from demo.sim.battle_simulator import (
     BattleConfig,
@@ -69,7 +70,9 @@ from demo.sim.battle_simulator import (
 from demo.sim.ismcts import ISMCTSAgent, ISMCTSConfig
 from demo.sim.maskable_ppo import MaskablePPOConfig, MaskablePPOTrainer, PolicyValueNet
 from demo.sim.p_item_dsl import (
+    LOGIC_DEFAULT_P_ITEM_BY_PID,
     SENSE_DEFAULT_P_ITEM_BY_PID,
+    build_logic_dsl_p_item_configs,
     build_non_pidol_stage_p_item_configs,
     build_sense_dsl_p_item_configs,
 )
@@ -144,6 +147,11 @@ assert not (set(_KNOWN_STAGE_P_ITEMS) & set(_SENSE_DSL_STAGE_P_ITEMS)), (
     f"Overlapping P-item IDs: {sorted(set(_KNOWN_STAGE_P_ITEMS) & set(_SENSE_DSL_STAGE_P_ITEMS))}"
 )
 _KNOWN_STAGE_P_ITEMS.update(_SENSE_DSL_STAGE_P_ITEMS)
+_LOGIC_DSL_STAGE_P_ITEMS = build_logic_dsl_p_item_configs()
+assert not (set(_KNOWN_STAGE_P_ITEMS) & set(_LOGIC_DSL_STAGE_P_ITEMS)), (
+    f"Overlapping P-item IDs: {sorted(set(_KNOWN_STAGE_P_ITEMS) & set(_LOGIC_DSL_STAGE_P_ITEMS))}"
+)
+_KNOWN_STAGE_P_ITEMS.update(_LOGIC_DSL_STAGE_P_ITEMS)
 for _np_id, _np_cfg in build_non_pidol_stage_p_item_configs().items():
     _KNOWN_STAGE_P_ITEMS.setdefault(_np_id, _np_cfg)
 
@@ -200,6 +208,82 @@ _SENSE_DSL_FALLBACK_SIGS_BY_PID: Dict[int, Tuple[int, ...]] = {
     158: (884,),
     160: (910,),
 }
+_LOGIC_DSL_FALLBACK_SIGS_BY_PID: Dict[int, Tuple[int, ...]] = {
+    3: (187,),
+    5: (191,),
+    6: (193,),
+    8: (197,),
+    12: (205,),
+    14: (209,),
+    15: (211,),
+    17: (215,),
+    21: (223,),
+    23: (227,),
+    24: (229,),
+    26: (233,),
+    28: (265,),
+    29: (269,),
+    30: (271,),
+    33: (281,),
+    35: (287,),
+    38: (315,),
+    40: (321,),
+    41: (323,),
+    42: (325,),
+    47: (335,),
+    48: (337,),
+    50: (345,),
+    52: (349,),
+    54: (355,),
+    55: (357,),
+    62: (459,),
+    68: (473, 65),
+    72: (483, 41),
+    73: (485, 61),
+    76: (491, 59),
+    81: (507,),
+    87: (533,),
+    88: (535,),
+    96: (565,),
+    98: (569, 133),
+    99: (571,),
+    100: (573,),
+    103: (579,),
+    107: (601,),
+    108: (603,),
+    110: (607, 831),
+    117: (631,),
+    128: (766,),
+    153: (868,),
+    159: (888,),
+}
+_LOGIC_DSL_MOTIVATION_PIDS: frozenset[int] = frozenset({
+    6,
+    8,
+    15,
+    17,
+    24,
+    26,
+    29,
+    30,
+    35,
+    40,
+    47,
+    48,
+    52,
+    55,
+    62,
+    72,
+    73,
+    88,
+    98,
+    99,
+    100,
+    107,
+    117,
+    153,
+    159,
+})
 _BANNED_DRINK_IDS = frozenset({19})  # #19 初星スペシャル青汁 (banned)
 
 
@@ -288,6 +372,7 @@ def build_p_items_from_loadout(
     if not equipped_p_items:
         if scenario_id in ("hif_honsen", "hif"):
             _logic_default_item_by_pid = {
+                **LOGIC_DEFAULT_P_ITEM_BY_PID,
                 31: 87,
                 64: 180,
                 79: 226,
@@ -642,6 +727,14 @@ def build_live_battle_config(
             fallback_ids = (930, 159, 105, 113, 75, 23)
         elif p_idol_id is not None and int(p_idol_id) in _SENSE_DSL_FALLBACK_SIGS_BY_PID:
             fallback_ids = (*_SENSE_DSL_FALLBACK_SIGS_BY_PID[int(p_idol_id)], 159, 105, 113, 75, 23)
+        elif p_idol_id is not None and int(p_idol_id) in _LOGIC_DSL_FALLBACK_SIGS_BY_PID:
+            _pid_int = int(p_idol_id)
+            _logic_core = (
+                (159, 137, 139, 97, 23)
+                if _pid_int in _LOGIC_DSL_MOTIVATION_PIDS
+                else (159, 137, 129, 299, 23)
+            )
+            fallback_ids = (*_LOGIC_DSL_FALLBACK_SIGS_BY_PID[_pid_int], *_logic_core)
         else:
             fallback_ids = (812, 814, 159, 105, 113, 75, 23) if plan_l == "sense" else (920, 922, 159, 129, 127, 137, 23)
         for fallback_cid in fallback_ids:
@@ -2280,52 +2373,114 @@ class LiveBattlePlanner:
                 sim.genki = floor_g
 
         obs_p_rem = getattr(obs, "p_item_remaining_counts", None) or {}
-        if 0 in obs_p_rem and sim.config is not None:
-            rem_cnt = int(obs_p_rem[0])
-            stage_gc_item = next(
-                (
-                    it for it in (sim.config.p_items or ())
-                    if it.mode == "stage"
-                    and (
-                        int(getattr(it, "trigger_every_n_gc_cards", 0) or 0) > 0
-                        or it.item_id in (9139, 424, 425)
-                    )
-                ),
-                None,
+        if obs_p_rem and sim.config is not None:
+            stage_gc_item = None
+            stage_mot_item = None
+            stage_mental_conc_item = None
+            if 0 in obs_p_rem:
+                rem_cnt = int(obs_p_rem[0])
+                stage_gc_item = next(
+                    (
+                        it for it in (sim.config.p_items or ())
+                        if it.mode == "stage"
+                        and (
+                            int(getattr(it, "trigger_every_n_gc_cards", 0) or 0) > 0
+                            or it.item_id in (9139, 424, 425)
+                        )
+                    ),
+                    None,
+                )
+                if stage_gc_item is not None:
+                    n_req = int(getattr(stage_gc_item, "trigger_every_n_gc_cards", 0) or 4)
+                    if 1 <= rem_cnt <= n_req:
+                        iid = int(stage_gc_item.item_id)
+                        cur_c = int(sim.card_effect_counters.get(-iid, sim.p_item_sense_gc_counters.get(iid, 0)) or 0)
+                        synced_c = (cur_c // n_req) * n_req + (n_req - rem_cnt)
+                        sim.p_item_sense_gc_counters[iid] = synced_c
+                        if -iid in sim.card_effect_counters or iid in (9139, 424, 425):
+                            sim.card_effect_counters[-iid] = synced_c
+                stage_mot_item = next(
+                    (
+                        it for it in (sim.config.p_items or ())
+                        if it.mode == "stage" and int(getattr(it, "trigger_every_n_direct_mot", 0) or 0) > 0
+                    ),
+                    None,
+                )
+                if stage_mot_item is not None:
+                    n_req_m = int(stage_mot_item.trigger_every_n_direct_mot)
+                    if 1 <= rem_cnt <= n_req_m:
+                        cur_m = int(sim.p_item_mot_counters.get(stage_mot_item.item_id, 0) or 0)
+                        sim.p_item_mot_counters[stage_mot_item.item_id] = (cur_m // n_req_m) * n_req_m + (n_req_m - rem_cnt)
+                stage_mental_conc_item = next(
+                    (
+                        it for it in (sim.config.p_items or ())
+                        if it.mode == "stage" and int(getattr(it, "trigger_every_n_mental_cards", 0) or 0) > 0
+                    ),
+                    None,
+                )
+                if stage_mental_conc_item is not None:
+                    n_req_mc = int(stage_mental_conc_item.trigger_every_n_mental_cards)
+                    if 1 <= rem_cnt <= n_req_mc:
+                        cur_mc = int(sim.p_item_mental_conc_counters.get(stage_mental_conc_item.item_id, 0) or 0)
+                        sim.p_item_mental_conc_counters[stage_mental_conc_item.item_id] = (cur_mc // n_req_mc) * n_req_mc + (n_req_mc - rem_cnt)
+
+            # Generic DSL P-item HUD counter / remaining-limit synchronization (all Logic & Sense DSL P-items)
+            handled_legacy_ids = {
+                int(it.item_id)
+                for it in (stage_gc_item, stage_mot_item, stage_mental_conc_item)
+                if it is not None
+            }
+            stage_dsl_items = [
+                it for it in (sim.config.p_items or ())
+                if it.mode == "stage" and bool(getattr(it, "dsl_effects", ""))
+            ]
+            # Primary pIdol stage item corresponds to HUD slot 0; other slots map by order if present.
+            primary_dsl_item = next(
+                (it for it in stage_dsl_items if str(getattr(it, "source_type", "")) == "pIdol"),
+                stage_dsl_items[0] if stage_dsl_items else None,
             )
-            if stage_gc_item is not None:
-                n_req = int(getattr(stage_gc_item, "trigger_every_n_gc_cards", 0) or 4)
-                if 1 <= rem_cnt <= n_req:
-                    iid = int(stage_gc_item.item_id)
-                    cur_c = int(sim.card_effect_counters.get(-iid, sim.p_item_sense_gc_counters.get(iid, 0)) or 0)
-                    synced_c = (cur_c // n_req) * n_req + (n_req - rem_cnt)
-                    sim.p_item_sense_gc_counters[iid] = synced_c
-                    if -iid in sim.card_effect_counters or iid in (9139, 424, 425):
-                        sim.card_effect_counters[-iid] = synced_c
-            stage_mot_item = next(
-                (
-                    it for it in (sim.config.p_items or ())
-                    if it.mode == "stage" and int(getattr(it, "trigger_every_n_direct_mot", 0) or 0) > 0
-                ),
-                None,
-            )
-            if stage_mot_item is not None:
-                n_req_m = int(stage_mot_item.trigger_every_n_direct_mot)
-                if 1 <= rem_cnt <= n_req_m:
-                    cur_m = int(sim.p_item_mot_counters.get(stage_mot_item.item_id, 0) or 0)
-                    sim.p_item_mot_counters[stage_mot_item.item_id] = (cur_m // n_req_m) * n_req_m + (n_req_m - rem_cnt)
-            stage_mental_conc_item = next(
-                (
-                    it for it in (sim.config.p_items or ())
-                    if it.mode == "stage" and int(getattr(it, "trigger_every_n_mental_cards", 0) or 0) > 0
-                ),
-                None,
-            )
-            if stage_mental_conc_item is not None:
-                n_req_mc = int(stage_mental_conc_item.trigger_every_n_mental_cards)
-                if 1 <= rem_cnt <= n_req_mc:
-                    cur_mc = int(sim.p_item_mental_conc_counters.get(stage_mental_conc_item.item_id, 0) or 0)
-                    sim.p_item_mental_conc_counters[stage_mental_conc_item.item_id] = (cur_mc // n_req_mc) * n_req_mc + (n_req_mc - rem_cnt)
+            slot_items_to_sync: List[Tuple[int, Any]] = []
+            if primary_dsl_item is not None:
+                slot_items_to_sync.append((0, primary_dsl_item))
+            extra_idx = 1
+            for it in stage_dsl_items:
+                if primary_dsl_item is not None and it is primary_dsl_item:
+                    continue
+                slot_items_to_sync.append((extra_idx, it))
+                extra_idx += 1
+
+            for slot_idx, dsl_it in slot_items_to_sync:
+                if slot_idx not in obs_p_rem:
+                    continue
+                iid = int(dsl_it.item_id)
+                if iid in handled_legacy_ids:
+                    continue
+                s_rem = int(obs_p_rem[slot_idx])
+                dsl_txt_it = str(getattr(dsl_it, "dsl_effects", "") or "")
+                own_trigs = [
+                    tr for tr in sim.triggers
+                    if tr.owner_uid == -iid and tr.delay is None
+                ]
+                m_ec = re.search(r"\beffectCounter\s*%\s*(\d+)\s*==\s*(\d+)", dsl_txt_it)
+                if m_ec is not None:
+                    period = int(m_ec.group(1))
+                    if period > 0 and 1 <= s_rem <= period:
+                        for tr in own_trigs:
+                            ckey = sim._trig_counter_key(tr)
+                            cur_c = int(sim.card_effect_counters.get(ckey, 0) or 0)
+                            sim.card_effect_counters[ckey] = (cur_c // period) * period + (period - s_rem)
+                else:
+                    lim_trigs = [
+                        tr for tr in own_trigs
+                        if tr.limit is not None and tr.p_item_id == iid
+                    ]
+                    if len(lim_trigs) == 1:
+                        tr0 = lim_trigs[0]
+                        lim_v = int(tr0.limit)
+                        if 0 <= s_rem <= lim_v:
+                            synced_used = lim_v - s_rem
+                            tr0.triggers_count = synced_used
+                            sim.p_item_trigger_counts[iid] = synced_used
 
         # Strictly conserve existing CardInstances while matching live hand to obs.cards
         if obs.cards:
@@ -2346,7 +2501,7 @@ class LiveBattlePlanner:
             # Live UI playability reconciliation: if HUD marks a card playable, guarantee sim buff prerequisites match
             for card, inst in zip(obs.cards, sim.hand):
                 if getattr(card, "playable", True) and not sim.can_play_card(inst):
-                    cost_var, eff_amt = sim._effective_cost(inst.cfg)
+                    cost_var, eff_amt = sim._effective_cost(inst.cfg, owner=inst)
                     vis_play = getattr(card, "visual_playable", None)
                     if cost_var not in ("cost", "stamina") and int(sim.buffs.get(cost_var, 0) or 0) < eff_amt:
                         if cost_var in ("motivation", "concentration", "goodConditionTurns") and vis_play is not True:
@@ -2519,6 +2674,19 @@ class LiveBattlePlanner:
         base_id = int(crow.get("base_id") or card_id)
         return base_id == 162 or "doubleCardEffectCards+=" in str(crow.get("dsl_actions") or "")
 
+    def _has_active_turn_skip_trigger(self) -> bool:
+        """Return True when sim has an active non-exhausted `turnSkipped` trigger (e.g. #723) with >=2 turns left."""
+        sim = self._sim
+        if sim is None or int(getattr(sim, "turns_remaining", 0) or 0) < 2:
+            return False
+        return any(
+            tr.phase == "turnSkipped"
+            and (tr.limit is None or tr.triggers_count < tr.limit)
+            and (tr.ttl is None or tr.ttl >= 0)
+            and (tr.delay is None or tr.delay < 0)
+            for tr in (getattr(sim, "triggers", None) or ())
+        )
+
     @staticmethod
     def _is_kimegao_burst_card_id(card_id: int) -> bool:
         """Return True for #777/#778 びしっとキメ顔(+)."""
@@ -2567,8 +2735,9 @@ class LiveBattlePlanner:
         base_id = int(crow.get("base_id") or card_id)
         if base_id == 775:
             return True
+        non_phased_dsl = strip_phased_dsl_blocks(str(crow.get("dsl_actions") or "")).lower()
         return crow.get("limit_count") == 1 and bool(
-            re.search(r"setscorebuff\([^,]+,\s*(\d+)\)", str(crow.get("dsl_actions") or "").lower())
+            re.search(r"setscorebuff\([^,]+,\s*(\d+)\)", non_phased_dsl)
         )
 
     def _score_buff_drink_info(self, drink_id: int) -> Tuple[bool, int, float]:
@@ -2713,6 +2882,7 @@ class LiveBattlePlanner:
                 else (obs.turns_remaining or 1)
             ),
         )
+        has_active_turn_skip_trigger = self._has_active_turn_skip_trigger()
         has_unexhausted_813 = is_sense_plan and (
             self._sim.has_unexhausted_card_family(813)
             or any(
@@ -2962,11 +3132,14 @@ class LiveBattlePlanner:
                     and int((aid_to_ui[aid].payload or {}).get("card_id") or 0) == 23
                     for aid in allowed_root
                 )
-                if self._sim.should_prune_blank_end_turn(
-                    has_non_trouble_card=has_root_non_trouble,
-                    has_trouble_card=has_root_trouble,
-                    stamina=int(obs.stamina or 0),
-                    turns_remaining=live_rem_turns,
+                if (
+                    not has_active_turn_skip_trigger
+                    and self._sim.should_prune_blank_end_turn(
+                        has_non_trouble_card=has_root_non_trouble,
+                        has_trouble_card=has_root_trouble,
+                        stamina=int(obs.stamina or 0),
+                        turns_remaining=live_rem_turns,
+                    )
                 ):
                     allowed_root.discard(self._codec.end_turn_action_id)
 
@@ -3196,7 +3369,7 @@ class LiveBattlePlanner:
             ranked_aids = sorted(cand_pool, key=lambda a: float(probs[a]), reverse=True)
             for cand_aid in ranked_aids:
                 cand_act = aid_to_ui[cand_aid]
-                if cand_act.action_type != "end_turn" or len(aid_to_ui) == 1:
+                if cand_act.action_type != "end_turn" or len(aid_to_ui) == 1 or has_active_turn_skip_trigger:
                     chosen_ui = cand_act
                     best_aid = cand_aid
                     break
@@ -3350,7 +3523,7 @@ class LiveBattlePlanner:
                 )
                 u_is_dom_free = self._sim.is_safe_dominating_free_card(best_u_inst)
                 should_override = (
-                    chosen_ui.action_type == "end_turn"
+                    (chosen_ui.action_type == "end_turn" and not has_active_turn_skip_trigger)
                     or chosen_cid_u == 23
                     or (u_is_dom_free and best_u_q >= paired_c_q * 0.98)
                     or best_u_q > paired_c_q * 1.03
@@ -3359,7 +3532,7 @@ class LiveBattlePlanner:
                     chosen_ui = best_u_act
                     mcts_stats["best_q_score"] = max(best_q, best_u_q)
                     override_note += f" [Unmapped fallback simQ={best_u_q:,.0f}]"
-        if chosen_ui.action_type == "end_turn" and obs.stamina >= 4:
+        if chosen_ui.action_type == "end_turn" and obs.stamina >= 4 and not has_active_turn_skip_trigger:
             non_trouble_cards = [
                 a for a in legal_actions
                 if a.action_type == "play_card"
@@ -4005,6 +4178,7 @@ class LiveBattlePlanner:
         if (
             chosen_ui is not None
             and chosen_ui.action_type == "end_turn"
+            and not has_active_turn_skip_trigger
             and self._sim.is_trouble_exile_mandatory(turns_remaining=live_rem_turns)
         ):
             trouble_exile_act = next(
@@ -4070,7 +4244,7 @@ class LiveBattlePlanner:
                         "turnsremaining+=" in dsl_l
                         or inst.cfg.card_id in (170, 171, 728)
                     )
-                    top_dsl = re.split(r"\bat\s*:", re.sub(r"\{[^}]*\}", "", dsl_l), maxsplit=1)[0]
+                    non_phased_dsl = strip_phased_dsl_blocks(dsl_l)
                     pre_base_in_hand = pre_hand_bases.count(inst.cfg.base_id)
                     total_base_copies = sum(
                         1
@@ -4082,12 +4256,26 @@ class LiveBattlePlanner:
                     sim.step("card", idx)
                     p_item_drew = any(
                         it.mode == "stage"
-                        and int(getattr(it, "grant_draw_cards", 0) or 0) > 0
                         and sim.p_item_trigger_counts.get(it.item_id, 0) > pre_p_trig.get(it.item_id, 0)
+                        and (
+                            int(getattr(it, "grant_draw_cards", 0) or 0) > 0
+                            or any(
+                                tok in str(getattr(it, "dsl_effects", "") or "").lower()
+                                for tok in ("drawcard", "exchangehand", "addrandomupgraded", "moverandomtohand")
+                            )
+                        )
                         for it in (sim.config.p_items or ())
                     )
                     has_draw = (
-                        "drawcard" in top_dsl
+                        any(
+                            tok in non_phased_dsl
+                            for tok in (
+                                "drawcard",
+                                "exchangehand",
+                                "addrandomupgraded",
+                                "moverandomtohand",
+                            )
+                        )
                         or int(getattr(inst.cfg, "memory_draw_on_play", 0) or 0) > 0
                         or p_item_drew
                     )
