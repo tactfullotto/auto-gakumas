@@ -67,6 +67,11 @@ class BaseController(ABC):
         pass
 
     @property
+    def is_live_controller(self) -> bool:
+        """Return True for real hardware/emulator/window controllers (False for mocks/fakes)."""
+        return False
+
+    @property
     def resolution(self) -> Tuple[int, int]:
         """Return standard target resolution (width, height), default (1080, 1920)."""
         return (1080, 1920)

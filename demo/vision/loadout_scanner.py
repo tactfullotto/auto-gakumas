@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import difflib
 from itertools import product
 import json
+import random
 import re
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -2212,11 +2213,22 @@ class HifLoadoutScanner:
 
         h, w = frame0.shape[:2]
 
-        # If currently in icon-grid view, click the list toggle icon at (648, 1312) and verify list markers appear
+        # If currently in icon-grid view, click the list toggle pill and verify list markers appear
+        use_humanize = bool(
+            getattr(controller, "is_live_controller", False)
+            and getattr(getattr(controller, "config", None), "humanize", True)
+        )
+        from demo.maa_bridge.click_zones import CALIBRATED_ZONES, sample_point_in_bbox
+        from demo.schemas import BoundingBox
+
         if not any(tok in top_txt for tok in list_markers):
             for _tog_try in range(3):
-                tx = int(round(w * (648.0 / 720.0)))
-                ty = int(round(h * (1312.0 / 1600.0)))
+                if use_humanize:
+                    tog_box = CALIBRATED_ZONES["modal_list_toggle"].to_bbox(w, h)
+                    tx, ty = sample_point_in_bbox(tog_box, shape="pill", apply_inset=True, frame_size=(w, h))
+                else:
+                    tx = int(round(w * (648.0 / 720.0)))
+                    ty = int(round(h * (1312.0 / 1600.0)))
                 controller.click(tx, ty)
                 time.sleep(1.0)
                 frame0 = controller.screencap()
@@ -2248,10 +2260,18 @@ class HifLoadoutScanner:
                     stale_count = 0
             prev_vp = cur_vp
             if s_idx + 1 < max_scrolls:
-                sx = int(round(w * 0.50))
-                sy1 = int(round(h * 0.700))
-                sy2 = int(round(h * 0.500))
-                controller.swipe(sx, sy1, sx, sy2, duration_ms=950)
+                if use_humanize:
+                    sx1 = int(round(w * random.uniform(0.36, 0.64)))
+                    sx2 = max(int(w * 0.28), min(int(w * 0.72), sx1 + random.randint(-18, 18)))
+                    sy1 = int(round(h * random.uniform(0.675, 0.725)))
+                    sy2 = int(round(sy1 - h * random.uniform(0.190, 0.215)))
+                    dur_sw = random.randint(880, 1020)
+                    controller.swipe(sx1, sy1, sx2, sy2, duration_ms=dur_sw)
+                else:
+                    sx = int(round(w * 0.50))
+                    sy1 = int(round(h * 0.700))
+                    sy2 = int(round(h * 0.500))
+                    controller.swipe(sx, sy1, sx, sy2, duration_ms=950)
                 time.sleep(0.45)
 
         # Return cleanly to the previous setup page via bottom-left '<<' button (auto-detecting 3-icon vs 1-icon pill)
@@ -2260,9 +2280,29 @@ class HifLoadoutScanner:
 
     def _dismiss_detail_modal(self, controller: BaseController, frame: np.ndarray) -> None:
         """Close the 基本情報 detail modal via bottom-left '<<' until navigation bar disappears."""
+        from demo.maa_bridge.click_zones import sample_point_in_bbox
+        from demo.schemas import BoundingBox
+
+        use_humanize = bool(
+            getattr(controller, "is_live_controller", False)
+            and getattr(getattr(controller, "config", None), "humanize", True)
+        )
         back_x, back_y = self._detect_back_button_xy(frame)
+        fh, fw = frame.shape[:2]
         for _back_try in range(2):
-            controller.click(back_x, back_y)
+            if use_humanize:
+                rx = max(14, int(round(fw * (26.0 / 720.0))))
+                ry = max(12, int(round(fh * (22.0 / 1600.0))))
+                back_box = BoundingBox(
+                    xmin=max(0, back_x - rx),
+                    ymin=max(0, back_y - ry),
+                    xmax=min(fw, back_x + rx),
+                    ymax=min(fh, back_y + ry),
+                )
+                bx, by = sample_point_in_bbox(back_box, shape="circle", apply_inset=True, frame_size=(fw, fh))
+            else:
+                bx, by = back_x, back_y
+            controller.click(bx, by)
             time.sleep(1.2)
             after_fr = controller.screencap()
             ah = after_fr.shape[0]

@@ -109,11 +109,14 @@ const els = {
   btnLibSearch: document.getElementById("btn-lib-search"),
   libCountLabel: document.getElementById("lib-count-label"),
   libraryGrid: document.getElementById("library-grid"),
+  setMumuPath: document.getElementById("set-mumu-path"),
+  setMumuIndex: document.getElementById("set-mumu-index"),
   setAdbHost: document.getElementById("set-adb-host"),
   setAdbPort: document.getElementById("set-adb-port"),
   setAdbRoot: document.getElementById("set-adb-root"),
   setWin32Title: document.getElementById("set-win32-title"),
   btnSaveConn: document.getElementById("btn-save-conn"),
+  btnDiagMumu: document.getElementById("btn-diag-mumu"),
   btnDiagAdb: document.getElementById("btn-diag-adb"),
   diagAdbResult: document.getElementById("diag-adb-result"),
   setEngineMode: document.getElementById("set-engine-mode"),
@@ -746,7 +749,13 @@ function renderActiveInstance(full) {
   if (document.activeElement !== els.cfgPlan) els.cfgPlan.value = cfg.plan;
   if (document.activeElement !== els.cfgMode) els.cfgMode.value = cfg.mode;
   if (document.activeElement !== els.cfgTarget) {
-    els.cfgTarget.value = cfg.mode === "win32" ? cfg.win32_title : `${cfg.adb_host}:${cfg.adb_port}`;
+    if (cfg.mode === "win32") {
+      els.cfgTarget.value = cfg.win32_title;
+    } else if (cfg.mode === "mumu_ipc") {
+      els.cfgTarget.value = String(cfg.mumu_instance_index ?? 0);
+    } else {
+      els.cfgTarget.value = `${cfg.adb_host}:${cfg.adb_port}`;
+    }
   }
   if (els.cfgScenarioId && document.activeElement !== els.cfgScenarioId) {
     els.cfgScenarioId.value = cfg.scenario_id || "hajime_regular";
@@ -764,6 +773,8 @@ function renderActiveInstance(full) {
   renderScenarioRoadmap(active);
 
   // Settings view fields
+  if (els.setMumuPath && document.activeElement !== els.setMumuPath) els.setMumuPath.value = cfg.mumu_path || "";
+  if (els.setMumuIndex && document.activeElement !== els.setMumuIndex) els.setMumuIndex.value = String(cfg.mumu_instance_index ?? 0);
   if (document.activeElement !== els.setAdbHost) els.setAdbHost.value = cfg.adb_host;
   if (document.activeElement !== els.setAdbPort) els.setAdbPort.value = String(cfg.adb_port);
   if (document.activeElement !== els.setAdbRoot) els.setAdbRoot.value = cfg.adb_root_pwd;
@@ -1024,6 +1035,13 @@ function bindEvents() {
     const rawTarget = els.cfgTarget.value.trim();
     if (mode === "win32") {
       payload.win32_title = rawTarget;
+    } else if (mode === "mumu_ipc") {
+      const idxParsed = Number.parseInt(rawTarget, 10);
+      if (!Number.isNaN(idxParsed) && idxParsed >= 0) {
+        payload.mumu_instance_index = idxParsed;
+      } else if (rawTarget) {
+        payload.mumu_path = rawTarget;
+      }
     } else if (rawTarget.includes(":")) {
       const [h, p] = rawTarget.split(":");
       payload.adb_host = h.trim();
@@ -1147,6 +1165,23 @@ function bindEvents() {
     els.btnTestConn.disabled = true;
     els.btnTestConn.textContent = "探测中...";
     try {
+      if (els.cfgMode.value === "mumu_ipc") {
+        const rawTarget = els.cfgTarget.value.trim();
+        const idxParsed = Number.parseInt(rawTarget, 10);
+        const resp = await fetch("/api/test-mumu-ipc", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mumu_path: els.setMumuPath ? els.setMumuPath.value.trim() : "",
+            mumu_instance_index: Number.isNaN(idxParsed)
+              ? Number((els.setMumuIndex && els.setMumuIndex.value) || 0)
+              : idxParsed,
+          }),
+        });
+        const res = await resp.json();
+        showToast(res.message || (res.ok ? "MuMu IPC 连接成功" : "MuMu IPC 连接失败"));
+        return;
+      }
       let host = els.setAdbHost.value.trim();
       let port = Number(els.setAdbPort.value || 5555);
       const rawTarget = els.cfgTarget.value.trim();
@@ -1247,6 +1282,8 @@ function bindEvents() {
   els.btnSaveConn.addEventListener("click", async () => {
     try {
       await apiPost("/api/config", {
+        mumu_path: els.setMumuPath ? els.setMumuPath.value.trim() : "",
+        mumu_instance_index: Number((els.setMumuIndex && els.setMumuIndex.value) || 0),
         adb_host: els.setAdbHost.value.trim(),
         adb_port: Number(els.setAdbPort.value || 5555),
         adb_root_pwd: els.setAdbRoot.value.trim(),
@@ -1258,6 +1295,26 @@ function bindEvents() {
       showToast(`保存失败: ${err.message}`);
     }
   });
+
+  if (els.btnDiagMumu) {
+    els.btnDiagMumu.addEventListener("click", async () => {
+      els.diagAdbResult.textContent = "正在探测 MuMu IPC 连接...";
+      try {
+        const res = await fetch("/api/test-mumu-ipc", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mumu_path: els.setMumuPath ? els.setMumuPath.value.trim() : "",
+            mumu_instance_index: Number((els.setMumuIndex && els.setMumuIndex.value) || 0),
+          }),
+        }).then((r) => r.json());
+        els.diagAdbResult.textContent = `${res.message} (${res.latency_ms ?? 0}ms)`;
+        showToast(res.ok ? "MuMu IPC 连通性正常" : "MuMu IPC 连接失败");
+      } catch (err) {
+        els.diagAdbResult.textContent = `探测异常: ${err.message}`;
+      }
+    });
+  }
 
   els.btnDiagAdb.addEventListener("click", async () => {
     els.diagAdbResult.textContent = "正在探测 ADB 连接...";

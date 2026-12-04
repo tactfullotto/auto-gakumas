@@ -2,7 +2,7 @@
 
 [中文](README.zh.md) | [English](README.md) | [**日本語**](README.ja.md)
 
-> **LLM 不使用**のエンドツーエンド自動化ツール。**学園アイドルマスター H.I.F 本戦**カードゲームを、ADB + ローカルビジョン + PPO/ISMCTS プランナーで、プロデュース日程から最終バトルまで完全自動化します。
+> **LLM 不使用**のエンドツーエンド自動化ツール。**学園アイドルマスター H.I.F 本戦**カードゲームを、**MuMu ネイティブホスト IPC（デフォルト・ゼロ ADB）** または ADB + 擬人化ランダムクリック + ローカルビジョン + PPO/ISMCTS プランナーで完全自動化します。
 
 ---
 
@@ -22,13 +22,16 @@
 ## アーキテクチャ
 
 ```
-ADB (MuMu 127.0.0.1:16384)
+MuMu ネイティブホスト IPC（デフォルト・ゼロ ADB・約 11 ms/frame） / ADB（フォールバック）
+  • external_renderer_ipc.dll 直結による共有メモリキャプチャ & ホストタッチ注入
+  • 720×1600 実機校正セーフクリック領域 + 切断 2 次元正規分布ランダムタップ
         │
         ▼
-LiveScreenRecognizer          ← OpenCV + Tesseract OCR
+LiveScreenRecognizer          ← OpenCV + OCR
   • シーン検出 & オレンジ L 字選択枠検出
   • カード/ドリンク/スコア OCR & カスタマイズバッジ判定
-  • Pポイント「サンドイッチ法」OCR（白縁数字、HUD 遮蔽対策）
+  • Pポイント「サンドイッチ法」OCR（白縁数字・スパイク抑制 & ショップ自己修復）
+  • カスタマイズメニュー誤ルーティング防止 & 実行する/終了ビジュアルフォールバック
   • 斜体補正付き残りターンリング OCR + 連続 2 フレーム復旧
   • バトル手札アニメーション安定待機 & 選択中スタック再試行
         │
@@ -46,18 +49,20 @@ LocalHybridDecisionAgent      ← ルールエンジン + ローカル ML
 
 | パス | 説明 |
 |---|---|
-| `demo/run_hif_local.py` | メインエントリ；`on_step_callback` / `on_frame_callback` フック対応 |
+| `demo/run_hif_local.py` | メインエントリ（`--controller-mode mumu_ipc\|adb`、デフォルト `mumu_ipc`）；`on_step_callback` / `on_frame_callback` フック対応 |
+| `demo/maa_bridge/mumu_ipc_controller.py` | `MuMuIpcController`（`external_renderer_ipc.dll` 経由のゼロ ADB タッチ & ~11 ms 共有メモリ画面取得、インスタンス自動検出） |
+| `demo/maa_bridge/click_zones.py` | 実機 `720×1600` 校正セーフクリック領域 & 切断 2 次元正規分布ランダムサンプリング（形状内縮 + 連続ダブルタップ） |
 | `demo/agent/local_agent.py` | `LocalHybridDecisionAgent` オーケストレーター；P-idol ステータス フォールバック；ショップ訪問ステートマシン；強制チェンジ保護 |
-| `demo/maa_bridge/runner.py` | ステップループ；手札アニメーション待機；5 枚扇形タップ補正 & `選択中` スタック再試行；強化ポップアップ判別 |
-| `demo/vision/live_adb_recognizer.py` | `LiveScreenRecognizer`；Pポイント サンドイッチ OCR；斜体補正ターンリング OCR（暗転 HUD フォールバック）；ショップアイコンキャッシュ |
-| `demo/sim/live_battle_planner.py` | `LiveBattlePlanner`；フィニッシャーコンボ制御（好調 ≥ 13）；リソース消費ゼロ化フィニッシャー規則；ステップフィードバック自己修復 & ターン同期 |
+| `demo/maa_bridge/runner.py` | ステップループ；セーフ領域ランダムクリック；手札アニメーション待機；5 枚扇形タップ補正 & `選択中` スタック再試行；ショップ P ポイント自己修復 |
+| `demo/vision/live_adb_recognizer.py` | `LiveScreenRecognizer`；実機校正ヒットボックス；P ポイント サンドイッチ OCR & スパイク防止；カスタマイズメニュー解析；ターンリング OCR |
+| `demo/sim/live_battle_planner.py` | `LiveBattlePlanner`；ショップ後非同期 PPO 事前学習；1 戦→2 戦ドリンク `#25` 温存；フィニッシャー制御；ステップ自己修復 |
 | `demo/sim/battle_simulator.py` | `HeadlessBattleSimulator`；手札 5 枚上限強制；ゼロ化フィニッシャー & 2 倍消費禁止規則；センス P アイテム（`#27092 届けたい想い` 等） |
 | `demo/sim/ismcts.py` | SO-ISMCTS；アンチ SKIP 枝刈り；トラブルカード除外フォールバック；ゼロ化フィニッシャー枝刈り |
 | `demo/sim/rl_env.py` | `GakumasActionCodec`；合法アクションマスク & 劣位アクション枝刈り |
 | `demo/core/idol_guides.py` | P-idol デフォルトステータス参照 & ステータス軸順序 |
 | `demo/core/hif_catalog.py` | `ProducePreferences`、HIF メモリアビリティテンプレート、プラン メタデータ |
 | `demo/core/tracker.py` | 局内状態トラッカー（デッキ・手札・P アイテム・プロデュースステップ） |
-| `demo/web/hif_session.py` | Web ワークベンチ バックエンド（SSE・ローディング設定・ライブ ADB プレビュー） |
+| `demo/web/hif_session.py` | Web ワークベンチ バックエンド（SSE・設定・MuMu IPC / ADB 切替・ライブ画面プレビュー） |
 | `demo/web/static/hif_workbench.js` | 3 職業コンフィギュレーター + 多次元カード優先度フィルタエディタ |
 | `gakumas_library.db` | SQLite データベース（926 枚カード・28 種ドリンク） |
 
@@ -74,15 +79,16 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 
 **機能：**
 
+- **入力・画面取得モード切替** — WebUI から **MuMu ネイティブホスト IPC**（デフォルト・ゼロ ADB・約 11 ms 取得・ローカルインスタンス検出・擬人化ランダムクリック切替）と **ADB** を手動切替可能
 - **3 職業セレクター**（Sense / Logic / Anomaly）P-Idol カタログ & ステータスプレビュー付き
 - **ローディングモード：**
-  - `auto` — ADB スキャンでデッキ / P アイテムを自動検出
+  - `auto` — 選択中のコントローラー（MuMu IPC / ADB）でデッキ / P アイテムを自動検出
   - `manual` — スキャンをスキップ；手入力デッキ + P アイテムリストを直接注入
-  - `hybrid` — ADB スキャン + 手動指定 HIF メモリフックを開幕時にマージ
+  - `hybrid` — スキャン + 手動指定 HIF メモリフックを開幕時にマージ
 - **手動カード / P アイテムエディタ** — 全 DB からカードを 1 枚ずつデッキ構築
 - **HIF メモリエディタ** — 4 スロットメモリカード・パッシブボーナス・Wiki プリセットグループ
 - **プロデュース設定パネル** — 多次元フィルタ（タイプ / レア度 / 強化済み / 効果キーワード / 割当ステータス）；優先 / 避ける / キープカードリスト；禁止ドリンク ID
-- **ライブ ADB プレビュー** — 実行中のリアルタイム画面ミラー
+- **ライブ画面プレビュー** — MuMu IPC（または ADB）経由のリアルタイム画面ミラー
 - **ライブラリ JSON インポート / エクスポート** — 設定の保存と再読込
 - **SSE 進行ストリーム** — ブラウザ内リアルタイムログ
 
@@ -93,16 +99,20 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 ### ドリンク #19 — 初星スペシャル青汁（禁止）
 選択・購入・使用を一切しない。受け取った場合は `捨てる` で自動廃棄。
 
-### ドリンク #25 — 特製ハツボシエキス（厳格制御）
+### ドリンク #25 — 特製ハツボシエキス（厳格制御 & 第2ラウンド温存）
 以下の**3 条件すべて**が揃った場合のみ使用：
 1. 手札に非 Legend の Active カード（リソースゼロ化フィニッシャーを除く）がある。
 2. ドリンク効果後にその Active カードを即座にプレイできる。
 3. 同ターン内にその Active カードをプレイすることを確約。
 
-非 L レベルの Active カードが手札にない場合は事前使用不可。
+**第 1 戦 → 第 2 戦自動温存**：第 1 戦（H.I.F 本戦 W7 / 中間試験）開始時に `#25` を **2 本以上**所持している場合、事前学習・シミュレーター・実戦ガード全体で **1 本を自動的に第 2 戦（W9 / 最終試験）へ温存**し、両ラウンドのスコアを均等化します（1 本のみ所持時は温存せず使用可能）。
 
-### ショップ — P ポイント完全消費
-最終訪問時は P ポイントが尽きるまでリフレッシュ。強化を購入より優先。
+### 検知対策入力 — MuMu ネイティブホスト IPC & 擬人化ランダムクリック
+- **ゼロ ADB ホスト IPC（`mumu_ipc`・デフォルト）**：MuMu の `external_renderer_ipc.dll` へ直結し、タッチ注入と約 11 ms の共有メモリ画面取得を実施。エミュレーターの ADB デバッグを無効化したまま動作します。
+- **実機校正セーフクリック領域（`click_zones.py`）**：各種ピルボタン、円形ドリンク/休むアイコン、`SKIP`、ショップ `× 終了`、3〜5 枚扇形手札すべてを `720×1600` 実機基準で校正し、切断 2 次元正規分布で内縮領域内をランダムタップ（カード持ち上げ連動ダブルタップ & 押下時間ランダム化）。
+
+### ショップ — P ポイント完全消費 & カスタマイズ画面安定化
+最終訪問時（`W8 インターバル`）はドリンク枠を優先補充した後、カスタマイズ/強化とリフレッシュで P ポイントを完全消費します。カスタマイズ選択後のショップ誤判定防止、オレンジ `実行する` / 下部 `× 終了` のビジュアルフォールバック、および P ポイント OCR スパイク防止と連続自己修復を搭載。
 
 ### カード交換 — M カードリフレッシュ & カスタマイズ保護
 - 前半のカード交換で除外不可の M カードが出た場合、リフレッシュで引き直す。
@@ -122,7 +132,9 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 ## 環境要件
 
 - Python 3.11
-- MuMu Player（Android エミュレーター）ADB アドレス `127.0.0.1:16384`（**エミュレーター推奨設定：解像度 `720×1600`、`DPI 320`、縦画面**）
+- MuMu Player 12 / MuMu 5 (NX)（**エミュレーター推奨設定：解像度 `720×1600`、`DPI 320`、縦画面**）
+  - **MuMu ネイティブホスト IPC（デフォルト）**：ゼロ ADB、`external_renderer_ipc.dll` を自動検出（ADB デバッグ無効可）
+  - **ADB（オプション）**：例 `127.0.0.1:16384`
 - エミュレーター内に Gakumas インストール済み
 - `gakumas_library.db`（リポジトリに同梱）
 
@@ -133,7 +145,7 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 pip install -r demo/requirements.txt
 ```
 
-`tesseract` と `adb` を PATH に追加する必要があります。
+`tesseract` を PATH に追加する必要があります（`adb` は `--controller-mode adb` 使用時のみ必要）。
 
 ---
 
@@ -141,10 +153,20 @@ pip install -r demo/requirements.txt
 
 ### CLI（ヘッドレス）
 ```bash
+# デフォルト：MuMu ネイティブホスト IPC（ゼロ ADB + 擬人化ランダムクリック）
 python -m demo.run_hif_local \
+    --controller-mode mumu_ipc \
+    --mumu-index 0 \
+    --plan logic \
+    --scenario hif_honsen \
+    --initial-library hif_config.json \
+    --csv-out hif_run.csv
+
+# フォールバック：ADB モード
+python -m demo.run_hif_local \
+    --controller-mode adb \
     --adb 127.0.0.1:16384 \
-    --idol sense \
-    --log-prefix live8
+    --plan sense
 ```
 
 ### Web UI
@@ -161,15 +183,16 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 python -m pytest demo/tests/ -q
 ```
 
-オフライン単体・統合テスト **342 件**（実機 E2E 除く）。
+オフライン単体・統合テスト **458 件**（実機 E2E 除く）。
 
 ---
 
 ## 実測結果
 
-| 実行 | ラウンド数 | 第2ラウンド スコア |
-|------|-----------|-------------------|
-| live7 | 2/2 ✅ | +1,594,997 |
+| 実行 | モード | ラウンド数 | 第1ラウンド スコア | 第2ラウンド スコア |
+|------|--------|-----------|-------------------|-------------------|
+| live7 | ADB | 2/2 ✅ | — | +1,594,997 |
+| ipc_d25res（ロジック #31） | MuMu IPC（ゼロ ADB） | 2/2 ✅ | 1,523,392 | ~1,700,000+（終結前 1,244,330） |
 
 ---
 

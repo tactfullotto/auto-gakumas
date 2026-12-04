@@ -1,4 +1,4 @@
-"""Local zero-LLM H.I.F 本戦 end-to-end automation CLI (ADB + Maskable PPO + SO-ISMCTS)."""
+"""Local zero-LLM H.I.F 本戦 end-to-end automation CLI (MuMu IPC / ADB + Maskable PPO + SO-ISMCTS)."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from demo.agent.local_agent import LocalHybridDecisionAgent
 from demo.core.db import GakumasDB
 from demo.core.hif_catalog import ProducePreferences
 from demo.maa_bridge.adb_controller import AdbConfig, AdbController
+from demo.maa_bridge.mumu_ipc_controller import MuMuIpcConfig, MuMuIpcController
 from demo.maa_bridge.runner import GakumasRunner, StepResult
 from demo.sim.live_battle_planner import LiveBattlePlannerConfig
 from demo.vision.loadout_scanner import HifLoadoutScanner
@@ -31,6 +32,11 @@ def _parse_host_port(addr: str) -> tuple[str, int]:
 
 def build_local_hif_runner(
     *,
+    controller_mode: str = "mumu_ipc",  # 'mumu_ipc' | 'adb'
+    mumu_path: Optional[str] = None,
+    mumu_instance_index: int = 0,
+    mumu_display_id: int = 0,
+    humanize_input: bool = True,
     adb_addr: str = "192.168.0.115:5555",
     adb_path: Optional[str] = None,
     plan: str = "logic",
@@ -52,18 +58,31 @@ def build_local_hif_runner(
 ) -> GakumasRunner:
     """Construct a local zero-LLM GakumasRunner wired with HifLoadoutScanner and PPO+ISMCTS."""
     db = GakumasDB("gakumas_library.db")
-    host, port = _parse_host_port(adb_addr)
-    default_sdk_adb = Path(r"C:\Users\josha\AppData\Local\Android\Sdk\platform-tools\adb.exe")
-    resolved_adb_path = adb_path or (str(default_sdk_adb) if default_sdk_adb.exists() else None)
+    ctrl_mode = (controller_mode or "mumu_ipc").strip().lower()
+    if ctrl_mode not in ("mumu_ipc", "adb"):
+        raise ValueError(f"Unsupported controller_mode: {controller_mode!r} (expected 'mumu_ipc' or 'adb')")
 
-    controller = AdbController(
-        AdbConfig(
-            host=host,
-            port=port,
-            adb_path=resolved_adb_path,
-            prefer_maa=True,
+    if ctrl_mode == "mumu_ipc":
+        controller = MuMuIpcController(
+            MuMuIpcConfig(
+                mumu_path=str(mumu_path).strip() if mumu_path else None,
+                instance_index=max(0, int(mumu_instance_index)),
+                display_id=max(0, int(mumu_display_id)),
+                humanize=bool(humanize_input),
+            )
         )
-    )
+    else:
+        host, port = _parse_host_port(adb_addr)
+        default_sdk_adb = Path(r"C:\Users\josha\AppData\Local\Android\Sdk\platform-tools\adb.exe")
+        resolved_adb_path = adb_path or (str(default_sdk_adb) if default_sdk_adb.exists() else None)
+        controller = AdbController(
+            AdbConfig(
+                host=host,
+                port=port,
+                adb_path=resolved_adb_path,
+                prefer_maa=True,
+            )
+        )
     if on_frame_callback is not None:
         orig_screencap = controller.screencap
 
@@ -261,6 +280,9 @@ def build_local_hif_runner(
                     raw = last_captured_frame[0]
                     if raw is not None and getattr(raw, "size", 0) > 0:
                         bgr = cv2.cvtColor(raw.copy(), cv2.COLOR_RGB2BGR)
+                        if res.click_bbox is not None:
+                            cb = res.click_bbox
+                            cv2.rectangle(bgr, (cb.xmin, cb.ymin), (cb.xmax, cb.ymax), (0, 230, 120), 2)
                         if res.click_coords:
                             cx, cy = int(res.click_coords[0]), int(res.click_coords[1])
                             cv2.circle(bgr, (cx, cy), 14, (0, 0, 255), 3)
@@ -297,7 +319,7 @@ def build_local_hif_runner(
     init_plan_arg = str((seed_data.get("plan") if seed_data else None) or plan).lower()
 
     runner = GakumasRunner(
-        mode="adb",
+        mode=ctrl_mode,
         controller=controller,
         agent=agent,
         db=db,
@@ -373,8 +395,18 @@ def build_local_hif_runner(
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Run zero-LLM local H.I.F 本戦 automation via ADB.")
-    parser.add_argument("--adb", default="192.168.0.115:5555", help="ADB host:port")
+    parser = argparse.ArgumentParser(description="Run zero-LLM local H.I.F 本戦 automation via MuMu IPC or ADB.")
+    parser.add_argument(
+        "--controller-mode",
+        default="mumu_ipc",
+        choices=("mumu_ipc", "adb"),
+        help="Input/capture backend: mumu_ipc (default, zero-ADB host IPC) or adb",
+    )
+    parser.add_argument("--mumu-path", default=None, help="MuMu install root or external_renderer_ipc.dll path (auto-detected when omitted)")
+    parser.add_argument("--mumu-index", type=int, default=0, help="MuMu multi-instance VM index (default: 0)")
+    parser.add_argument("--mumu-display-id", type=int, default=0, help="MuMu display ID (default: 0)")
+    parser.add_argument("--no-humanize", action="store_true", help="Disable humanized touch jitter/timing on MuMu IPC")
+    parser.add_argument("--adb", default="192.168.0.115:5555", help="ADB host:port (used when --controller-mode adb)")
     parser.add_argument("--adb-path", default=None, help="Explicit adb.exe path")
     parser.add_argument("--plan", default="logic", help="Initial idol plan fallback (logic/sense/anomaly)")
     parser.add_argument("--scenario", default="hif_honsen", help="Produce scenario ID")
@@ -398,6 +430,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
 
     runner = build_local_hif_runner(
+        controller_mode=args.controller_mode,
+        mumu_path=args.mumu_path,
+        mumu_instance_index=args.mumu_index,
+        mumu_display_id=args.mumu_display_id,
+        humanize_input=(not args.no_humanize),
         adb_addr=args.adb,
         adb_path=args.adb_path,
         plan=args.plan,

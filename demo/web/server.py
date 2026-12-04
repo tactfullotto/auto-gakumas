@@ -36,6 +36,11 @@ from demo.core.scenarios import SCENARIO_REGISTRY, get_scenario_spec
 from demo.core.tracker import GameStateTracker
 from demo.maa_bridge.adb_controller import AdbConfig, AdbController
 from demo.maa_bridge.mock_controller import MockController
+from demo.maa_bridge.mumu_ipc_controller import (
+    MuMuIpcConfig,
+    MuMuIpcController,
+    discover_mumu_instances,
+)
 from demo.maa_bridge.runner import GakumasRunner, StepResult
 from demo.maa_bridge.win32_controller import Win32Config, Win32Controller
 from demo.schemas import (
@@ -97,7 +102,7 @@ def _encode_png(frame_rgb: np.ndarray) -> Tuple[bytes, int, int]:
 
 @dataclass
 class InstanceConfig:
-    mode: str = "mock"  # 'mock' | 'adb' | 'win32'
+    mode: str = "mock"  # 'mock' | 'mumu_ipc' | 'adb' | 'win32'
     plan: str = "sense"  # 'sense' | 'logic' | 'anomaly'
     scenario_id: str = "hajime_regular"  # 'hajime_regular' | 'hajime_pro' | 'hajime_master' | 'nia_master'
     p_idol_id: Optional[int] = None
@@ -107,6 +112,10 @@ class InstanceConfig:
     delay: float = 0.5
     auto_progress: bool = True
     fallback_to_mock: bool = True
+    mumu_path: str = ""
+    mumu_instance_index: int = 0
+    mumu_display_id: int = 0
+    humanize_input: bool = True
     adb_host: str = "192.168.0.115"
     adb_port: int = 5555
     adb_root_pwd: str = "root/114514"
@@ -139,6 +148,10 @@ class InstanceConfig:
             "adb_host": self.adb_host,
             "adb_port": self.adb_port,
             "adb_root_pwd": self.adb_root_pwd,
+            "mumu_path": self.mumu_path,
+            "mumu_instance_index": self.mumu_instance_index,
+            "mumu_display_id": self.mumu_display_id,
+            "humanize_input": self.humanize_input,
             "win32_title": self.win32_title,
             "engine_mode": self.engine_mode,
             "ppo_episodes": self.ppo_episodes,
@@ -244,6 +257,16 @@ class InstanceSession:
             self.frame_source = "disconnected"
 
     def _build_controller(self) -> Any:
+        if self.config.mode == "mumu_ipc":
+            return MuMuIpcController(
+                config=MuMuIpcConfig(
+                    mumu_path=self.config.mumu_path or None,
+                    instance_index=int(self.config.mumu_instance_index),
+                    display_id=int(self.config.mumu_display_id),
+                    humanize=bool(self.config.humanize_input),
+                    fallback_to_mock=bool(self.config.fallback_to_mock),
+                )
+            )
         if self.config.mode == "adb":
             return AdbController(
                 config=AdbConfig(
@@ -345,6 +368,9 @@ class InstanceSession:
             if not self._controller.is_connected:
                 if not self._controller.connect():
                     self.frame_source = "disconnected"
+                    detail = getattr(self._controller, "last_error", "")
+                    if detail:
+                        raise RuntimeError(detail)
                     raise RuntimeError(
                         f"无法连接 {self.config.mode.upper()} 控制器 "
                         f"({self.config.adb_host}:{self.config.adb_port})"
@@ -755,7 +781,7 @@ class WebSessionManager:
     def update_config(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         inst = self.get_instance(payload.get("instance_id"))
         valid_enums = {
-            "mode": ("mock", "adb", "win32"),
+            "mode": ("mock", "mumu_ipc", "adb", "win32"),
             "plan": ("sense", "logic", "anomaly"),
             "scenario_id": ("hajime_regular", "hajime_pro", "hajime_master", "nia_master", "hif_honsen"),
             "scenario_preset": ("hajime_regular", "sequence", "battle_turn", "produce_schedule", "card_reward", "shop", "popup"),
@@ -786,16 +812,34 @@ class WebSessionManager:
         if "ismcts_sims" in payload and payload["ismcts_sims"] is not None:
             ismcts_val = max(4, min(512, int(payload["ismcts_sims"])))
 
+        mumu_idx_val: Optional[int] = None
+        if "mumu_instance_index" in payload and payload["mumu_instance_index"] is not None:
+            mumu_idx_val = max(0, min(64, int(payload["mumu_instance_index"])))
+        mumu_disp_val: Optional[int] = None
+        if "mumu_display_id" in payload and payload["mumu_display_id"] is not None:
+            mumu_disp_val = max(0, min(16, int(payload["mumu_display_id"])))
+
         rebuild_needed = False
         with inst.lock:
             cfg = inst.config
-            for key in ("mode", "plan", "scenario_id", "scenario_preset", "adb_host", "adb_root_pwd", "win32_title", "engine_mode"):
+            for key in ("mode", "plan", "scenario_id", "scenario_preset", "adb_host", "adb_root_pwd", "mumu_path", "win32_title", "engine_mode"):
                 if key in payload and payload[key] is not None:
                     val = str(payload[key]).strip() if key != "win32_title" else str(payload[key])
                     if getattr(cfg, key) != val:
                         setattr(cfg, key, val)
-                        if key in ("mode", "plan", "scenario_id", "scenario_preset", "adb_host", "adb_root_pwd", "win32_title"):
+                        if key in ("mode", "plan", "scenario_id", "scenario_preset", "adb_host", "adb_root_pwd", "mumu_path", "win32_title"):
                             rebuild_needed = True
+            if mumu_idx_val is not None and cfg.mumu_instance_index != mumu_idx_val:
+                cfg.mumu_instance_index = mumu_idx_val
+                rebuild_needed = True
+            if mumu_disp_val is not None and cfg.mumu_display_id != mumu_disp_val:
+                cfg.mumu_display_id = mumu_disp_val
+                rebuild_needed = True
+            if "humanize_input" in payload and payload["humanize_input"] is not None:
+                new_hum = bool(payload["humanize_input"])
+                if cfg.humanize_input != new_hum:
+                    cfg.humanize_input = new_hum
+                    rebuild_needed = True
             if week_val is not None:
                 spec = get_scenario_spec(cfg.scenario_id)
                 clamped_w = max(1, min(spec.total_weeks, week_val))
@@ -966,7 +1010,53 @@ class WebSessionManager:
                 inst.running = False
                 inst.reset_controller()
 
+    def test_mumu_ipc_connection(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        mumu_path = str(payload.get("mumu_path") or "").strip() or None
+        idx = max(0, min(64, int(payload.get("mumu_instance_index") or 0)))
+        did = max(0, min(16, int(payload.get("mumu_display_id") or 0)))
+        t0 = time.perf_counter()
+        ctrl = MuMuIpcController(
+            config=MuMuIpcConfig(
+                mumu_path=mumu_path,
+                instance_index=idx,
+                display_id=did,
+                fallback_to_mock=False,
+            )
+        )
+        try:
+            connected = ctrl.connect()
+            if not connected:
+                return {
+                    "ok": False,
+                    "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+                    "message": ctrl.last_error or f"无法连接 MuMu IPC 实例 #{idx}",
+                }
+            frame = ctrl.screencap()
+            h, w = frame.shape[:2]
+            return {
+                "ok": True,
+                "width": w,
+                "height": h,
+                "dll_path": ctrl.dll_path or "",
+                "connect_root": ctrl.connect_root or "",
+                "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+                "message": f"MuMu IPC 连接成功 (实例 #{idx})，截图分辨率 {w}x{h}",
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
+                "message": f"MuMu IPC 连接探测失败: {exc}",
+            }
+        finally:
+            try:
+                ctrl.disconnect()
+            except Exception:
+                pass
+
     def test_adb_connection(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        if str(payload.get("mode") or "").strip().lower() == "mumu_ipc":
+            return self.test_mumu_ipc_connection(payload)
         host = str(payload.get("adb_host") or "192.168.0.115").strip()
         port = int(payload.get("adb_port") or 5555)
         root_pwd = str(payload.get("adb_root_pwd") or "root/114514").strip()
@@ -1289,6 +1379,11 @@ class GakumasWebHandler(BaseHTTPRequestHandler):
             self._send_json(self.manager.hif.build_library_payload())
             return
 
+        if path in ("/api/hif/mumu-instances", "/api/mumu-instances"):
+            m_path = qs.get("mumu_path", [None])[0]
+            self._send_json(self.manager.hif.discover_mumu(mumu_path=m_path))
+            return
+
         if path.startswith("/api/"):
             self._send_json({"ok": False, "error": f"Endpoint not found: {path}"}, status=HTTPStatus.NOT_FOUND)
             return
@@ -1366,6 +1461,13 @@ class GakumasWebHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/test-adb":
                 self._send_json(self.manager.test_adb_connection(body))
+                return
+            if path == "/api/test-mumu-ipc":
+                self._send_json(self.manager.test_mumu_ipc_connection(body))
+                return
+            if path in ("/api/hif/mumu-instances", "/api/mumu-instances"):
+                m_path = body.get("mumu_path")
+                self._send_json(self.manager.hif.discover_mumu(mumu_path=m_path))
                 return
             if path == "/api/test-engine":
                 self._send_json(self.manager.test_local_engine(body.get("instance_id")))

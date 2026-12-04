@@ -205,12 +205,75 @@
               <section class="glass-card panel-card">
                 <div class="panel-header">
                   <h2 class="panel-title">运行与连接参数</h2>
-                  <span id="hif-mode-chip" class="panel-badge">HYBRID</span>
+                  <div class="hif-header-chips">
+                    <span id="hif-input-mode-chip" class="panel-badge panel-badge--accent">MUMU IPC</span>
+                    <span id="hif-mode-chip" class="panel-badge">HYBRID</span>
+                  </div>
                 </div>
 
                 <div class="form-stack">
-                  <div class="hif-mode-picker">
-                    <span class="hif-field-label">开局卡组 / 道具 / 回忆录入模式</span>
+                  <fieldset class="hif-mode-picker hif-fieldset">
+                    <legend class="hif-field-label">输入与截屏控制模式（防 ADB 检测）</legend>
+                    <div class="hif-radio-cards">
+                      <label class="hif-mode-card" for="hif-ctrl-mumu-ipc">
+                        <input id="hif-ctrl-mumu-ipc" type="radio" name="hif-controller-mode" value="mumu_ipc" checked>
+                        <div>
+                          <strong>MuMu 原生宿主机 IPC（默认 · 推荐）</strong>
+                          <span>直连 external_renderer_ipc.dll 共享内存截屏与虚拟触控，后台不抢鼠标，可彻底关闭模拟器 ADB 调试。</span>
+                        </div>
+                      </label>
+                      <label class="hif-mode-card" for="hif-ctrl-adb">
+                        <input id="hif-ctrl-adb" type="radio" name="hif-controller-mode" value="adb">
+                        <div>
+                          <strong>ADB 模拟触控（通用兼容）</strong>
+                          <span>通过 ADB / MaaTouch 连接模拟器或网络设备，适用于非 MuMu 模拟器或远程调试。</span>
+                        </div>
+                      </label>
+                    </div>
+                  </fieldset>
+
+                  <div id="hif-mumu-ipc-fields" class="form-stack">
+                    <div class="form-two-col">
+                      <div class="form-row">
+                        <label for="hif-mumu-index">MuMu 实例编号</label>
+                        <input id="hif-mumu-index" name="mumu_instance_index" type="number" min="0" max="64" value="0" aria-describedby="hif-mumu-index-hint">
+                        <span id="hif-mumu-index-hint" class="field-hint">默认单开实例为 0，多开依次为 1、2…</span>
+                      </div>
+                      <div class="form-row">
+                        <label for="hif-mumu-display-id">显示画面 ID (display_id)</label>
+                        <input id="hif-mumu-display-id" name="mumu_display_id" type="number" min="0" max="16" value="0" aria-describedby="hif-mumu-display-hint">
+                        <span id="hif-mumu-display-hint" class="field-hint">主屏默认固定为 0</span>
+                      </div>
+                    </div>
+
+                    <div class="form-row">
+                      <label for="hif-mumu-path">MuMu 安装目录 / DLL 路径（可选，留空自动识别）</label>
+                      <div class="inline-control-group">
+                        <input id="hif-mumu-path" name="mumu_path" type="text" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="例如：C:\Program Files\Netease\MuMu" aria-describedby="hif-mumu-detect-status">
+                        <button id="btn-hif-detect-mumu" type="button" class="btn-secondary">探测本机 MuMu</button>
+                      </div>
+                      <span id="hif-mumu-detect-status" class="field-hint" role="status" aria-live="polite">自动识别 MuMu 5 (NX) / MuMu 12 的 external_renderer_ipc.dll，无需开启 ADB。</span>
+                    </div>
+
+                    <label class="check-pill" for="hif-humanize-input">
+                      <input id="hif-humanize-input" name="humanize_input" type="checkbox" checked>
+                      <span>启用拟人化触控微扰（±3px 坐标随机偏移 / 随机按压时长 / 缓动滑动曲线）</span>
+                    </label>
+                  </div>
+
+                  <div id="hif-adb-fields" class="form-two-col" hidden>
+                    <div class="form-row">
+                      <label for="hif-adb-host">ADB 主机 IP</label>
+                      <input id="hif-adb-host" name="adb_host" type="text" value="127.0.0.1" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+                    </div>
+                    <div class="form-row">
+                      <label for="hif-adb-port">ADB 端口 (MuMu 默认 16384)</label>
+                      <input id="hif-adb-port" name="adb_port" type="number" min="1" max="65535" value="16384">
+                    </div>
+                  </div>
+
+                  <fieldset class="hif-mode-picker hif-fieldset">
+                    <legend class="hif-field-label">开局卡组 / 道具 / 回忆录入模式</legend>
                     <div class="hif-radio-cards">
                       <label class="hif-mode-card">
                         <input type="radio" name="hif-loadout-mode" value="hybrid" checked>
@@ -234,18 +297,7 @@
                         </div>
                       </label>
                     </div>
-                  </div>
-
-                  <div class="form-two-col">
-                    <div class="form-row">
-                      <label for="hif-adb-host">ADB 主机 IP</label>
-                      <input id="hif-adb-host" type="text" value="127.0.0.1">
-                    </div>
-                    <div class="form-row">
-                      <label for="hif-adb-port">ADB 端口 (MuMu 默认 16384)</label>
-                      <input id="hif-adb-port" type="number" min="1" max="65535" value="16384">
-                    </div>
-                  </div>
+                  </fieldset>
 
                   <div class="form-two-col">
                     <div class="form-row">
@@ -724,15 +776,16 @@
             <label for="cfg-mode">控制器类型</label>
             <select id="cfg-mode">
               <option value="mock">Mock 合成帧（离线演示）</option>
+              <option value="mumu_ipc">MuMu 原生 IPC（宿主机免 ADB）</option>
               <option value="adb">ADB（Android 模拟器）</option>
               <option value="win32">Win32（桌面窗口）</option>
             </select>
           </div>
 
           <div class="toolbar-field toolbar-field--grow">
-            <label for="cfg-target" id="lbl-target">连接目标 (ADB 地址 / Win32 标题)</label>
-            <input id="cfg-target" type="text" value="192.168.0.115:5555" aria-describedby="target-hint">
-            <span id="target-hint" class="visually-hidden">ADB 模式填写 IP:端口，Win32 模式填写窗口标题</span>
+            <label for="cfg-target" id="lbl-target">连接目标 (MuMu 实例 / ADB 地址 / Win32 标题)</label>
+            <input id="cfg-target" type="text" value="192.168.0.115:5555" aria-describedby="target-hint" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+            <span id="target-hint" class="visually-hidden">MuMu IPC 模式填写实例编号（默认 0），ADB 模式填写 IP:端口，Win32 模式填写窗口标题</span>
           </div>
 
           <div class="toolbar-actions">
@@ -1032,8 +1085,16 @@
             <h2>控制器与实机连接配置</h2>
             <div class="settings-grid">
               <div class="form-row">
+                <label for="set-mumu-path">MuMu 安装目录 / DLL 路径（留空自动）</label>
+                <input id="set-mumu-path" type="text" placeholder="自动识别 MuMu 5 (NX) / MuMu 12" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+              </div>
+              <div class="form-row">
+                <label for="set-mumu-index">MuMu IPC 实例编号</label>
+                <input id="set-mumu-index" type="number" min="0" max="64" value="0">
+              </div>
+              <div class="form-row">
                 <label for="set-adb-host">ADB 主机 IP</label>
-                <input id="set-adb-host" type="text" value="192.168.0.115">
+                <input id="set-adb-host" type="text" value="192.168.0.115" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
               </div>
               <div class="form-row">
                 <label for="set-adb-port">ADB 端口</label>
@@ -1050,8 +1111,9 @@
             </div>
             <div class="settings-footer-row">
               <button id="btn-save-conn" type="button" class="btn-secondary">保存连接配置</button>
+              <button id="btn-diag-mumu" type="button" class="btn-secondary">探测 MuMu IPC 连通性</button>
               <button id="btn-diag-adb" type="button" class="btn-secondary">探测 ADB 连通性并测分辨率</button>
-              <span id="diag-adb-result" class="muted-note" aria-live="polite"></span>
+              <span id="diag-adb-result" class="muted-note" role="status" aria-live="polite"></span>
             </div>
           </section>
 

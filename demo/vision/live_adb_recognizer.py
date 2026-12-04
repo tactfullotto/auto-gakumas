@@ -714,6 +714,14 @@ class LiveScreenRecognizer:
                     return val_sw
             return None
 
+        def _is_implausible_p_spike(val: int) -> bool:
+            prev = self._last_p_points
+            if prev >= 50 and val > max(2000, prev + 1200):
+                return True
+            if prev == 0 and val > 3500:
+                return True
+            return False
+
         is_shop_hud = ("Pポイント" in full_text) or ("交換する" in full_text)
         if hp_found or is_shop_hud:
             p_sw = _ocr_hud_p_points_sandwich()
@@ -733,15 +741,19 @@ class LiveScreenRecognizer:
                     m_pw = re.search(r"(\d{1,4})", re.sub(r"[',.`\s]", "", p_wtxt))
                     if m_pw:
                         cand_pw = int(m_pw.group(1))
-                        if not _is_truncated_p_points(cand_pw):
+                        if not _is_truncated_p_points(cand_pw) and not _is_implausible_p_spike(cand_pw):
                             p_wv = cand_pw
-            if p_sw is not None and not _is_truncated_p_points(p_sw):
-                if p_wv is not None and len(str(p_wv)) >= len(str(p_sw)):
+            if p_sw is not None and not _is_truncated_p_points(p_sw) and not _is_implausible_p_spike(p_sw):
+                if (
+                    p_wv is not None
+                    and len(str(p_wv)) >= len(str(p_sw))
+                    and not (len(str(p_wv)) > len(str(p_sw)) and (p_wv > 2000 or (self._last_p_points > 0 and p_wv > self._last_p_points + 800)))
+                ):
                     p_sw = p_wv
                 p_points = p_sw
                 self._last_p_points = p_points
                 p_found = True
-            elif p_wv is not None and p_wv >= 100:
+            elif p_wv is not None and 100 <= p_wv <= 2500:
                 p_points = p_wv
                 self._last_p_points = p_points
                 p_found = True
@@ -776,7 +788,7 @@ class LiveScreenRecognizer:
                         p_val = sfx_hit
                     elif len(wide_cands) >= 2 and len(set(wide_cands)) == 1:
                         p_val = wide_cands[0]
-                if p_val is not None and not _is_truncated_p_points(p_val):
+                if p_val is not None and not _is_truncated_p_points(p_val) and not _is_implausible_p_spike(p_val):
                     p_points = p_val
                     self._last_p_points = p_points
                     p_found = True
@@ -797,7 +809,7 @@ class LiveScreenRecognizer:
                             cand_p = int(m_pp.group(1))
                             if (not is_shop_hud) and self._last_p_points >= 50 and cand_p < 10:
                                 continue
-                            if _is_truncated_p_points(cand_p):
+                            if _is_truncated_p_points(cand_p) or _is_implausible_p_spike(cand_p):
                                 continue
                             p_points = cand_p
                             self._last_p_points = p_points
@@ -814,7 +826,7 @@ class LiveScreenRecognizer:
                         scale=3,
                         min_val=0,
                     )
-                    if p_val2 is not None and not _is_truncated_p_points(p_val2):
+                    if p_val2 is not None and not _is_truncated_p_points(p_val2) and not _is_implausible_p_spike(p_val2):
                         p_points = p_val2
                         self._last_p_points = p_points
 
@@ -1375,6 +1387,7 @@ class LiveScreenRecognizer:
             and ln["bbox"][1] > int(h * 0.80)
             for ln in lines
         )
+        cancel_crop_txt = ""
         if has_top_shop_submodal_pill and not has_bottom_cancel_pill and h >= 400 and w >= 240:
             cancel_crop_txt = self._ocr_crop_upscaled(
                 frame,
@@ -1456,10 +1469,51 @@ class LiveScreenRecognizer:
                 "再抽選",
             )
         )
+        has_customize_menu_bottom_btns = (
+            any(k in norm_joined for k in ("一覧に戻る", "一覧に戻", "実行する"))
+            or ("一覧" in cancel_crop_txt and "戻" in cancel_crop_txt)
+        )
+        has_customize_menu_low_exit = any(
+            "終了" in ln["text"]
+            and len(ln["text"].strip()) <= 6
+            and ln["bbox"][1] >= int(h * 0.82)
+            and ((ln["bbox"][0] + ln["bbox"][2]) // 2) >= int(w * 0.70)
+            for ln in lines
+        )
+        has_shop_main_exclusive = (
+            ("Pポイントで利用するもの" in joined)
+            or ("Pポイントと交換" in joined)
+            or ("リフレッシュ" in joined)
+            or ("交換する" in joined)
+        )
         is_customize_menu_screen = (
-            any(k in norm_joined for k in ("カスタマイズメニュー", "メニューを選択", "ーユーを選択"))
-            and any(k in norm_joined for k in ("メニューを選択", "ーユーを選択", "一覧に戻る", "実行する", "合計あと"))
+            (not has_shop_main_exclusive)
             and ("カスタマイズ可能スキルカード" not in norm_joined)
+            and (
+                has_customize_menu_bottom_btns
+                or (
+                    any(
+                        k in norm_joined
+                        for k in (
+                            "カスタマイズメニュー",
+                            "カスタマイズメー",
+                            "メニューを選択",
+                            "ーユーを選択",
+                            "カスタマイズ上限",
+                            "合計あと",
+                        )
+                    )
+                    and (
+                        has_top_shop_submodal_pill
+                        or has_customize_menu_low_exit
+                        or any(
+                            k in norm_joined
+                            for k in ("メニューを選択", "ーユーを選択", "一覧に戻る", "実行する", "合計あと", "カスタマイズ上限")
+                        )
+                    )
+                )
+                or (has_top_shop_submodal_pill and has_customize_menu_low_exit and "カスタマイズ" in norm_joined)
+            )
         )
         is_schedule_home_hud = (
             ("行動を選択" in joined)
@@ -1517,7 +1571,12 @@ class LiveScreenRecognizer:
                 or ("リフレッシュ" in joined and any(k in joined_shop_ctrl for k in ("強化", "削除", "チェンジ", "カスタマイズ", "終了", "交換")))
                 or ("交換" in joined and ("強化" in joined_shop_ctrl or "削除" in joined_shop_ctrl or "終了" in joined_shop_ctrl or "リフレッシュ" in joined_shop_ctrl))
                 or ("チェンジ" in norm_shop_ctrl and any(k in joined_shop_ctrl for k in ("強化", "終了", "Pポイント", "カスタマイズ")))
-                or ("カスタマイズ" in norm_shop_ctrl and "終了" in joined_shop_ctrl)
+                or (
+                    "カスタマイズ" in norm_shop_ctrl
+                    and "終了" in joined_shop_ctrl
+                    and (not has_customize_menu_low_exit)
+                    and (not has_customize_menu_bottom_btns)
+                )
                 or (
                     ("相談" in joined or "相談" in hdr_label or "インターバル" in joined or "インターバル" in hdr_label)
                     and any(k in joined for k in ("購入", "強化", "削除", "Pポイント", "交換", "終了", "次へ", "チェンジ", "カスタマイズ"))
@@ -2023,6 +2082,12 @@ class LiveScreenRecognizer:
                         cx = (bx1 + bx2) // 2
                         xmin = max(10, bx1 - 15)
                         xmax = min(w - 10, bx2 + 15)
+                        if kw != "休む":
+                            min_tile_w = int(round(w * 0.165))
+                            if (xmax - xmin) < min_tile_w:
+                                half_tw = min_tile_w // 2
+                                xmin = max(10, cx - half_tw)
+                                xmax = min(w - 10, cx + half_tw)
                         ymin = max(10, by1 + dy - 20)
                         ymax = min(h - 10, by2 + 15)
                         cy = (ymin + ymax) // 2
@@ -3302,26 +3367,29 @@ class LiveScreenRecognizer:
     ) -> ScreenObservation:
         """Recognize the Home (ホーム) screen and expose the primary 'プロデュース' button."""
         h, w = frame.shape[:2]
+        produce_cal = BoundingBox(
+            xmin=int(round(w * (218.0 / 720.0))),
+            ymin=int(round(h * (1276.0 / 1600.0))),
+            xmax=int(round(w * (502.0 / 720.0))),
+            ymax=int(round(h * (1364.0 / 1600.0))),
+        )
         produce_bbox: Optional[BoundingBox] = None
         for ln in lines:
             txt = ln["text"].strip()
             bx1, by1, bx2, by2 = ln["bbox"]
             cx = (bx1 + bx2) // 2
             if ("プロデュース" in txt or "プロテ" in txt) and "終了" not in txt and by1 > int(h * 0.72) and int(w * 0.18) <= cx <= int(w * 0.82):
-                produce_bbox = BoundingBox(
-                    xmin=max(10, bx1 - 55),
-                    ymin=max(10, by1 - 24),
-                    xmax=min(w - 10, bx2 + 55),
-                    ymax=min(h - 10, by2 + 24),
+                cand = BoundingBox(
+                    xmin=max(produce_cal.xmin, bx1 - 45),
+                    ymin=max(produce_cal.ymin, by1 - 22),
+                    xmax=min(produce_cal.xmax, bx2 + 45),
+                    ymax=min(produce_cal.ymax, by2 + 22),
                 )
+                if (cand.xmax - cand.xmin) >= 120 and (cand.ymax - cand.ymin) >= 40:
+                    produce_bbox = cand
                 break
         if produce_bbox is None:
-            produce_bbox = BoundingBox(
-                xmin=int(round(w * (210.0 / 720.0))),
-                ymin=int(round(h * (1272.0 / 1600.0))),
-                xmax=int(round(w * (510.0 / 720.0))),
-                ymax=int(round(h * (1368.0 / 1600.0))),
-            )
+            produce_bbox = produce_cal
 
         ctx = compute_week_stats_and_stage_bonus(scenario_id=self.scenario_id, week=1, plan=plan, override_stats=meta["stats"])
         return ScreenObservation(
@@ -3385,17 +3453,43 @@ class LiveScreenRecognizer:
 
         if ("選抜試験" in full_joined and "本戦" in full_joined) or ("Hatsuboshi" in full_joined and "本戦" in full_joined):
             stage_desc = "H.I.F 剧本选择 (選抜試験 / 本戦)"
-            honsen_box = _find_text_bbox(("本戦",), y_min_frac=0.68, y_max_frac=0.86, pad_x=65, pad_y=28) or BoundingBox(
-                xmin=int(round(w * (405.0 / 720.0))),
-                ymin=int(round(h * (1152.0 / 1600.0))),
-                xmax=int(round(w * (665.0 / 720.0))),
-                ymax=int(round(h * (1298.0 / 1600.0))),
+            honsen_cal = BoundingBox(
+                xmin=int(round(w * (430.0 / 720.0))),
+                ymin=int(round(h * (1172.0 / 1600.0))),
+                xmax=int(round(w * (644.0 / 720.0))),
+                ymax=int(round(h * (1256.0 / 1600.0))),
             )
-            senbatsu_box = _find_text_bbox(("選抜試験",), y_min_frac=0.68, y_max_frac=0.86, pad_x=50, pad_y=28) or BoundingBox(
-                xmin=int(round(w * (60.0 / 720.0))),
-                ymin=int(round(h * (1152.0 / 1600.0))),
-                xmax=int(round(w * (320.0 / 720.0))),
-                ymax=int(round(h * (1298.0 / 1600.0))),
+            honsen_ocr = _find_text_bbox(("本戦",), y_min_frac=0.68, y_max_frac=0.86, pad_x=45, pad_y=24)
+            honsen_box = (
+                BoundingBox(
+                    xmin=max(honsen_cal.xmin, honsen_ocr.xmin),
+                    ymin=max(honsen_cal.ymin, honsen_ocr.ymin),
+                    xmax=min(honsen_cal.xmax, honsen_ocr.xmax),
+                    ymax=min(honsen_cal.ymax, honsen_ocr.ymax),
+                )
+                if honsen_ocr is not None
+                and min(honsen_cal.xmax, honsen_ocr.xmax) - max(honsen_cal.xmin, honsen_ocr.xmin) >= 60
+                and min(honsen_cal.ymax, honsen_ocr.ymax) - max(honsen_cal.ymin, honsen_ocr.ymin) >= 30
+                else honsen_cal
+            )
+            senbatsu_cal = BoundingBox(
+                xmin=int(round(w * (76.0 / 720.0))),
+                ymin=int(round(h * (1172.0 / 1600.0))),
+                xmax=int(round(w * (290.0 / 720.0))),
+                ymax=int(round(h * (1256.0 / 1600.0))),
+            )
+            senbatsu_ocr = _find_text_bbox(("選抜試験",), y_min_frac=0.68, y_max_frac=0.86, pad_x=40, pad_y=24)
+            senbatsu_box = (
+                BoundingBox(
+                    xmin=max(senbatsu_cal.xmin, senbatsu_ocr.xmin),
+                    ymin=max(senbatsu_cal.ymin, senbatsu_ocr.ymin),
+                    xmax=min(senbatsu_cal.xmax, senbatsu_ocr.xmax),
+                    ymax=min(senbatsu_cal.ymax, senbatsu_ocr.ymax),
+                )
+                if senbatsu_ocr is not None
+                and min(senbatsu_cal.xmax, senbatsu_ocr.xmax) - max(senbatsu_cal.xmin, senbatsu_ocr.xmin) >= 60
+                and min(senbatsu_cal.ymax, senbatsu_ocr.ymax) - max(senbatsu_cal.ymin, senbatsu_ocr.ymin) >= 30
+                else senbatsu_cal
             )
             options.append({
                 "choice_id": 0,
@@ -3413,14 +3507,24 @@ class LiveScreenRecognizer:
             })
         elif any(k in full_joined for k in ("開始確認", "プロデュース開始", "ース開始", "獲得量上昇", "最終確認")):
             stage_desc = "2.開始確認"
+            start_cal = BoundingBox(
+                xmin=int(round(w * (236.0 / 720.0))),
+                ymin=int(round(h * (1370.0 / 1600.0))),
+                xmax=int(round(w * (484.0 / 720.0))),
+                ymax=int(round(h * (1448.0 / 1600.0))),
+            )
+            start_ocr = _find_text_bbox(("プロデュース開始", "開始する"), y_min_frac=0.80, y_max_frac=0.93, pad_x=40, pad_y=20)
             start_box = (
-                _find_text_bbox(("プロデュース開始", "開始する"), y_min_frac=0.80, y_max_frac=0.93, pad_x=60, pad_y=24)
-                or BoundingBox(
-                    xmin=int(round(w * (255.0 / 720.0))),
-                    ymin=int(round(h * (1358.0 / 1600.0))),
-                    xmax=int(round(w * (575.0 / 720.0))),
-                    ymax=int(round(h * (1462.0 / 1600.0))),
+                BoundingBox(
+                    xmin=max(start_cal.xmin, start_ocr.xmin),
+                    ymin=max(start_cal.ymin, start_ocr.ymin),
+                    xmax=min(start_cal.xmax, start_ocr.xmax),
+                    ymax=min(start_cal.ymax, start_ocr.ymax),
                 )
+                if start_ocr is not None
+                and min(start_cal.xmax, start_ocr.xmax) - max(start_cal.xmin, start_ocr.xmin) >= 80
+                and min(start_cal.ymax, start_ocr.ymax) - max(start_cal.ymin, start_ocr.ymin) >= 30
+                else start_cal
             )
             detail_box = _find_text_bbox(("詳細",), y_min_frac=0.50, y_max_frac=0.64, pad_x=38, pad_y=16) or BoundingBox(
                 xmin=int(round(w * (450.0 / 720.0))),
@@ -3450,11 +3554,24 @@ class LiveScreenRecognizer:
             and "プロデュース開始" not in full_joined
         ):
             stage_desc = "1.アイドル選択"
-            next_box = _find_text_bbox(("次へ",), y_min_frac=0.82, y_max_frac=0.93, pad_x=70, pad_y=22) or BoundingBox(
-                xmin=int(round(w * (240.0 / 720.0))),
-                ymin=int(round(h * (1368.0 / 1600.0))),
-                xmax=int(round(w * (480.0 / 720.0))),
-                ymax=int(round(h * (1452.0 / 1600.0))),
+            next_cal = BoundingBox(
+                xmin=int(round(w * (236.0 / 720.0))),
+                ymin=int(round(h * (1372.0 / 1600.0))),
+                xmax=int(round(w * (484.0 / 720.0))),
+                ymax=int(round(h * (1446.0 / 1600.0))),
+            )
+            next_ocr = _find_text_bbox(("次へ",), y_min_frac=0.82, y_max_frac=0.93, pad_x=50, pad_y=20)
+            next_box = (
+                BoundingBox(
+                    xmin=max(next_cal.xmin, next_ocr.xmin),
+                    ymin=max(next_cal.ymin, next_ocr.ymin),
+                    xmax=min(next_cal.xmax, next_ocr.xmax),
+                    ymax=min(next_cal.ymax, next_ocr.ymax),
+                )
+                if next_ocr is not None
+                and min(next_cal.xmax, next_ocr.xmax) - max(next_cal.xmin, next_ocr.xmin) >= 70
+                and min(next_cal.ymax, next_ocr.ymax) - max(next_cal.ymin, next_ocr.ymin) >= 30
+                else next_cal
             )
             options.append({
                 "choice_id": 0,
@@ -4551,6 +4668,7 @@ class LiveScreenRecognizer:
                         sw_name = f"预览第{idx + 1}张候选卡"
                         sw_title = sw_name
                         sw_desc = f"切换查看并选中第{idx + 1}张候选技能卡"
+                    opt_y2 = y2 if want_deck_grid else min(y2, y1 + max(40, int(round((x2 - x1) * 0.96))))
                     options.append({
                         "choice_id": len(options),
                         "slot_idx": idx,
@@ -4559,7 +4677,7 @@ class LiveScreenRecognizer:
                         "name": sw_name,
                         "title": sw_title,
                         "description": sw_desc,
-                        "bbox": BoundingBox(xmin=x1, ymin=y1, xmax=x2, ymax=y2).model_dump(),
+                        "bbox": BoundingBox(xmin=x1, ymin=y1, xmax=x2, ymax=opt_y2).model_dump(),
                     })
             if (want_deck_grid or is_deck_trade_or_delete) and cancel_opt:
                 options.append({
@@ -4588,6 +4706,7 @@ class LiveScreenRecognizer:
                     continue
                 cd = slot_drinks[idx] if idx < len(slot_drinks) else None
                 if is_drink_reward and cd:
+                    opt_y2 = min(y2, y1 + max(40, int(round((x2 - x1) * 0.96))))
                     options.append({
                         "choice_id": len(options),
                         "slot_idx": idx,
@@ -4595,7 +4714,7 @@ class LiveScreenRecognizer:
                         "name": f"候选饮料{idx + 1}",
                         "title": f"候选饮料 {idx + 1}: 《{cd['name']}》",
                         "description": (cd.get("description") or "").replace("\n", " / ") or "点击预览并选中该候选P饮料",
-                        "bbox": BoundingBox(xmin=x1, ymin=y1, xmax=x2, ymax=y2).model_dump(),
+                        "bbox": BoundingBox(xmin=x1, ymin=y1, xmax=x2, ymax=opt_y2).model_dump(),
                     })
                 elif want_deck_grid:
                     if is_upgrade_flow or is_customize_flow or is_move_to_hand_flow:
@@ -4643,12 +4762,13 @@ class LiveScreenRecognizer:
                     slot_num = self._ocr_crop_upscaled(frame, (x1, y2 - 42, x2, y2), scale=2, use_en=True, mode="white", pad=10)
                     hint = f"体力/数值角标 {slot_num}" if slot_num else "点击预览名称与效果并选中"
                     item_lbl = "候选饮料" if is_drink_reward else "候选卡"
+                    opt_y2 = min(y2, y1 + max(40, int(round((x2 - x1) * 0.96))))
                     options.append({
                         "choice_id": len(options),
                         "name": f"{item_lbl}{idx + 1}",
                         "title": f"{item_lbl} {idx + 1}",
                         "description": hint,
-                        "bbox": BoundingBox(xmin=x1, ymin=y1, xmax=x2, ymax=y2).model_dump(),
+                        "bbox": BoundingBox(xmin=x1, ymin=y1, xmax=x2, ymax=opt_y2).model_dump(),
                     })
             if (want_deck_grid or is_deck_trade_or_delete) and cancel_opt:
                 options.append({
@@ -5002,10 +5122,19 @@ class LiveScreenRecognizer:
                 }
             elif ("終了" in txt or "次へ" in txt) and len(txt) <= 8 and by1 > int(h * 0.72):
                 exit_name = "次へ" if "次へ" in txt else "終了"
+                # Clamp shop exit pill to actual white right-docked pill bounds (568..712 x 1214..1280 on 720x1600)
+                ex_min = max(int(round(w * 0.788)), bx1 - 12) if exit_name == "終了" else max(10, bx1 - 30)
+                ex_max = min(w - 6, max(bx2 + 16, int(round(w * 0.988))))
+                ey_min = max(int(round(h * 0.758)), by1 - 16) if exit_name == "終了" else max(10, by1 - 20)
+                ey_max = min(int(round(h * 0.802)), by2 + 16) if exit_name == "終了" else min(h - 10, by2 + 20)
+                if ex_max <= ex_min + 40:
+                    ex_min, ex_max = int(round(w * 0.788)), int(round(w * 0.988))
+                if ey_max <= ey_min + 24:
+                    ey_min, ey_max = int(round(h * 0.758)), int(round(h * 0.800))
                 exit_opt = {
                     "name": exit_name,
                     "title": f"{exit_name} (离开商店/进入下一阶段)",
-                    "bbox": BoundingBox(xmin=max(10, bx1 - 30), ymin=max(10, by1 - 20), xmax=min(w - 5, max(bx2 + 30, int(w * 0.96))), ymax=min(h - 10, by2 + 20)).model_dump(),
+                    "bbox": BoundingBox(xmin=ex_min, ymin=ey_min, xmax=ex_max, ymax=ey_max).model_dump(),
                 }
 
         # Full-frame OCR frequently skips white-on-orange text on the center confirm button (交換する / チェンジする).
@@ -5294,9 +5423,9 @@ class LiveScreenRecognizer:
             )
 
         default_exit_bbox = (
-            BoundingBox(xmin=int(w * 0.78), ymin=int(h * 0.750), xmax=int(w * 0.98), ymax=int(h * 0.808)).model_dump()
+            BoundingBox(xmin=int(round(w * 0.788)), ymin=int(round(h * 0.758)), xmax=int(round(w * 0.988)), ymax=int(round(h * 0.800))).model_dump()
             if shop_label == "インターバル商店"
-            else BoundingBox(xmin=int(w * 0.74), ymin=int(h * 0.79), xmax=int(w * 0.96), ymax=int(h * 0.85)).model_dump()
+            else BoundingBox(xmin=int(round(w * 0.788)), ymin=int(round(h * 0.758)), xmax=int(round(w * 0.988)), ymax=int(round(h * 0.802))).model_dump()
         )
         exit_bbox = exit_opt["bbox"] if exit_opt else default_exit_bbox
         if not options:
@@ -5975,14 +6104,15 @@ class LiveScreenRecognizer:
 
         for ln in lines:
             txt = ln["text"].strip()
-            norm_t = txt.replace("カスタマイス", "カスタマイズ")
+            norm_t = _normalize_katakana_ocr(txt)
             bx1, by1, bx2, by2 = ln["bbox"]
             cx, cy = (bx1 + bx2) // 2, (by1 + by2) // 2
-            if "実行する" in norm_t and by1 >= int(h * 0.85):
+            if ("実行する" in norm_t or "実行す" in norm_t) and by1 >= int(h * 0.85):
                 btn_p = frame[max(0, by1 - 16) : min(h, by2 + 16), max(0, bx1 - 45) : min(w, bx2 + 45)]
                 mean_r = float(btn_p[:, :, 0].mean()) if btn_p.size else 0.0
+                mean_g = float(btn_p[:, :, 1].mean()) if btn_p.size else 0.0
                 mean_b = float(btn_p[:, :, 2].mean()) if btn_p.size else 255.0
-                if mean_r > 218.0 and mean_b < 115.0:
+                if mean_r > 212.0 and mean_g > 125.0 and mean_b < 105.0:
                     exec_opt = {
                         "name": "カスタマイズ実行",
                         "title": "実行する (确认执行当前カスタマイズ)",
@@ -5994,7 +6124,7 @@ class LiveScreenRecognizer:
                             ymax=min(h - 10, by2 + 18),
                         ).model_dump(),
                     }
-            elif "一覧に戻る" in norm_t and by1 >= int(h * 0.85):
+            elif ("一覧に戻る" in norm_t or "一覧に戻" in norm_t) and by1 >= int(h * 0.85):
                 back_opt = {
                     "name": "一覧に戻る",
                     "title": "一覧に戻る (返回卡牌列表)",
@@ -6006,7 +6136,7 @@ class LiveScreenRecognizer:
                         ymax=min(h - 10, by2 + 18),
                     ).model_dump(),
                 }
-            elif "終了" in norm_t and len(norm_t) <= 6 and by1 >= int(h * 0.78) and cx >= int(w * 0.70):
+            elif "終了" in norm_t and len(norm_t) <= 6 and by1 >= int(h * 0.80) and cx >= int(w * 0.70):
                 close_opt = {
                     "name": "終了",
                     "title": "✕ 終了 (关闭カスタマイズ并返回商店)",
@@ -6019,22 +6149,29 @@ class LiveScreenRecognizer:
                     ).model_dump(),
                 }
             elif (
-                int(h * 0.73) <= cy <= int(h * 0.84)
-                and cx <= int(w * 0.90)
-                and "終了" not in norm_t
-                and "カスタマイズメニュー" not in norm_t
-                and "あと" not in norm_t
+                int(h * 0.752) <= cy <= int(h * 0.808)
+                and cx <= int(w * 0.94)
+                and not any(
+                    bad in norm_t
+                    for bad in ("終了", "カスタマイズ", "メニュ", "メー", "上限", "あと", "一覧", "実行")
+                )
                 and not re.match(r"^[⑨◎○P()\d\s+＋-]+$", norm_t)
             ):
-                clean_t = re.sub(r"^[\]\[\)（(「『|｜ー\-_・\s]+", "", norm_t).strip()
+                clean_t = re.sub(r"^[\]\[\)（(「『|｜ー\-_・,.\s]+", "", norm_t).strip()
                 if not (2 <= len(clean_t) <= 12):
+                    continue
+                if re.fullmatch(r"[A-Za-zァ-ヶー]{0,1}\d+", clean_t):
                     continue
                 tile_p = frame[max(0, by1 - 24) : min(h, by2 + 34), max(0, bx1 - 28) : min(w, bx2 + 28)]
                 mean_lum = float(tile_p.mean()) if tile_p.size else 200.0
                 has_zero_rem = any(
-                    ("あと0" in str(oln.get("text") or "") or "上限" in str(oln.get("text") or ""))
-                    and abs(((oln["bbox"][0] + oln["bbox"][2]) // 2) - cx) <= int(w * 0.14)
-                    and (by1 - int(h * 0.055)) <= oln["bbox"][1] <= (by2 + int(h * 0.055))
+                    (
+                        "あと0" in str(oln.get("text") or "")
+                        or "上限" in str(oln.get("text") or "")
+                        or "カスタマイズ上" in _normalize_katakana_ocr(str(oln.get("text") or ""))
+                    )
+                    and abs(((oln["bbox"][0] + oln["bbox"][2]) // 2) - cx) <= int(w * 0.16)
+                    and (by1 - int(h * 0.06)) <= oln["bbox"][1] <= (by2 + int(h * 0.065))
                     for oln in lines
                 )
                 tile_price: Optional[int] = None
@@ -6063,6 +6200,39 @@ class LiveScreenRecognizer:
                             ymax=min(h - 10, by2 + 26),
                         ).model_dump(),
                     })
+
+        # Visual fallback for bright orange `→ 実行する` button in case OCR dropped or mangled its label
+        if exec_opt is None and h >= 400 and w >= 240:
+            ex_x1, ex_y1, ex_x2, ex_y2 = int(w * 0.54), int(h * 0.906), int(w * 0.86), int(h * 0.945)
+            ex_p = frame[ex_y1:ex_y2, ex_x1:ex_x2]
+            if ex_p.size > 0:
+                ex_r = float(ex_p[:, :, 0].mean())
+                ex_g = float(ex_p[:, :, 1].mean())
+                ex_b = float(ex_p[:, :, 2].mean())
+                if ex_r > 215.0 and ex_g > 130.0 and ex_b < 95.0:
+                    exec_opt = {
+                        "name": "カスタマイズ実行",
+                        "title": "実行する (确认执行当前カスタマイズ)",
+                        "description": "已选中改造方案，点击実行する完成本次カスタマイズ",
+                        "bbox": BoundingBox(
+                            xmin=int(w * 0.52),
+                            ymin=int(h * 0.900),
+                            xmax=int(w * 0.87),
+                            ymax=int(h * 0.949),
+                        ).model_dump(),
+                    }
+
+        # Visual fallback for low right white `✕ 終了` pill when OCR misses it on customize screen
+        if close_opt is None and h >= 400 and w >= 240:
+            cl_x1, cl_y1, cl_x2, cl_y2 = int(w * 0.80), int(h * 0.840), int(w * 0.99), int(h * 0.876)
+            cl_p = frame[cl_y1:cl_y2, cl_x1:cl_x2]
+            if cl_p.size > 0 and float(cl_p.mean()) >= 185.0:
+                close_opt = {
+                    "name": "終了",
+                    "title": "✕ 終了 (关闭カスタマイズ并返回商店)",
+                    "description": "关闭カスタマイズ面板返回商店主界面",
+                    "bbox": BoundingBox(xmin=cl_x1, ymin=cl_y1, xmax=cl_x2, ymax=cl_y2).model_dump(),
+                }
 
         if exec_opt is not None:
             options.append(exec_opt)
@@ -7661,8 +7831,8 @@ class LiveScreenRecognizer:
                 if m_ft:
                     buffs["halfCostTurns"] = max(buffs.get("halfCostTurns", 0), int(m_ft.group(1)))
 
-        # Detect SKIP (+2 stamina) button on right edge (x=632..708, y=1080..1165 on 720x1600)
-        sk_x1, sk_y1, sk_x2, sk_y2 = int(w * 0.875), int(h * 0.675), min(w, int(w * 0.985)), int(h * 0.728)
+        # Detect SKIP (+2 stamina) button on right edge (calibrated white tile: x=626..704, y=1061..1138 on 720x1600)
+        sk_x1, sk_y1, sk_x2, sk_y2 = int(round(w * 0.870)), int(round(h * 0.663)), min(w, int(round(w * 0.978))), int(round(h * 0.711))
         sk_pill = frame[sk_y1:sk_y2, sk_x1:sk_x2]
         sk_white = float(((sk_pill[:, :, 0] > 220) & (sk_pill[:, :, 1] > 220) & (sk_pill[:, :, 2] > 220)).mean()) if sk_pill.size else 0.0
         battle_options: List[Dict[str, Any]] = []

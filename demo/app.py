@@ -46,6 +46,7 @@ from demo.maa_bridge.custom_recognition import (
     GakumasSkipRecognition,
 )
 from demo.maa_bridge.mock_controller import MockController
+from demo.maa_bridge.mumu_ipc_controller import MuMuIpcConfig, MuMuIpcController
 from demo.maa_bridge.runner import GakumasRunner, StepResult
 from demo.maa_bridge.simulator import MaaPipelineSimulator
 from demo.maa_bridge.win32_controller import Win32Config, Win32Controller
@@ -343,12 +344,25 @@ def _create_controller(
     root_pwd: str,
     window_title: str,
     fallback_to_mock: bool,
+    mumu_path: Optional[str] = None,
+    mumu_instance_index: int = 0,
+    mumu_display_id: int = 0,
+    humanize_input: bool = True,
 ) -> Tuple[BaseController, str]:
     mode_lower = mode.lower()
     if mode_lower == "mock":
         ctrl = MockController(db=db, plan=plan, auto_progress=True)
         ctrl.queue_scenarios(build_demo_scenarios(plan))
         return ctrl, f"mock://{plan}"
+    if mode_lower == "mumu_ipc":
+        cfg = MuMuIpcConfig(
+            mumu_path=mumu_path,
+            instance_index=max(0, int(mumu_instance_index)),
+            display_id=max(0, int(mumu_display_id)),
+            humanize=bool(humanize_input),
+            fallback_to_mock=fallback_to_mock,
+        )
+        return MuMuIpcController(config=cfg), f"mumu-ipc://instance-{cfg.instance_index}"
     if mode_lower == "adb":
         cfg = AdbConfig(
             host=host,
@@ -381,6 +395,10 @@ def run_demo(
     fresh: bool = False,
     p_idol_id: Optional[int] = None,
     engine: str = "heuristic",
+    mumu_path: Optional[str] = None,
+    mumu_instance_index: int = 0,
+    mumu_display_id: int = 0,
+    humanize_input: bool = True,
 ) -> List[Tuple[str, StepResult]]:
     """Run the local offline demo loop and return all executed (plan, StepResult) pairs."""
     resolved_db_path = db_path or str(_PROJECT_ROOT / "gakumas_library.db")
@@ -407,6 +425,10 @@ def run_demo(
                 root_pwd=root_pwd,
                 window_title=window_title,
                 fallback_to_mock=fallback_to_mock,
+                mumu_path=mumu_path,
+                mumu_instance_index=mumu_instance_index,
+                mumu_display_id=mumu_display_id,
+                humanize_input=humanize_input,
             )
 
             # Verify MaaPipelineSimulator loads pipeline.json & registers all handlers cleanly
@@ -488,9 +510,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--mode",
-        choices=["mock", "adb", "win32", "ui"],
+        choices=["mock", "mumu_ipc", "adb", "win32", "ui"],
         default="mock",
-        help="Execution mode: mock (offline synthetic frames), adb (Android emulator), win32 (desktop client), or ui (MFAAvalonia-style Web UI)",
+        help="Execution mode: mock (offline synthetic frames), mumu_ipc (MuMu native host IPC), adb (Android emulator), win32 (desktop client), or ui (MFAAvalonia-style Web UI)",
     )
     parser.add_argument(
         "--plan",
@@ -504,6 +526,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--adb-path", default=None, help="Explicit path to adb executable")
     parser.add_argument("--root-pwd", default="root/114514", help="ADB root credentials/tag")
     parser.add_argument("--window-title", default="学园偶像大师", help="Win32 client window title")
+    parser.add_argument("--mumu-path", default=None, help="MuMu install root or external_renderer_ipc.dll path")
+    parser.add_argument("--mumu-index", type=int, default=0, help="MuMu IPC instance index (default: 0)")
+    parser.add_argument("--mumu-display-id", type=int, default=0, help="MuMu IPC display ID (default: 0)")
+    parser.add_argument("--no-humanize", action="store_true", help="Disable humanized touch micro-jitter on MuMu IPC")
     parser.add_argument("--delay", type=float, default=0.05, help="Delay in seconds between steps")
     parser.add_argument("--ui-host", default="127.0.0.1", help="Web UI bind host (when --mode ui)")
     parser.add_argument("--ui-port", type=int, default=8765, help="Web UI bind port (when --mode ui)")
@@ -550,6 +576,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         fresh=args.fresh,
         p_idol_id=args.p_idol,
         engine=args.engine,
+        mumu_path=args.mumu_path,
+        mumu_instance_index=args.mumu_index,
+        mumu_display_id=args.mumu_display_id,
+        humanize_input=(not args.no_humanize),
     )
     return 0 if records and all(r.success for _, r in records) else 1
 

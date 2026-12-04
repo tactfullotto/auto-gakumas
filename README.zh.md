@@ -2,7 +2,7 @@
 
 [**中文**](README.zh.md) | [English](README.md) | [日本語](README.ja.md)
 
-> **零 LLM** 的端到端自动化方案，适用于**学園アイドルマスター（Gakumas）H.I.F 本戦**卡牌对战——从制作日程到最终对战，完全通过 ADB + 本地视觉 + PPO/ISMCTS 规划器自动完成。
+> **零 LLM** 的端到端自动化方案，适用于**学園アイドルマスター（Gakumas）H.I.F 本戦**卡牌对战——从制作日程到最终对战，支持 **MuMu 原生宿主机 IPC（默认零 ADB）** 或 ADB + 拟人化安全框随机点击 + 本地视觉 + PPO/ISMCTS 规划器全自动完成。
 
 ---
 
@@ -22,13 +22,16 @@
 ## 架构
 
 ```
-ADB (MuMu 127.0.0.1:16384)
+MuMu 原生宿主机 IPC（默认零 ADB，约 11 ms/帧） / ADB（备用）
+  • 直连 external_renderer_ipc.dll 实现共享内存截屏与宿主机触控注入
+  • 720×1600 实机校准安全框 + 截断二维高斯拟人化随机点击与连贯双击
         │
         ▼
-LiveScreenRecognizer          ← OpenCV + Tesseract OCR
+LiveScreenRecognizer          ← OpenCV + OCR
   • 场景检测 & 橙色 L 角选框识别
   • 卡牌/饮料/分数 OCR & 定制徽章检测
-  • P点"三明治法"OCR（白色描边数字，抗HUD遮挡）
+  • P点"三明治法"OCR（白色描边数字、单帧尖峰拦截与商店连续自愈）
+  • 自定义改造菜单防误判路由 & 亮橙 `実行する` / 低位 `× 終了` 视觉兜底
   • 斜体纠偏剩余回合环 OCR + 连续 2 帧跳变恢复
   • 战斗手牌动画稳定等待 & 選択中卡死重试
         │
@@ -46,18 +49,20 @@ LocalHybridDecisionAgent      ← 规则引擎 + 本地 ML
 
 | 路径 | 说明 |
 |---|---|
-| `demo/run_hif_local.py` | 主入口；支持 `on_step_callback` / `on_frame_callback` 回调 |
+| `demo/run_hif_local.py` | 主入口（`--controller-mode mumu_ipc\|adb`，默认 `mumu_ipc`）；支持 `on_step_callback` / `on_frame_callback` 回调 |
+| `demo/maa_bridge/mumu_ipc_controller.py` | `MuMuIpcController`（直连 `external_renderer_ipc.dll`，零 ADB 触控与 ~11 ms 共享内存截屏，支持自动探测本机实例） |
+| `demo/maa_bridge/click_zones.py` | 实机 `720×1600` 校准点击热区与截断二维高斯拟人化随机采样（胶囊/圆形/卡面/矩形内缩 + 抬起连贯双击） |
 | `demo/agent/local_agent.py` | `LocalHybridDecisionAgent` 总调度；P-idol 数值 fallback；商店访问状态机；强制换牌定制卡保护 |
-| `demo/maa_bridge/runner.py` | 步进循环；战斗手牌动画等待；5 张扇形手牌点击收束与 `選択中` 卡死重试；强化弹窗去歧义 |
-| `demo/vision/live_adb_recognizer.py` | `LiveScreenRecognizer`；P点三明治OCR；斜体纠偏回合环OCR（暗化HUD兜底）；商店图标缓存 |
-| `demo/sim/live_battle_planner.py` | `LiveBattlePlanner`；finisher连击门控（好調≥13）；清零型终结卡规则；步进反馈自愈与回合同步 |
+| `demo/maa_bridge/runner.py` | 步进循环；安全框随机点击；战斗手牌动画等待；5 张扇形手牌收束与 `選択中` 卡死重试；商店 P 点连续自愈 |
+| `demo/vision/live_adb_recognizer.py` | `LiveScreenRecognizer`；实机校准热区；P 点三明治 OCR 与尖峰拦截；自定义菜单解析；斜体纠偏回合环 OCR；商店图标缓存 |
+| `demo/sim/live_battle_planner.py` | `LiveBattlePlanner`；考前商店后台异步 PPO 预训练；一战→二战饮料 `#25` 保留机制；finisher 门控与步进自愈同步 |
 | `demo/sim/battle_simulator.py` | `HeadlessBattleSimulator`；5张手牌上限；清零型终结卡与禁双倍规则；感性 P 道具（`#27092 届けたい想い` 等） |
 | `demo/sim/ismcts.py` | SO-ISMCTS；反 SKIP 剪枝；Trouble 牌除外兜底；清零型终结卡剪枝 |
 | `demo/sim/rl_env.py` | `GakumasActionCodec`；合法动作掩码与劣势动作剪枝 |
 | `demo/core/idol_guides.py` | P-idol 默认能力值查询与能力轴排序 |
 | `demo/core/hif_catalog.py` | `ProducePreferences`、HIF 回忆能力模板、职业元数据 |
 | `demo/core/tracker.py` | 局内状态追踪（牌组、手牌、P道具、制作步骤） |
-| `demo/web/hif_session.py` | Web 工作台后端 Session 管理（SSE、配置、实时ADB预览） |
+| `demo/web/hif_session.py` | Web 工作台后端 Session 管理（SSE、配置、MuMu IPC / ADB 控制器切换与实时画面预览） |
 | `demo/web/static/hif_workbench.js` | 三职业配置器 + 多维度卡牌偏好过滤编辑器 |
 | `gakumas_library.db` | SQLite 数据库（926 张卡牌、28 种饮料） |
 
@@ -74,15 +79,16 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 
 **功能：**
 
+- **输入与截屏模式切换** — 在 WebUI 中一键切换 **MuMu 原生宿主机 IPC**（默认，零 ADB、约 11 ms 截屏、支持自动探测本机 MuMu 实例与拟人化随机点击开关）和 **ADB** 模式
 - **三职业选择器**（Sense / Logic / Anomaly），含 P-Idol 目录与能力值预览
 - **配置模式：**
-  - `auto` — 完全依赖 ADB 扫描识别开局卡组/P道具
+  - `auto` — 通过当前控制器（MuMu IPC / ADB）自动扫描识别开局卡组/P道具
   - `manual` — 跳过扫描，直接注入手填卡组 + P道具列表
-  - `hybrid` — ADB 扫描 + 手动指定 HIF 回忆钩子合并
+  - `hybrid` — 自动扫描 + 手动指定 HIF 回忆钩子合并
 - **手动卡组/P道具编辑器** — 从完整数据库逐张构建卡组
 - **HIF 回忆编辑器** — 4格回忆卡、被动词条、Wiki 预设组（除外眠気/追加使用数等）
 - **制作偏好面板** — 多维过滤器（类型/稀有度/强化/效果关键词/分配状态）；设置优先/避免/保留卡列表；禁用饮料ID
-- **实时 ADB 预览** — 运行中实时屏幕镜像
+- **实时画面预览** — 运行中通过 MuMu IPC（或 ADB）实时镜像屏幕
 - **库 JSON 导入/导出** — 保存并重载完整配置
 - **SSE 进度流** — 浏览器内逐步自动化日志实时推送
 
@@ -93,16 +99,20 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 ### 饮料 #19 — 初星スペシャル青汁（已禁用）
 永不选取、购买或使用。若收到则通过 `捨てる` 自动丢弃。
 
-### 饮料 #25 — 特製ハツボシエキス（严格门控）
+### 饮料 #25 — 特製ハツボシエキス（严格门控与二战保留策略）
 仅当以下**三条件同时满足**时才饮用：
 1. 手中已有一张非 Legend 的 Active 卡（排除清零型终结卡）。
 2. 饮用后该 Active 卡立即可打出。
 3. 本回合随即打出该 Active 卡。
 
-若非 L 级 Active 卡尚未入手，不可提前饮用。
+**一战 → 二战自动保留**：进入第一次考试（H.I.F 本戦 W7 或中间审查）若持有 **≥ 2 瓶 `#25`**，规划器在预训练、模拟推演与实时护栏全链路自动保留 **1 瓶**带入第二次考试（W9 / 最终审查），均衡两场考试爆发得分；若一战开局仅持有 1 瓶则不锁，照常用于本场爆发。
 
-### 商店 — 花光 P 点
-最后一次访问商店时，持续刷新直至 P 点耗尽。优先升级卡牌，其次购买新卡。
+### 防检测输入 — MuMu 原生宿主机 IPC 与校准拟人化点击
+- **零 ADB 原生宿主机 IPC（`mumu_ipc`，默认）**：直连 MuMu 模拟器 `external_renderer_ipc.dll` 完成触控注入与 ~11 ms 共享内存截屏，可彻底关闭模拟器 ADB 调试。
+- **校准安全点击热区（`click_zones.py`）**：对菜单胶囊按钮、圆形饮料/休む图标、战斗 `SKIP`、商店 `× 終了` 以及 3~5 张扇形手牌进行 `720×1600` 实机边界校准，在安全内缩框内使用截断二维高斯分布随机采样落点，并配合打牌抬起连贯双击锚点（`σ = 6 px`）与随机按压/双击时长。
+
+### 商店 — 花光 P 点与自定义改造防卡死
+最后一次访问商店（`W8 インターバル`）优先买满饮料，再用余钱自定义改造/强化卡牌并刷新直至 P 点耗尽。内置自定义改造子界面防误判路由（防止点选方案后回落 `shop`）、亮橙 `実行する` 与低位 `× 終了` 视觉兜底，以及 P 点 OCR 单帧虚高拦截与多步连续自愈校准。
 
 ### 换牌 — M 卡刷新与定制卡保护
 - 前期换牌若出现不可除外的 M 卡，点击刷新重滚换牌池。
@@ -122,7 +132,9 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 ## 环境要求
 
 - Python 3.11
-- MuMu 模拟器，ADB 地址 `127.0.0.1:16384`（**模拟器推荐配置：分辨率 `720×1600`、`DPI 320`，竖屏**）
+- MuMu 模拟器 12 / MuMu 5 (NX)（**模拟器推荐配置：分辨率 `720×1600`、`DPI 320`，竖屏**）
+  - **MuMu 原生宿主机 IPC（默认）**：零 ADB 依赖，自动发现 `external_renderer_ipc.dll`（可关闭模拟器 ADB 调试）
+  - **ADB（备用可选）**：例如 `127.0.0.1:16384`
 - 模拟器中已安装 Gakumas
 - `gakumas_library.db`（已包含在仓库中）
 
@@ -133,7 +145,7 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 pip install -r demo/requirements.txt
 ```
 
-同时需要将 `tesseract` 和 `adb` 加入 PATH。
+同时需要将 `tesseract` 加入 PATH（仅在使用 `--controller-mode adb` 时需要 `adb`）。
 
 ---
 
@@ -141,10 +153,20 @@ pip install -r demo/requirements.txt
 
 ### 命令行（无界面）
 ```bash
+# 默认：MuMu 原生宿主机 IPC 模式（零 ADB + 拟人化安全框随机点击）
 python -m demo.run_hif_local \
+    --controller-mode mumu_ipc \
+    --mumu-index 0 \
+    --plan logic \
+    --scenario hif_honsen \
+    --initial-library hif_config.json \
+    --csv-out hif_run.csv
+
+# 备用：ADB 模式
+python -m demo.run_hif_local \
+    --controller-mode adb \
     --adb 127.0.0.1:16384 \
-    --idol sense \
-    --log-prefix live8
+    --plan sense
 ```
 
 ### Web UI
@@ -161,15 +183,16 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 python -m pytest demo/tests/ -q
 ```
 
-共 **342 项**离线单元与集成测试（排除真机 E2E）。
+共 **458 项**离线单元与集成测试（排除真机 E2E）。
 
 ---
 
 ## 实测结果
 
-| 运行 | 局数 | 第2局得分 |
-|------|------|-----------|
-| live7 | 2/2 ✅ | +1,594,997 |
+| 运行 | 模式 | 局数 | 第1局得分 | 第2局得分 |
+|------|------|------|-----------|-----------|
+| live7 | ADB | 2/2 ✅ | — | +1,594,997 |
+| ipc_d25res（理性 #31） | MuMu 原生 IPC（零 ADB） | 2/2 ✅ | 1,523,392 | ~1,700,000+（终结前 1,244,330） |
 
 ---
 

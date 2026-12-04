@@ -66,6 +66,10 @@ class Win32Controller(BaseController):
         self._mock_delegate: Optional[Any] = None
 
     @property
+    def is_live_controller(self) -> bool:
+        return self._mock_delegate is None
+
+    @property
     def is_connected(self) -> bool:
         return self._connected
 

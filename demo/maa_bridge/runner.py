@@ -10,6 +10,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import random
 import re
 import threading
 import time
@@ -26,6 +27,13 @@ from demo.agent.fallback import LocalDecisionAgent
 from demo.maa_bridge.base_controller import BaseController
 from demo.maa_bridge.mock_controller import MockController
 from demo.maa_bridge.adb_controller import AdbController
+from demo.maa_bridge.click_zones import (
+    CALIBRATED_ZONES,
+    refine_action_click_box,
+    sample_point_in_bbox,
+    shrink_bbox_to_safe_zone,
+)
+from demo.maa_bridge.mumu_ipc_controller import MuMuIpcController
 from demo.maa_bridge.win32_controller import Win32Controller
 from demo.maa_bridge.custom_recognition import GakumasSceneRoutingRecognition
 
@@ -101,6 +109,7 @@ class StepResult:
     decision: Optional[DecisionResult] = None
     action_taken: Optional[LegalAction] = None
     click_coords: Optional[Tuple[int, int]] = None
+    click_bbox: Optional[BoundingBox] = None
     error: Optional[str] = None
     elapsed_ms: float = 0.0
     extra: Dict[str, Any] = field(default_factory=dict)
@@ -146,8 +155,8 @@ class GakumasRunner:
         on_error: Optional[Callable[[Exception, Dict[str, Any]], None]] = None,
     ):
         self.mode = mode.lower()
-        if self.mode not in ("mock", "adb", "win32"):
-            raise ValueError(f"Unsupported mode: '{mode}'. Must be 'mock', 'adb', or 'win32'.")
+        if self.mode not in ("mock", "adb", "win32", "mumu_ipc"):
+            raise ValueError(f"Unsupported mode: '{mode}'. Must be 'mock', 'adb', 'win32', or 'mumu_ipc'.")
 
         self.plan = plan.lower()
         self.scenario_id = scenario_id
@@ -232,6 +241,8 @@ class GakumasRunner:
         self.max_retries = 3
         self.reconnect_retries = 3
         self.idle_blank_tap_seconds: float = float(idle_blank_tap_seconds)
+        self._click_rng = random.Random()
+        self.humanize_clicks: Optional[bool] = None
         self._ctrl_lock = threading.Lock()
         self._last_frame_size: Tuple[int, int] = (720, 1600)
         now_ts = time.monotonic()
@@ -244,6 +255,8 @@ class GakumasRunner:
         self._watchdog_thread: Optional[threading.Thread] = None
         self.watchdog_tap_count: int = 0
         self._shop_step_count: int = 0
+        self._shop_low_p_streak: int = 0
+        self._shop_low_p_last_val: Optional[int] = None
         self._reward_step_count: int = 0
         self._reward_forced_cancel_count: int = 0
         self._reward_grid_scrolled_bottom: bool = False
@@ -261,13 +274,38 @@ class GakumasRunner:
         self._schedule_settle_sleep: float = 1.0
         self._last_scene_type: Optional[str] = None
 
+    def _should_humanize_clicks(self) -> bool:
+        """Enable bbox-bounded random human clicks on live controllers unless explicitly disabled."""
+        if self.humanize_clicks is not None:
+            return bool(self.humanize_clicks)
+        if not self._is_live_controller():
+            return False
+        ctrl_cfg = getattr(self.controller, "config", None)
+        if ctrl_cfg is not None and hasattr(ctrl_cfg, "humanize"):
+            return bool(getattr(ctrl_cfg, "humanize"))
+        return True
+
+    def _controller_click(self, x: int, y: int, *, sampled_in_box: bool = False) -> bool:
+        """Click controller, avoiding redundant micro-jitter when already sampled inside a safe bbox."""
+        if sampled_in_box and isinstance(self.controller, MuMuIpcController):
+            return self.controller.click(int(x), int(y), jitter=False)
+        return self.controller.click(int(x), int(y))
+
     def tap_blank_area(self, reason: str = "") -> Tuple[int, int]:
         """Tap a safe HUD-free blank area on screen (e.g. when stalled >30s)."""
         fw, fh = self._last_frame_size
-        tx, ty = int(round(fw * 0.93)), int(round(fh * 0.26))
+        blank_box = CALIBRATED_ZONES["watchdog_blank"].to_bbox(fw, fh)
+        if self._should_humanize_clicks():
+            tx, ty = sample_point_in_bbox(
+                blank_box, shape="rect", apply_inset=True, frame_size=(fw, fh), rng=self._click_rng
+            )
+            used_box = True
+        else:
+            tx, ty = int(round(fw * 0.93)), int(round(fh * 0.26))
+            used_box = False
         with self._ctrl_lock:
             if self.controller.is_connected:
-                self.controller.click(tx, ty)
+                self._controller_click(tx, ty, sampled_in_box=used_box)
         self.watchdog_tap_count += 1
         self._last_blank_tap_ts = time.monotonic()
         logger.warning(
@@ -312,6 +350,12 @@ class GakumasRunner:
             except Exception as e:
                 logger.warning("Idle watchdog tick error: %s", e)
 
+    def _is_live_controller(self) -> bool:
+        """Return True when backed by a real live emulator/window controller (ADB / MuMu IPC / Win32)."""
+        return isinstance(self.controller, (AdbController, Win32Controller, MuMuIpcController)) or bool(
+            getattr(self.controller, "is_live_controller", False)
+        )
+
     def _create_controller(self, mode: str, config: Dict[str, Any]) -> BaseController:
         if mode == "mock":
             return MockController(db=self.db, plan=self.plan, **config)
@@ -319,6 +363,8 @@ class GakumasRunner:
             host = config.get("host", "192.168.0.115")
             port = config.get("port", 5555)
             return AdbController(host=host, port=port, **config)
+        elif mode == "mumu_ipc":
+            return MuMuIpcController(**config)
         elif mode == "win32":
             window_title = config.get("window_title", "学园偶像大师")
             return Win32Controller(window_title=window_title, **config)
@@ -558,7 +604,7 @@ class GakumasRunner:
                     and max_loading_waits > 1
                     and (
                         (not obs.cards and load_try == 0)
-                        or (isinstance(self.controller, (AdbController, Win32Controller)) and (not obs.options or not obs.cards) and load_try < 4)
+                        or (self._is_live_controller() and (not obs.options or not obs.cards) and load_try < 4)
                     )
                 ):
                     logger.info(
@@ -570,7 +616,7 @@ class GakumasRunner:
                     continue
                 if (
                     obs.scene_type == "battle_turn"
-                    and isinstance(self.controller, (AdbController, Win32Controller))
+                    and self._is_live_controller()
                     and max_loading_waits > 1
                     and load_try < 3
                     and obs.cards
@@ -585,7 +631,7 @@ class GakumasRunner:
                     continue
                 if (
                     obs.scene_type == "battle_turn"
-                    and isinstance(self.controller, (AdbController, Win32Controller))
+                    and self._is_live_controller()
                     and max_loading_waits > 1
                     and load_try < 2
                     and obs.cards
@@ -644,7 +690,7 @@ class GakumasRunner:
                     continue
                 if (
                     obs.scene_type == "shop"
-                    and isinstance(self.controller, (AdbController, Win32Controller))
+                    and self._is_live_controller()
                     and max_loading_waits > 1
                     and load_try < 2
                     and not any(
@@ -754,28 +800,58 @@ class GakumasRunner:
                     )
                 )
                 if ref_shop_p is not None and ref_shop_p >= 180 and cur_shop_p < ref_shop_p - 180:
-                    logger.warning(
-                        "Preserving expected shop P-points %d over persistent implausible OCR drop (%d).",
-                        ref_shop_p,
-                        cur_shop_p,
+                    consistent_low_p = (
+                        cur_shop_p > 0
+                        and self._shop_low_p_last_val is not None
+                        and abs(cur_shop_p - self._shop_low_p_last_val) <= 150
                     )
-                    reco_inner = self._get_inner_recognizer()
-                    if reco_inner is not None and hasattr(reco_inner, "_last_p_points"):
-                        reco_inner._last_p_points = ref_shop_p
-                    if frame is not None:
-                        re_obs = self.scene_routing_reco.recognize(frame)
-                        if re_obs is not None:
-                            obs = re_obs
-                            cur_shop_p = int(getattr(obs, "p_points", 0) or 0)
-                    if cur_shop_p < ref_shop_p - 180:
-                        obs.p_points = ref_shop_p
-                        cur_shop_p = ref_shop_p
+                    if cur_shop_p > 0:
+                        self._shop_low_p_streak = (self._shop_low_p_streak + 1) if consistent_low_p else 1
+                        self._shop_low_p_last_val = cur_shop_p
+                    if (
+                        cur_shop_p > 0
+                        and (self._shop_low_p_streak >= 2 or (ref_shop_p > 1500 and cur_shop_p <= 1500))
+                    ):
+                        logger.warning(
+                            "Reconciling stale inflated shop P-points %d -> verified live OCR %d (streak=%d).",
+                            ref_shop_p,
+                            cur_shop_p,
+                            self._shop_low_p_streak,
+                        )
+                        reco_inner = self._get_inner_recognizer()
+                        if reco_inner is not None and hasattr(reco_inner, "_last_p_points"):
+                            reco_inner._last_p_points = cur_shop_p
+                        self._last_stable_shop_p_points = cur_shop_p
+                        self._shop_low_p_streak = 0
+                        self._shop_low_p_last_val = None
+                    else:
+                        logger.warning(
+                            "Preserving expected shop P-points %d over persistent implausible OCR drop (%d).",
+                            ref_shop_p,
+                            cur_shop_p,
+                        )
+                        reco_inner = self._get_inner_recognizer()
+                        if reco_inner is not None and hasattr(reco_inner, "_last_p_points"):
+                            reco_inner._last_p_points = ref_shop_p
+                        if frame is not None:
+                            re_obs = self.scene_routing_reco.recognize(frame)
+                            if re_obs is not None:
+                                obs = re_obs
+                                cur_shop_p = int(getattr(obs, "p_points", 0) or 0)
+                        if cur_shop_p < ref_shop_p - 180:
+                            obs.p_points = ref_shop_p
+                            cur_shop_p = ref_shop_p
+                else:
+                    self._shop_low_p_streak = 0
+                    self._shop_low_p_last_val = None
                 if cur_shop_p > 0:
                     self._last_stable_shop_p_points = cur_shop_p
                 self._last_shop_expected_p = None
             elif obs.scene_type not in ("shop", "popup", "card_reward"):
                 self._last_stable_shop_p_points = None
                 self._last_shop_expected_p = None
+                self._shop_low_p_streak = 0
+                self._shop_low_p_last_val = None
             if (
                 self.loadout_scanner is not None
                 and not self.tracker.initial_loadout_captured
@@ -788,7 +864,24 @@ class GakumasRunner:
                     used_budget = self._loadout_lp_attempts if via_lp else self._loadout_detail_attempts
                     if used_budget < max_budget:
                         sb = scan_opt["bbox"]
-                        open_xy = ((int(sb["xmin"]) + int(sb["xmax"])) // 2, (int(sb["ymin"]) + int(sb["ymax"])) // 2)
+                        scan_bbox = BoundingBox(
+                            xmin=int(sb["xmin"]),
+                            ymin=int(sb["ymin"]),
+                            xmax=int(sb["xmax"]),
+                            ymax=int(sb["ymax"]),
+                        )
+                        if self._should_humanize_clicks():
+                            fw_sc = frame.shape[1] if frame is not None and frame.size > 0 else self._last_frame_size[0]
+                            fh_sc = frame.shape[0] if frame is not None and frame.size > 0 else self._last_frame_size[1]
+                            open_xy = sample_point_in_bbox(
+                                scan_bbox,
+                                shape=("card" if via_lp else "pill"),
+                                apply_inset=True,
+                                frame_size=(fw_sc, fh_sc),
+                                rng=self._click_rng,
+                            )
+                        else:
+                            open_xy = scan_bbox.center()
                         while not self.tracker.initial_loadout_captured:
                             used_budget = self._loadout_lp_attempts if via_lp else self._loadout_detail_attempts
                             if used_budget >= max_budget:
@@ -911,8 +1004,20 @@ class GakumasRunner:
                                 self.agent._has_seen_produce_setup = False
 
                             fh_r, fw_r = (frame.shape[:2] if frame is not None and frame.size > 0 else (1600, 720))
-                            home_x = int(round(fw_r * (84.0 / 720.0)))
-                            home_y = int(round(fh_r * (1532.0 / 1600.0)))
+                            home_box = CALIBRATED_ZONES["setup_return_home"].to_bbox(fw_r, fh_r)
+                            if self._should_humanize_clicks():
+                                home_x, home_y = sample_point_in_bbox(
+                                    home_box,
+                                    shape="circle",
+                                    apply_inset=True,
+                                    frame_size=(fw_r, fh_r),
+                                    rng=self._click_rng,
+                                )
+                                sampled_home = True
+                            else:
+                                home_x = int(round(fw_r * (84.0 / 720.0)))
+                                home_y = int(round(fh_r * (1532.0 / 1600.0)))
+                                sampled_home = False
                             logger.warning(
                                 "H.I.F loadout scan found 0 cards; returning to Home (%d/%d) at (%d, %d) to re-enter cleanly.",
                                 self._loadout_home_retries,
@@ -921,7 +1026,7 @@ class GakumasRunner:
                                 home_y,
                             )
                             with self._ctrl_lock:
-                                self.controller.click(home_x, home_y)
+                                self._controller_click(home_x, home_y, sampled_in_box=sampled_home)
                             if self.mode != "mock" and not isinstance(self.controller, MockController):
                                 time.sleep(1.0)
                             home_act = LegalAction(
@@ -1557,23 +1662,35 @@ class GakumasRunner:
                 except Exception as cb_err:
                     logger.error("Error in on_decision callback: %s", cb_err)
 
-            # 6. Action Execution (Click Mapping + Double-Tap for cards & early produce selection)
+            # 6. Action Execution (Calibrated Safe BBox Sampling + Double-Tap for cards & early produce selection)
             click_coords: Optional[Tuple[int, int]] = None
+            click_safe_box: Optional[BoundingBox] = None
+            confirm_safe_box: Optional[BoundingBox] = None
+            click_shape: str = "rect"
+            raw_center: Optional[Tuple[int, int]] = None
+            sampled_from_box: bool = False
+            frame_wh: Tuple[int, int] = (
+                (int(frame.shape[1]), int(frame.shape[0]))
+                if frame is not None and frame.size > 0
+                else self._last_frame_size
+            )
             returning_home_hold = obs.scene_type in ("home", "produce_setup") and (
                 self._has_entered_produce or bool(getattr(self.agent, "_has_entered_produce", False))
             )
             if returning_home_hold:
                 click_coords = None
             elif chosen_action is not None and chosen_action.action_type != "wait":
-                click_coords = chosen_action.bbox.center()
+                raw_center = chosen_action.bbox.center()
+                click_coords = raw_center
             elif obs.scene_type != "loading" and chosen_action is None:
-                click_coords = (540, 960)
+                raw_center = (540, 960)
+                click_coords = raw_center
 
             is_popup_generic_fallback = False
             if (
                 obs.scene_type == "popup"
                 and chosen_action is not None
-                and click_coords is not None
+                and raw_center is not None
             ):
                 _p_act_name = str((chosen_action.payload or {}).get("name") or "")
                 _p_act_desc = str(chosen_action.description or "")
@@ -1581,26 +1698,40 @@ class GakumasRunner:
                     _p_act_name == "点击屏幕继续"
                     or (_p_act_name == "閉じる" and "关闭弹窗或教程提示" in _p_act_desc)
                 )
-            if is_popup_generic_fallback and click_coords is not None:
+            forced_blank_fallback = False
+            if is_popup_generic_fallback and raw_center is not None:
                 _p_fb_name = str((chosen_action.payload or {}).get("name") or "")
-                _p_fb_key = (int(obs.week or 0), _p_fb_name, click_coords)
+                _p_fb_key = (int(obs.week or 0), _p_fb_name, raw_center)
                 if self._popup_fallback_key == _p_fb_key:
                     self._popup_fallback_streak += 1
                 else:
                     self._popup_fallback_key = _p_fb_key
                     self._popup_fallback_streak = 1
                 if self._popup_fallback_streak >= 4:
-                    fw, fh = self._last_frame_size
-                    blank_xy = (int(round(fw * 0.93)), int(round(fh * 0.26)))
+                    fw, fh = frame_wh
+                    blank_box = shrink_bbox_to_safe_zone(
+                        CALIBRATED_ZONES["watchdog_blank"].to_bbox(fw, fh),
+                        shape="rect",
+                        frame_size=frame_wh,
+                    )
+                    if self._should_humanize_clicks():
+                        blank_xy = sample_point_in_bbox(
+                            blank_box, shape="rect", frame_size=frame_wh, rng=self._click_rng
+                        )
+                        sampled_from_box = True
+                    else:
+                        blank_xy = (int(round(fw * 0.93)), int(round(fh * 0.26)))
                     logger.warning(
                         "Popup fallback tap stalled (%d steps at %s -> %s); tapping blank area (%d, %d).",
                         self._popup_fallback_streak,
                         _p_fb_name,
-                        click_coords,
+                        raw_center,
                         blank_xy[0],
                         blank_xy[1],
                     )
                     click_coords = blank_xy
+                    click_safe_box = blank_box
+                    forced_blank_fallback = True
                     self._popup_fallback_streak = 0
                     self._popup_fallback_key = None
             else:
@@ -1613,8 +1744,9 @@ class GakumasRunner:
                 already_selected = bool(
                     chosen_action is not None
                     and chosen_action.action_type == "play_card"
+                    and raw_center is not None
                     and any(
-                        getattr(c, "selected", False) and c.bbox.center() == click_coords
+                        getattr(c, "selected", False) and c.bbox.center() == raw_center
                         for c in (obs.cards or [])
                     )
                 ) or bool(
@@ -1624,22 +1756,73 @@ class GakumasRunner:
                 )
                 confirm_click_coords = click_coords
                 if (
-                    is_live_ctrl
-                    and isinstance(self.controller, (AdbController, Win32Controller))
+                    not forced_blank_fallback
                     and chosen_action is not None
-                    and chosen_action.action_type == "play_card"
-                    and frame is not None
-                    and frame.size > 0
+                    and chosen_action.bbox is not None
                 ):
-                    fh_c, fw_c = frame.shape[:2]
-                    n_hand_slots = max(len(obs.cards or []), int(getattr(obs, "hand_slot_count", 0) or 0))
-                    tap_x = click_coords[0]
-                    if n_hand_slots >= 5:
-                        # Clamp 5-card fanned outer slots inward away from screen borders / neighbor overlap
-                        tap_x = max(int(round(fw_c * 0.135)), min(int(round(fw_c * 0.865)), tap_x))
-                    lifted_y = max(int(round(fh_c * 0.75)), click_coords[1] - int(round(fh_c * 0.022)))
-                    click_coords = (tap_x, lifted_y if already_selected else click_coords[1])
-                    confirm_click_coords = (tap_x, lifted_y)
+                    click_safe_box, click_shape = refine_action_click_box(
+                        chosen_action,
+                        obs,
+                        frame_wh,
+                        for_confirm_tap=False,
+                        already_selected=already_selected,
+                    )
+                    confirm_safe_box, _ = refine_action_click_box(
+                        chosen_action,
+                        obs,
+                        frame_wh,
+                        for_confirm_tap=True,
+                        already_selected=already_selected,
+                    )
+                    if self._should_humanize_clicks() and click_safe_box is not None:
+                        click_coords = sample_point_in_bbox(
+                            click_safe_box,
+                            shape=click_shape,
+                            frame_size=frame_wh,
+                            rng=self._click_rng,
+                        )
+                        sampled_from_box = True
+                        lift_dy = (
+                            int(round(frame_wh[1] * 0.022))
+                            if (chosen_action.action_type == "play_card" and not already_selected)
+                            else 0
+                        )
+                        cbox = confirm_safe_box or click_safe_box
+                        confirm_click_coords = sample_point_in_bbox(
+                            cbox,
+                            shape=click_shape,
+                            frame_size=frame_wh,
+                            rng=self._click_rng,
+                            anchor=(click_coords[0], click_coords[1] - lift_dy),
+                            anchor_sigma_px=6.0,
+                        )
+                    elif (
+                        is_live_ctrl
+                        and self._is_live_controller()
+                        and chosen_action.action_type == "play_card"
+                        and frame is not None
+                        and frame.size > 0
+                    ):
+                        fh_c, fw_c = frame.shape[:2]
+                        n_hand_slots = max(len(obs.cards or []), int(getattr(obs, "hand_slot_count", 0) or 0))
+                        tap_x = click_coords[0]
+                        if n_hand_slots >= 5:
+                            tap_x = max(int(round(fw_c * 0.135)), min(int(round(fw_c * 0.865)), tap_x))
+                        lifted_y = max(int(round(fh_c * 0.75)), click_coords[1] - int(round(fh_c * 0.022)))
+                        click_coords = (tap_x, lifted_y if already_selected else click_coords[1])
+                        confirm_click_coords = (tap_x, lifted_y)
+
+                def _resample_confirm_xy() -> Tuple[int, int]:
+                    if sampled_from_box and (confirm_safe_box or click_safe_box) is not None:
+                        return sample_point_in_bbox(
+                            confirm_safe_box or click_safe_box,  # type: ignore[arg-type]
+                            shape=click_shape,
+                            frame_size=frame_wh,
+                            rng=self._click_rng,
+                            anchor=confirm_click_coords,
+                            anchor_sigma_px=5.0,
+                        )
+                    return confirm_click_coords
 
                 def _slot_still_selected_in_frame(f_chk: Optional[np.ndarray], cx_chk: int) -> bool:
                     if f_chk is None or f_chk.size == 0 or len(f_chk.shape) < 3:
@@ -1670,7 +1853,7 @@ class GakumasRunner:
                     fh_p, fw_p = frame.shape[:2]
                     pre_play_hand = frame[int(fh_p * 0.73) : int(fh_p * 0.90), int(fw_p * 0.04) : int(fw_p * 0.96)].copy()
                 with self._ctrl_lock:
-                    click_ok = self.controller.click(click_coords[0], click_coords[1])
+                    click_ok = self._controller_click(click_coords[0], click_coords[1], sampled_in_box=sampled_from_box)
                 chosen_name = str((chosen_action.payload or {}).get("name") or "") if chosen_action is not None else ""
                 chosen_slot_key = str((chosen_action.payload or {}).get("shop_slot_key") or "") if chosen_action is not None else ""
                 is_drink_discard_click = chosen_name.startswith("破棄候補_")
@@ -1690,10 +1873,17 @@ class GakumasRunner:
                     )
                 )
                 if click_ok and needs_double_tap:
-                    time.sleep(0.75 if obs.scene_type in ("produce_schedule", "produce_event") else 0.65)
-                    tap2_xy = confirm_click_coords if chosen_action.action_type == "play_card" else click_coords
+                    base_pause = 0.75 if obs.scene_type in ("produce_schedule", "produce_event") else 0.65
+                    if self._should_humanize_clicks():
+                        base_pause *= self._click_rng.uniform(0.90, 1.15)
+                    time.sleep(base_pause)
+                    tap2_xy = (
+                        confirm_click_coords
+                        if (chosen_action.action_type == "play_card" or sampled_from_box)
+                        else click_coords
+                    )
                     with self._ctrl_lock:
-                        self.controller.click(tap2_xy[0], tap2_xy[1])
+                        self._controller_click(tap2_xy[0], tap2_xy[1], sampled_in_box=sampled_from_box)
                 if click_ok and is_live_ctrl and chosen_action is not None and chosen_action.action_type in ("play_card", "use_drink", "end_turn"):
                     if chosen_action.action_type == "play_card":
                         raw_dsl_act = chosen_action.payload.get("dsl_actions") or ""
@@ -1708,7 +1898,7 @@ class GakumasRunner:
                         )
                         # Verify the card actually launched (not swallowed AND not stuck lifted in '選択中' state)
                         verif_elapsed = 0.0
-                        if pre_play_hand is not None and isinstance(self.controller, (AdbController, Win32Controller)):
+                        if pre_play_hand is not None and self._is_live_controller():
                             time.sleep(0.95)
                             verif_elapsed += 0.95
                             with self._ctrl_lock:
@@ -1719,24 +1909,25 @@ class GakumasRunner:
                                 play_diff = float(np.mean(np.abs(post_hand.astype(np.float32) - pre_play_hand.astype(np.float32))))
                                 stuck_selected = _slot_still_selected_in_frame(post_f, confirm_click_coords[0])
                                 if play_diff < 5.5 or stuck_selected:
+                                    retry_c_xy = _resample_confirm_xy()
                                     logger.info(
                                         "Play card unlaunched (diff=%.1f, stuck_selected=%s); retrying confirm tap at %s...",
                                         play_diff,
                                         stuck_selected,
-                                        confirm_click_coords,
+                                        retry_c_xy,
                                     )
                                     if stuck_selected:
                                         time.sleep(0.35)
                                         with self._ctrl_lock:
-                                            self.controller.click(confirm_click_coords[0], confirm_click_coords[1])
+                                            self._controller_click(retry_c_xy[0], retry_c_xy[1], sampled_in_box=sampled_from_box)
                                         time.sleep(0.75)
                                     else:
                                         time.sleep(0.90)
                                         with self._ctrl_lock:
-                                            self.controller.click(click_coords[0], click_coords[1])
+                                            self._controller_click(click_coords[0], click_coords[1], sampled_in_box=sampled_from_box)
                                         time.sleep(0.65)
                                         with self._ctrl_lock:
-                                            self.controller.click(confirm_click_coords[0], confirm_click_coords[1])
+                                            self._controller_click(retry_c_xy[0], retry_c_xy[1], sampled_in_box=sampled_from_box)
                                         time.sleep(0.75)
                                     with self._ctrl_lock:
                                         post_f2 = self.controller.screencap()
@@ -1745,8 +1936,9 @@ class GakumasRunner:
                                         play_diff2 = float(np.mean(np.abs(post_hand2.astype(np.float32) - pre_play_hand.astype(np.float32))))
                                         stuck_selected2 = _slot_still_selected_in_frame(post_f2, confirm_click_coords[0])
                                         if play_diff2 < 5.5 or stuck_selected2:
+                                            retry_c_xy2 = _resample_confirm_xy()
                                             with self._ctrl_lock:
-                                                self.controller.click(confirm_click_coords[0], confirm_click_coords[1])
+                                                self._controller_click(retry_c_xy2[0], retry_c_xy2[1], sampled_in_box=sampled_from_box)
                                             time.sleep(0.90)
                                             with self._ctrl_lock:
                                                 post_f3 = self.controller.screencap()
@@ -1990,6 +2182,7 @@ class GakumasRunner:
                 decision=decision,
                 action_taken=chosen_action,
                 click_coords=click_coords,
+                click_bbox=click_safe_box,
                 elapsed_ms=round(elapsed_ms, 2),
             )
 

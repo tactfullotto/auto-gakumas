@@ -113,6 +113,10 @@ class AdbController(BaseController):
         return None
 
     @property
+    def is_live_controller(self) -> bool:
+        return self._mock_delegate is None
+
+    @property
     def is_connected(self) -> bool:
         return self._connected or self._is_connected
 

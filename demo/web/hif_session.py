@@ -39,6 +39,11 @@ from demo.core.idol_guides import (
 )
 from demo.core.scenarios import SCENARIO_REGISTRY
 from demo.maa_bridge.adb_controller import AdbConfig, AdbController
+from demo.maa_bridge.mumu_ipc_controller import (
+    MuMuIpcConfig,
+    MuMuIpcController,
+    discover_mumu_instances,
+)
 from demo.maa_bridge.runner import StepResult
 from demo.run_hif_local import build_local_hif_runner
 from demo.vision.loadout_scanner import KNOWN_P_ITEM_DEFS
@@ -302,6 +307,11 @@ class HifWorkbenchSession:
         self.loadout_mode: str = "hybrid"  # 'auto' | 'manual' | 'hybrid'
 
         self.run_config: Dict[str, Any] = {
+            "controller_mode": "mumu_ipc",  # 'mumu_ipc' | 'adb'
+            "mumu_path": "",
+            "mumu_instance_index": 0,
+            "mumu_display_id": 0,
+            "humanize_input": True,
             "adb_host": "127.0.0.1",
             "adb_port": 16384,
             "scenario_id": "hif_honsen",
@@ -724,6 +734,20 @@ class HifWorkbenchSession:
                     raise ValueError(f"Invalid loadout_mode: {lm!r}")
                 self.loadout_mode = lm
 
+            if "controller_mode" in payload and payload["controller_mode"] is not None:
+                cm = str(payload["controller_mode"]).strip().lower()
+                if cm not in ("mumu_ipc", "adb"):
+                    raise ValueError(f"Invalid controller_mode: {cm!r}")
+                self.run_config["controller_mode"] = cm
+            if "mumu_path" in payload and payload["mumu_path"] is not None:
+                self.run_config["mumu_path"] = str(payload["mumu_path"]).strip()
+            if "mumu_instance_index" in payload and payload["mumu_instance_index"] is not None:
+                self.run_config["mumu_instance_index"] = max(0, min(64, int(payload["mumu_instance_index"])))
+            if "mumu_display_id" in payload and payload["mumu_display_id"] is not None:
+                self.run_config["mumu_display_id"] = max(0, min(16, int(payload["mumu_display_id"])))
+            if "humanize_input" in payload and payload["humanize_input"] is not None:
+                self.run_config["humanize_input"] = bool(payload["humanize_input"])
+
             if "adb_host" in payload and payload["adb_host"] is not None:
                 self.run_config["adb_host"] = str(payload["adb_host"]).strip() or "127.0.0.1"
             if "adb_port" in payload and payload["adb_port"] is not None:
@@ -749,9 +773,15 @@ class HifWorkbenchSession:
                 if txt_k in payload and payload[txt_k] is not None:
                     self.run_config[txt_k] = str(payload[txt_k]).strip()
 
+            ctrl_desc = (
+                f"mumu_ipc(idx={self.run_config['mumu_instance_index']}, display={self.run_config['mumu_display_id']}, "
+                f"humanize={self.run_config['humanize_input']})"
+                if self.run_config["controller_mode"] == "mumu_ipc"
+                else f"adb({self.run_config['adb_host']}:{self.run_config['adb_port']})"
+            )
             self.add_log(
                 "info",
-                f"已更新 H.I.F 运行配置 (mode={self.loadout_mode}, adb={self.run_config['adb_host']}:{self.run_config['adb_port']})",
+                f"已更新 H.I.F 运行配置 (loadout={self.loadout_mode}, input={ctrl_desc})",
             )
         self._broadcast("hif_state", {"ts": time.time()})
         return {"ok": True, "state": self.get_state()}
@@ -1108,28 +1138,64 @@ class HifWorkbenchSession:
         self._broadcast("hif_state", {"ts": time.time()})
         return {"ok": True, "state": self.get_state()}
 
+    def discover_mumu(self, mumu_path: Optional[str] = None) -> Dict[str, Any]:
+        with self.lock:
+            eff_path = mumu_path if mumu_path is not None else str(self.run_config.get("mumu_path") or "")
+        info = discover_mumu_instances(eff_path or None)
+        return info
+
+    def _current_frame_source_label(self) -> str:
+        cm = str(self.run_config.get("controller_mode") or "mumu_ipc").lower()
+        if cm == "mumu_ipc":
+            return f"mumu-ipc://instance-{int(self.run_config.get('mumu_instance_index') or 0)}"
+        return f"adb://{self.run_config['adb_host']}:{self.run_config['adb_port']}"
+
     def capture_preview(self) -> Dict[str, Any]:
-        host = str(self.run_config["adb_host"])
-        port = int(self.run_config["adb_port"])
-        default_sdk_adb = Path(r"C:\Users\josha\AppData\Local\Android\Sdk\platform-tools\adb.exe")
-        resolved_adb_path = str(default_sdk_adb) if default_sdk_adb.exists() else None
-        ctrl = AdbController(
-            AdbConfig(
-                host=host,
-                port=port,
-                adb_path=resolved_adb_path,
-                prefer_maa=True,
-                connect_timeout=3.0,
-                command_timeout=4.0,
-                fallback_to_mock=False,
+        with self.lock:
+            cfg = dict(self.run_config)
+        cm = str(cfg.get("controller_mode") or "mumu_ipc").strip().lower()
+        if cm == "mumu_ipc":
+            idx = int(cfg.get("mumu_instance_index") or 0)
+            did = int(cfg.get("mumu_display_id") or 0)
+            mumu_path = str(cfg.get("mumu_path") or "").strip() or None
+            ctrl: Any = MuMuIpcController(
+                MuMuIpcConfig(
+                    mumu_path=mumu_path,
+                    instance_index=idx,
+                    display_id=did,
+                    humanize=bool(cfg.get("humanize_input", True)),
+                    fallback_to_mock=False,
+                )
             )
-        )
+            mode_label = f"MuMu IPC (实例 #{idx})"
+            src_label = f"mumu-ipc://instance-{idx}"
+        else:
+            host = str(cfg["adb_host"])
+            port = int(cfg["adb_port"])
+            default_sdk_adb = Path(r"C:\Users\josha\AppData\Local\Android\Sdk\platform-tools\adb.exe")
+            resolved_adb_path = str(default_sdk_adb) if default_sdk_adb.exists() else None
+            ctrl = AdbController(
+                AdbConfig(
+                    host=host,
+                    port=port,
+                    adb_path=resolved_adb_path,
+                    prefer_maa=True,
+                    connect_timeout=3.0,
+                    command_timeout=4.0,
+                    fallback_to_mock=False,
+                )
+            )
+            mode_label = f"ADB ({host}:{port})"
+            src_label = f"adb://{host}:{port}"
+
         try:
             if not ctrl.connect():
-                msg = f"无法连接 ADB ({host}:{port})"
-                self.add_log("error", msg)
+                detail = getattr(ctrl, "last_error", "") or f"无法连接 {mode_label}"
+                with self.lock:
+                    self.last_error = detail
+                self.add_log("error", detail)
                 self._broadcast("hif_state", {"ts": time.time()})
-                return {"ok": False, "message": msg}
+                return {"ok": False, "message": detail}
             frame = ctrl.screencap()
             png, w, h = encode_png(frame)
             with self.lock:
@@ -1137,17 +1203,17 @@ class HifWorkbenchSession:
                 self.frame_width = w
                 self.frame_height = h
                 self.frame_seq += 1
-                self.frame_source = f"adb://{host}:{port}"
+                self.frame_source = src_label
                 self.last_error = ""
-            self.add_log("info", f"ADB 实机画面抓取成功 ({host}:{port}, {w}x{h})")
+            self.add_log("info", f"{mode_label} 实机画面抓取成功 ({w}x{h})")
             self._broadcast("hif_state", {"ts": time.time()})
-            return {"ok": True, "width": w, "height": h, "message": f"截图成功 ({w}x{h})"}
+            return {"ok": True, "width": w, "height": h, "source": src_label, "message": f"{mode_label} 截图成功 ({w}x{h})"}
         except Exception as exc:
             with self.lock:
                 self.last_error = str(exc)
-            self.add_log("error", f"ADB 预览抓取异常: {exc}")
+            self.add_log("error", f"{mode_label} 预览抓取异常: {exc}")
             self._broadcast("hif_state", {"ts": time.time()})
-            return {"ok": False, "message": f"ADB 抓取失败: {exc}"}
+            return {"ok": False, "message": f"{mode_label} 抓取失败: {exc}"}
         finally:
             try:
                 ctrl.disconnect()
@@ -1162,7 +1228,7 @@ class HifWorkbenchSession:
                 self.frame_width = w
                 self.frame_height = h
                 self.frame_seq += 1
-                self.frame_source = f"adb://{self.run_config['adb_host']}:{self.run_config['adb_port']}"
+                self.frame_source = self._current_frame_source_label()
         except Exception:
             pass
 
@@ -1232,10 +1298,16 @@ class HifWorkbenchSession:
             self._stop_event.clear()
             self.last_error = ""
             self.step_count = 0
+            ctrl_mode = str(cfg.get("controller_mode") or "mumu_ipc").strip().lower()
+            ctrl_summary = (
+                f"mumu_ipc(idx={int(cfg.get('mumu_instance_index') or 0)}, humanize={bool(cfg.get('humanize_input', True))})"
+                if ctrl_mode == "mumu_ipc"
+                else f"adb({cfg['adb_host']}:{cfg['adb_port']})"
+            )
             self.add_log(
                 "info",
                 f"启动 H.I.F 自动化: plan={plan}, p_idol={p_idol_id}, mode={loadout_mode}, "
-                f"adb={cfg['adb_host']}:{cfg['adb_port']} | 回忆钩子 {len(self.card_memory_hooks)} 条, "
+                f"input={ctrl_summary} | 回忆钩子 {len(self.card_memory_hooks)} 条, "
                 f"开局词条 {len(self.memory_passives)} 条, "
                 f"单卡强化 {len(self.card_customizations)} 张, 三维 Vo={self.idol_stats.get('vocal')}/Da={self.idol_stats.get('dance')}/Vi={self.idol_stats.get('visual')} | "
                 f"日志: {Path(cfg['csv_out']).name}",
@@ -1245,6 +1317,11 @@ class HifWorkbenchSession:
             runner = None
             try:
                 runner = build_local_hif_runner(
+                    controller_mode=ctrl_mode,
+                    mumu_path=str(cfg.get("mumu_path") or "").strip() or None,
+                    mumu_instance_index=int(cfg.get("mumu_instance_index") or 0),
+                    mumu_display_id=int(cfg.get("mumu_display_id") or 0),
+                    humanize_input=bool(cfg.get("humanize_input", True)),
                     adb_addr=f"{cfg['adb_host']}:{cfg['adb_port']}",
                     plan=plan,
                     scenario_id=str(cfg["scenario_id"]),

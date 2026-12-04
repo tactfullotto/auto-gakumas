@@ -483,8 +483,7 @@ class LocalHybridDecisionAgent:
         self._rest_hp_recheck_week = None
         self._rest_hp_recheck_cancels = 0
         self._w6_rest_cancel_count = 0
-        self.battle_planner.cancel_pretrain("reset_session")
-        self.battle_planner.reset_battle()
+        self.battle_planner.reset_session()
 
     def cancel_pretrain(self, reason: str = "") -> bool:
         return self.battle_planner.cancel_pretrain(reason)

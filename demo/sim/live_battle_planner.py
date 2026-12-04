@@ -14,7 +14,7 @@ import random
 import re
 import tempfile
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import uuid
 import weakref
 
@@ -1131,6 +1131,9 @@ class LiveBattlePlannerConfig:
     policy_cache_dir: Optional[str] = "demo/cache/battle_policies"
     async_pretrain_after_shop: bool = False
     pretrain_join_timeout_s: float = 120.0
+    reserve_drink25_for_second_exam: bool = True
+    reserve_drink25_min_held: int = 2
+    reserve_drink25_keep_count: int = 1
 
 
 class LiveBattlePlanner:
@@ -1174,10 +1177,109 @@ class LiveBattlePlanner:
         self.banned_drink_ids: set[int] = set(_BANNED_DRINK_IDS)
         self._pretrain_job: Optional[_AsyncPretrainJob] = None
         self._last_train_cache_hit: Any = None
+        self._battle_is_first_exam: bool = False
+        self._battle_reserve_drink25_count: int = 0
+        self._reserved_drink25_weeks: set[int] = set()
         _LIVE_PLANNERS.add(self)
 
     def set_banned_drink_ids(self, drink_ids: Optional[Sequence[int]]) -> None:
         self.banned_drink_ids = {int(x) for x in (drink_ids or ())}
+
+    def _is_first_exam_reserve_stage(
+        self,
+        scenario_id: Optional[str],
+        week: int,
+        total_turns: int,
+    ) -> bool:
+        """Return True when this battle is Exam 1 (e.g. H.I.F W7/9T or midterm) with a later Exam 2 ahead."""
+        if not self.cfg.reserve_drink25_for_second_exam:
+            return False
+        if int(self.cfg.reserve_drink25_keep_count or 0) <= 0:
+            return False
+        scen = str(scenario_id or "").strip().lower()
+        wk = int(week or 0)
+        turns = int(total_turns or 0)
+        if scen in ("hif_honsen", "hif"):
+            if wk >= 8 or turns >= 11:
+                return False
+            return wk == 7 or (wk <= 0 and 1 <= turns <= 10)
+        from demo.core.scenarios import SCENARIO_REGISTRY
+
+        spec = SCENARIO_REGISTRY.get(scen)
+        if spec is not None and spec.midterm_week > 0 and spec.midterm_week < spec.final_week:
+            if wk >= spec.final_week:
+                return False
+            return 0 < wk < spec.final_week
+        return False
+
+    def _resolve_battle_drink25_reserve(
+        self,
+        scenario_id: Optional[str],
+        week: int,
+        total_turns: int,
+        d25_count: int,
+        *,
+        remember_week: bool = True,
+    ) -> Tuple[bool, int]:
+        """Return `(is_first_exam, reserve_count)` for Drink #25 (特製ハツボシエキス) carry-over to Exam 2."""
+        is_first = self._is_first_exam_reserve_stage(scenario_id, week, total_turns)
+        if not is_first:
+            return False, 0
+        min_held = max(2, int(self.cfg.reserve_drink25_min_held or 2))
+        keep_cnt = max(0, int(self.cfg.reserve_drink25_keep_count or 1))
+        wk = int(week or 0)
+        if d25_count >= min_held:
+            if remember_week and wk > 0:
+                self._reserved_drink25_weeks.add(wk)
+            return True, keep_cnt
+        if wk > 0 and wk in self._reserved_drink25_weeks:
+            return True, keep_cnt
+        return True, 0
+
+    def _filter_reserved_drink25_list(
+        self,
+        items: Sequence[Any],
+        *,
+        reserve_count: int,
+        get_id: Callable[[Any], int],
+    ) -> List[Any]:
+        """Remove up to `reserve_count` trailing Drink #25 entries so they stay reserved for Exam 2."""
+        out = list(items)
+        rem = max(0, int(reserve_count or 0))
+        if rem <= 0 or not out:
+            return out
+        drop_indices: set[int] = set()
+        for idx in range(len(out) - 1, -1, -1):
+            if rem <= 0:
+                break
+            if self._is_active_retrigger_drink(int(get_id(out[idx]) or 0)):
+                drop_indices.add(idx)
+                rem -= 1
+        if not drop_indices:
+            return out
+        return [item for i, item in enumerate(out) if i not in drop_indices]
+
+    def _is_drink25_blocked_by_reserve(self, obs: Optional[ScreenObservation] = None) -> bool:
+        """Return True when all remaining Drink #25 bottles are reserved for Exam 2 and must not be drunk."""
+        if not self._battle_is_first_exam or self._battle_reserve_drink25_count <= 0:
+            return False
+        if obs is not None and obs.drinks is not None:
+            cur_d25 = sum(
+                1
+                for d in obs.drinks
+                if getattr(d, "playable", True)
+                and self._is_active_retrigger_drink(int(getattr(d, "drink_id", 0) or 0))
+                and not _is_banned_drink(
+                    getattr(d, "drink_id", None),
+                    getattr(d, "name", ""),
+                    getattr(d, "dsl_summary", ""),
+                    banned_ids=self.banned_drink_ids,
+                )
+            )
+            return cur_d25 <= self._battle_reserve_drink25_count
+        if self._sim is not None:
+            return self._sim.count_active_retrigger_drinks() <= 0
+        return True
 
     def close(self) -> None:
         self.cancel_pretrain("close")
@@ -1344,6 +1446,29 @@ class LiveBattlePlanner:
                     continue
                 drink_ids.append(did)
                 existing_set.add(did)
+
+        pre_d25_cnt = sum(1 for did in drink_ids if self._is_active_retrigger_drink(did))
+        _pre_is_first, pre_d25_reserve = self._resolve_battle_drink25_reserve(
+            scenario_id,
+            t_week,
+            t_turns,
+            pre_d25_cnt,
+            remember_week=True,
+        )
+        if pre_d25_reserve > 0 and pre_d25_cnt > 0:
+            drink_ids = self._filter_reserved_drink25_list(
+                drink_ids,
+                reserve_count=pre_d25_reserve,
+                get_id=lambda did: int(did),
+            )
+            logger.info(
+                "Async pretrain reserving %dx Drink #25 for Exam 2 (target=W%d/%dT, held=%d -> usable=%d).",
+                pre_d25_reserve,
+                t_week,
+                t_turns,
+                pre_d25_cnt,
+                max(0, pre_d25_cnt - pre_d25_reserve),
+            )
 
         max_stam = max(1, int(obs.max_stamina or getattr(tracker, "max_stamina", 0) or 44))
         # H.I.F R1 & R2 start at full HP (or current stamina if higher)
@@ -1747,7 +1872,7 @@ class LiveBattlePlanner:
 
         return loaded_res
 
-    def reset_battle(self) -> None:
+    def reset_battle(self, *, clear_reserved_weeks: bool = False) -> None:
         """Clear cached per-stage battle simulator/model when exiting battle."""
         self._active_signature = None
         self._battle_initial_turns = None
@@ -1765,6 +1890,15 @@ class LiveBattlePlanner:
         self._card_memory_hooks = {}
         self._card_customizations = {}
         self._configured_start_buffs = {}
+        self._battle_is_first_exam = False
+        self._battle_reserve_drink25_count = 0
+        if clear_reserved_weeks:
+            self._reserved_drink25_weeks.clear()
+
+    def reset_session(self) -> None:
+        """Clear cross-battle session state (including Exam 1 -> Exam 2 drink reservation memory)."""
+        self.cancel_pretrain("reset_session")
+        self.reset_battle(clear_reserved_weeks=True)
 
     def _is_new_battle(self, obs: ScreenObservation, tracker: Any) -> bool:
         if self._sim is None or self._battle_initial_turns is None:
@@ -1803,8 +1937,12 @@ class LiveBattlePlanner:
                 seen_ids.add(cid_i)
                 seen_bases.add(c_base)
         total_turns = max(1, int(obs.turns_remaining or obs.total_weeks or 10))
+        prev_week_before_train = self._last_week
+        obs_week_int = int(obs.week or 0)
+        if prev_week_before_train is not None and obs_week_int > 0 and obs_week_int < prev_week_before_train:
+            self._reserved_drink25_weeks.clear()
         self._battle_initial_turns = total_turns
-        self._last_week = int(obs.week)
+        self._last_week = obs_week_int
         self._last_turns_remaining = total_turns
         self._last_raw_obs_turns_remaining = total_turns
         self._pending_step_feedback = None
@@ -1856,6 +1994,33 @@ class LiveBattlePlanner:
                 banned_ids=self.banned_drink_ids,
             )
         ]
+        init_d25_cnt = sum(
+            1
+            for d in safe_obs_drinks
+            if getattr(d, "playable", True)
+            and self._is_active_retrigger_drink(int(getattr(d, "drink_id", 0) or 0))
+        )
+        self._battle_is_first_exam, self._battle_reserve_drink25_count = self._resolve_battle_drink25_reserve(
+            obs.scenario_id,
+            obs_week_int,
+            total_turns,
+            init_d25_cnt,
+            remember_week=True,
+        )
+        if self._battle_reserve_drink25_count > 0 and init_d25_cnt > 0:
+            safe_obs_drinks = self._filter_reserved_drink25_list(
+                safe_obs_drinks,
+                reserve_count=self._battle_reserve_drink25_count,
+                get_id=lambda d: int(getattr(d, "drink_id", 0) or 0),
+            )
+            logger.info(
+                "Reserving %dx Drink #25 (特製ハツボシエキス) for Exam 2 (W%d/%dT, held=%d -> usable=%d).",
+                self._battle_reserve_drink25_count,
+                obs_week_int,
+                total_turns,
+                init_d25_cnt,
+                max(0, init_d25_cnt - self._battle_reserve_drink25_count),
+            )
         card_hooks = getattr(tracker, "card_memory_hooks", None)
         card_custs = getattr(tracker, "card_customizations", None)
         self._card_memory_hooks = {k: dict(v) for k, v in (card_hooks or {}).items() if isinstance(v, dict)}
@@ -2643,6 +2808,26 @@ class LiveBattlePlanner:
             did = int(d.drink_id)
             if did > 0 and self.db.get_drink_by_id(did) is not None:
                 live_drinks.append(_make_drink_config(self.db, did))
+        if self._battle_is_first_exam and self.cfg.reserve_drink25_for_second_exam:
+            cur_d25_cnt = sum(1 for dr in live_drinks if self._is_active_retrigger_drink(dr.drink_id))
+            min_held = max(2, int(self.cfg.reserve_drink25_min_held or 2))
+            keep_cnt = max(0, int(self.cfg.reserve_drink25_keep_count or 1))
+            if cur_d25_cnt >= min_held and self._battle_reserve_drink25_count < keep_cnt:
+                self._battle_reserve_drink25_count = keep_cnt
+                if int(obs.week or 0) > 0:
+                    self._reserved_drink25_weeks.add(int(obs.week or 0))
+                logger.info(
+                    "Activated Exam 2 Drink #25 reservation mid-battle (W%s, held=%d -> keep=%d).",
+                    obs.week,
+                    cur_d25_cnt,
+                    keep_cnt,
+                )
+            if self._battle_reserve_drink25_count > 0 and cur_d25_cnt > 0:
+                live_drinks = self._filter_reserved_drink25_list(
+                    live_drinks,
+                    reserve_count=self._battle_reserve_drink25_count,
+                    get_id=lambda dr: dr.drink_id,
+                )
         sim.available_drinks = live_drinks
 
     @staticmethod
@@ -2692,6 +2877,13 @@ class LiveBattlePlanner:
                     (d for d in self._sim.available_drinks if d.drink_id == did),
                     None,
                 )
+                if (
+                    self._is_active_retrigger_drink(did)
+                    and self._battle_is_first_exam
+                    and self._battle_reserve_drink25_count > 0
+                    and dr_cfg_map is None
+                ):
+                    continue
                 if dr_cfg_map is not None and not self._sim.can_use_drink(dr_cfg_map):
                     continue
                 aid = self._codec.drink_id_to_action.get(did)
@@ -2974,6 +3166,7 @@ class LiveBattlePlanner:
         ).strip().lower()
         is_sense_plan = active_plan == "sense"
         is_logic_plan = active_plan == "logic"
+        drink25_reserved_locked = self._is_drink25_blocked_by_reserve(obs)
         live_rem_turns = max(
             1,
             int(
@@ -3201,6 +3394,8 @@ class LiveBattlePlanner:
                     ):
                         return False
                     if self._is_active_retrigger_drink(did):
+                        if drink25_reserved_locked:
+                            return False
                         if not is_logic_plan or not has_playable_non_l_active:
                             return False
                         if dr_cfg is not None and not self._sim.can_use_active_retrigger_drink_now(dr_cfg):
@@ -3537,6 +3732,10 @@ class LiveBattlePlanner:
                 if a.action_type == "play_card"
                 or (
                     a.action_type == "use_drink"
+                    and not (
+                        drink25_reserved_locked
+                        and self._is_active_retrigger_drink(int((a.payload or {}).get("drink_id") or 0))
+                    )
                     and not (
                         self._is_tutor_drink(int((a.payload or {}).get("drink_id") or 0))
                         and live_hand_size >= self._sim.MAX_HAND_SIZE
@@ -4209,6 +4408,8 @@ class LiveBattlePlanner:
                     did_g3 = int((a.payload or {}).get("drink_id") or 0)
                     if not self._is_active_retrigger_drink(did_g3):
                         continue
+                    if drink25_reserved_locked:
+                        continue
                     if _is_banned_drink(
                         did_g3,
                         str((a.payload or {}).get("name") or ""),
@@ -4279,7 +4480,9 @@ class LiveBattlePlanner:
                 or (chosen_did_cap == 18 and live_playable_non_free <= cur_uses_live)
                 or (is_sense_plan and chosen_did_cap == 21 and live_hand_size <= 0)
             )
-            if forbidden_by_cap or forbidden_by_waste:
+            if forbidden_by_cap or forbidden_by_waste or (
+                drink25_reserved_locked and self._is_active_retrigger_drink(chosen_did_cap)
+            ):
                 safe_alt_cards = [
                     a for a in legal_actions
                     if a.action_type == "play_card"
@@ -4315,7 +4518,11 @@ class LiveBattlePlanner:
                     )
                 ]
                 alt_end = next((a for a in legal_actions if a.action_type == "end_turn"), None)
-                rule_lbl = "Blocked draw/tutor drink at 5-card cap" if forbidden_by_cap else f"Blocked wasteful drink #{chosen_did_cap}"
+                rule_lbl = (
+                    "Reserved Drink #25 for Exam 2"
+                    if (drink25_reserved_locked and self._is_active_retrigger_drink(chosen_did_cap))
+                    else ("Blocked draw/tutor drink at 5-card cap" if forbidden_by_cap else f"Blocked wasteful drink #{chosen_did_cap}")
+                )
                 if safe_alt_cards:
                     chosen_ui = safe_alt_cards[0]
                     override_note += f" [Engine Rule: {rule_lbl}->Play card]"

@@ -338,10 +338,39 @@ function renderWorkbenchHeader() {
   }
 }
 
+const CONTROLLER_MODE_LABEL = {
+  mumu_ipc: "MuMu 原生 IPC",
+  adb: "ADB 模拟触控",
+};
+
+const CONTROLLER_MODE_BADGE = {
+  mumu_ipc: "MUMU IPC",
+  adb: "ADB",
+};
+
+function syncControllerModePanels(mode) {
+  const cm = mode === "adb" ? "adb" : "mumu_ipc";
+  const mumuBox = byId("hif-mumu-ipc-fields");
+  const adbBox = byId("hif-adb-fields");
+  if (mumuBox) mumuBox.hidden = cm !== "mumu_ipc";
+  if (adbBox) adbBox.hidden = cm !== "adb";
+  const chip = byId("hif-input-mode-chip");
+  if (chip) {
+    chip.textContent = CONTROLLER_MODE_BADGE[cm] || cm.toUpperCase();
+    chip.classList.toggle("panel-badge--accent", cm === "mumu_ipc");
+  }
+}
+
 function renderRunTab() {
   const st = hifState.state;
   if (!st) return;
   const rc = st.run_config || {};
+  const ctrlMode = rc.controller_mode === "adb" ? "adb" : "mumu_ipc";
+
+  for (const r of document.querySelectorAll('input[name="hif-controller-mode"]')) {
+    r.checked = r.value === ctrlMode;
+  }
+  syncControllerModePanels(ctrlMode);
 
   for (const r of document.querySelectorAll('input[name="hif-loadout-mode"]')) {
     r.checked = r.value === st.loadout_mode;
@@ -353,6 +382,11 @@ function renderRunTab() {
     const el = byId(id);
     if (el && document.activeElement !== el) el.value = val ?? "";
   };
+  setVal("hif-mumu-index", rc.mumu_instance_index ?? 0);
+  setVal("hif-mumu-display-id", rc.mumu_display_id ?? 0);
+  setVal("hif-mumu-path", rc.mumu_path || "");
+  const chkHumanize = byId("hif-humanize-input");
+  if (chkHumanize) chkHumanize.checked = Boolean(rc.humanize_input ?? true);
   setVal("hif-adb-host", rc.adb_host || "127.0.0.1");
   setVal("hif-adb-port", rc.adb_port || 16384);
   setVal("hif-scenario-id", rc.scenario_id || "hif_honsen");
@@ -1635,8 +1669,15 @@ async function savePrefs(partial = {}) {
 }
 
 async function saveRunConfig() {
+  const checkedCtrlMode =
+    document.querySelector('input[name="hif-controller-mode"]:checked')?.value || "mumu_ipc";
   const checkedMode = document.querySelector('input[name="hif-loadout-mode"]:checked')?.value || "hybrid";
   const payload = {
+    controller_mode: checkedCtrlMode,
+    mumu_path: byId("hif-mumu-path")?.value?.trim() || "",
+    mumu_instance_index: Number(byId("hif-mumu-index")?.value || 0),
+    mumu_display_id: Number(byId("hif-mumu-display-id")?.value || 0),
+    humanize_input: Boolean(byId("hif-humanize-input")?.checked ?? true),
     loadout_mode: checkedMode,
     adb_host: byId("hif-adb-host")?.value?.trim() || "127.0.0.1",
     adb_port: Number(byId("hif-adb-port")?.value || 16384),
@@ -1804,6 +1845,57 @@ function bindHifEvents() {
   };
   byId("btn-hif-launch")?.addEventListener("click", toggleRun);
   byId("btn-hif-launch-main")?.addEventListener("click", toggleRun);
+
+  for (const r of document.querySelectorAll('input[name="hif-controller-mode"]')) {
+    r.addEventListener("change", async () => {
+      syncControllerModePanels(r.value);
+      try {
+        await saveRunConfig();
+        hifState.ctx.showToast(`输入控制模式已切换为 ${CONTROLLER_MODE_LABEL[r.value] || r.value}`);
+      } catch (err) {
+        hifState.ctx.showToast(`切换控制模式失败: ${err.message}`);
+      }
+    });
+  }
+
+  byId("btn-hif-detect-mumu")?.addEventListener("click", async () => {
+    const btn = byId("btn-hif-detect-mumu");
+    const statusEl = byId("hif-mumu-detect-status");
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = "正在探测本机 MuMu 安装目录与实例…";
+    try {
+      const mumuPath = byId("hif-mumu-path")?.value?.trim() || "";
+      const res = await hifState.ctx.apiPost("/api/hif/mumu-instances", { mumu_path: mumuPath || null });
+      if (!res.ok) {
+        const msg = "未检测到本机 MuMu IPC DLL，请手动填写 MuMu 安装目录。";
+        if (statusEl) statusEl.textContent = msg;
+        hifState.ctx.showToast(msg);
+      } else {
+        const insts = Array.isArray(res.instances) ? res.instances : [];
+        const started = insts.filter((it) => it.is_android_started || it.is_process_started);
+        const instSummary = insts.length
+          ? insts
+              .map((it) => `#${it.index} ${it.name}(${it.is_android_started ? "运行中" : "未启动"})`)
+              .join(" / ")
+          : "未查到实例列表（可直接尝试实例 0）";
+        const msg = `已定位 IPC DLL (${res.mumu_root}) · 实例: ${instSummary}`;
+        if (statusEl) statusEl.textContent = msg;
+        if (started.length && byId("hif-mumu-index")) {
+          byId("hif-mumu-index").value = String(started[0].index);
+        }
+        hifState.ctx.showToast(
+          started.length
+            ? `已探测到运行中的 MuMu 实例 #${started[0].index}`
+            : "已定位 MuMu IPC DLL，请先启动模拟器"
+        );
+      }
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `探测失败: ${err.message}`;
+      hifState.ctx.showToast(`探测失败: ${err.message}`);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
 
   for (const r of document.querySelectorAll('input[name="hif-loadout-mode"]')) {
     r.addEventListener("change", async () => {
