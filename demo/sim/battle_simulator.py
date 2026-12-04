@@ -3746,7 +3746,7 @@ class HeadlessBattleSimulator:
                 continue
             if (
                 rules.is_senobi_delayed_burst_card(inst.cfg)
-                and eff_rem > self.SENOBI_PLAY_MAX_TURNS_REMAINING
+                and (rules.should_hold_senobi_now(self) or eff_rem <= 1)
             ):
                 continue
             if rules.is_resource_zeroing_finisher(inst.cfg) and eff_rem > 1:
@@ -3767,6 +3767,8 @@ class HeadlessBattleSimulator:
         if h_sz <= 0 and (
             rules.is_pure_extra_use_drink(drink_cfg)
             or rules.is_hand_upgrade_drink(drink_cfg)
+            or rules.is_exchange_hand_drink(drink_cfg)
+            or rules.is_active_retrigger_drink(drink_cfg)
         ):
             return False
         if h_sz >= self.MAX_HAND_SIZE:
@@ -3834,7 +3836,7 @@ class HeadlessBattleSimulator:
                 )
                 and not (
                     rules.is_senobi_delayed_burst_card(inst.cfg)
-                    and eff_rem > self.SENOBI_PLAY_MAX_TURNS_REMAINING
+                    and (rules.should_hold_senobi_now(self) or eff_rem <= 1)
                 )
                 and not rules.is_trouble_card(inst.cfg)
                 for inst in self.hand

@@ -324,6 +324,19 @@ class GakumasActionCodec:
 
         if prune_dominated:
             rules = sim.plan_rules
+            early_drink_aids = [
+                aid
+                for aid, (kind, idx) in action_map.items()
+                if kind == "drink"
+                and rules.should_auto_play_early_drink_now(sim, sim.available_drinks[idx])
+            ]
+            if early_drink_aids:
+                only_aid = min(early_drink_aids)
+                action_map = {only_aid: action_map[only_aid]}
+                mask.fill(False)
+                mask[only_aid] = True
+                return mask, action_map
+
             has_813 = sim.has_unexhausted_card_family(813) if rules.plan_name == "sense" else False
             has_zeroing = sim.has_unexhausted_zeroing_finisher()
             has_kimegao = sim.has_unexhausted_kimegao_card()
@@ -432,7 +445,7 @@ class GakumasActionCodec:
 class GakumasFeatureEncoder:
     """Strictly information-set-safe state encoder (invariant to draw_pile order)."""
 
-    SCALAR_DIMS = 17 + 22 + 29 + 8 + 7 + 7 + 5 + 5 + 3 + 3 + 6 + 6 + 3 + 2 + 3 + 3 + 4 + 6 + 6 + 6 + 7
+    SCALAR_DIMS = 17 + 22 + 29 + 8 + 7 + 7 + 5 + 5 + 3 + 3 + 6 + 6 + 3 + 2 + 3 + 3 + 4 + 6 + 6 + 6 + 7 + 4
 
     def __init__(self, codec: GakumasActionCodec):
         self.codec = codec
@@ -1180,7 +1193,48 @@ class GakumasFeatureEncoder:
         obs[idx + 5] = min(5.0, float(int(buffs.get("costIncrease", 0) or 0))) / 5.0
         obs[idx + 6] = min(2.0, max(0.0, float(sim.total_mot_gain_buff()))) / 2.0
         idx += 7
-        assert idx == self.SCALAR_DIMS == 158
+
+        # 3t. Delayed genki burst & startOfTurn genki-score triggers (#771/#772 せのびの魔法 & #516/#517 デイドリーミング) (4 dims)
+        eff_rem_3t = max(1, int(sim.effective_turns_remaining()))
+        rem_future_turns = max(0, eff_rem_3t - 1)
+        senobi_genki_ticks_eff = 0.0
+        senobi_live_burst_mult = 0.0
+        senobi_live_burst_eta = 0.0
+        daydream_eff_ticks = 0.0
+        for tr in sim.triggers:
+            if tr.limit is not None and tr.triggers_count >= tr.limit:
+                continue
+            if tr.ttl is not None and tr.ttl < 0:
+                continue
+            owner = all_inst.get(tr.owner_uid)
+            if owner is None:
+                continue
+            bid = owner.cfg.base_id
+            if bid == 771:
+                if tr.phase == "startOfTurn":
+                    lim_s = int(tr.limit) if tr.limit is not None else 3
+                    left_s = max(0, lim_s - int(tr.triggers_count or 0))
+                    senobi_genki_ticks_eff += float(min(left_s, rem_future_turns))
+                elif tr.phase == "turn":
+                    # delay:3 fires 4 turns after play (`(delay + 2) <= eff_rem` both on play turn and subsequent turns)
+                    d_rem = int(tr.delay) if tr.delay is not None else -1
+                    turns_to_fire = max(1, d_rem + 2) if d_rem >= 0 else 1
+                    if turns_to_fire <= eff_rem_3t:
+                        mult_val = 2.8 if owner.cfg.card_id == 772 or owner.cfg.upgraded else 1.8
+                        senobi_live_burst_mult += mult_val
+                        eta_val = float(max(0, d_rem + 1))
+                        if senobi_live_burst_eta <= 0.0 or eta_val < senobi_live_burst_eta:
+                            senobi_live_burst_eta = eta_val
+            elif bid == 516 and tr.phase == "startOfTurn":
+                lim_dd = int(tr.limit) if tr.limit is not None else (4 if owner.cfg.upgraded else 3)
+                left_dd = max(0, lim_dd - int(tr.triggers_count or 0))
+                daydream_eff_ticks += float(min(left_dd, rem_future_turns))
+        obs[idx] = min(6.0, senobi_genki_ticks_eff) / 6.0
+        obs[idx + 1] = min(5.6, senobi_live_burst_mult) / 5.6
+        obs[idx + 2] = min(4.0, senobi_live_burst_eta) / 4.0
+        obs[idx + 3] = min(4.0, daydream_eff_ticks) / 4.0
+        idx += 4
+        assert idx == self.SCALAR_DIMS == 162
 
         # 4. Drink counts
         for dr in sim.available_drinks:

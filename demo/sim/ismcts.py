@@ -282,6 +282,22 @@ class ISMCTSAgent:
                     root_mask[a] = True
         if cfg.prune_dominated_free_actions and len(root_legal) > 1:
             rules = sim.plan_rules
+            early_root_drinks = [
+                a
+                for a in root_legal
+                if root_map.get(a, ("", -1))[0] == "drink"
+                and rules.should_auto_play_early_drink_now(sim, sim.available_drinks[root_map[a][1]])
+            ]
+            if early_root_drinks:
+                only_a = min(early_root_drinks)
+                return only_a, {
+                    "best_q_score": float(sim.score),
+                    "visits": 1,
+                    "fast_path": "early_passive_drink",
+                    "skipped_search": True,
+                    "top_actions": [(self.codec.action_name(only_a), 1, float(sim.score))],
+                }
+
             fin_win_d = getattr(self.codec, "finisher_play_max_turns_remaining", 2)
             has_813_d = (
                 sim.has_unexhausted_card_family(813)

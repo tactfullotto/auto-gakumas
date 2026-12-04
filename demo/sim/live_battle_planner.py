@@ -1597,9 +1597,34 @@ class LiveBattlePlanner:
         pre_card_set = set(job.codec.card_slots)
         live_card_set = set(live_codec.card_slots)
         missing_cards = live_card_set - pre_card_set
-        if missing_cards:
+        pre_base_ids: set[int] = set()
+        for pc in pre_card_set:
+            pcid = int(pc[0])
+            if pcid > 0:
+                prow = self.db.get_card_by_id(pcid)
+                pre_base_ids.add(int(prow.get("base_id") or pcid) if prow else pcid)
+                pre_base_ids.add(pcid)
+        non_tolerated_missing = []
+        for c in missing_cards:
+            mcid = int(c[0])
+            row_m = self.db.get_card_by_id(mcid)
+            if row_m is not None and str(row_m.get("rarity") or "").upper() == "N":
+                continue
+            m_base = int(row_m.get("base_id") or mcid) if row_m else mcid
+            # Tolerate base->upgraded promotion (e.g. #98 -> #99 after shop チェンジ) when pretrain codec
+            # already covers that card family via card_id_to_fallback_action.
+            if (
+                m_base in pre_base_ids
+                and (
+                    mcid in job.codec.card_id_to_fallback_action
+                    or m_base in job.codec.card_id_to_fallback_action
+                )
+            ):
+                continue
+            non_tolerated_missing.append(c)
+        if non_tolerated_missing or len(missing_cards) > 2:
             return False, f"missing_cards={sorted(c[0] for c in missing_cards)}"
-        if abs(len(job.deck_ids) - len(deck_ids)) > 1:
+        if abs(len(job.deck_ids) - len(deck_ids)) > (2 if missing_cards else 1):
             return False, f"deck_size_changed(pre={len(job.deck_ids)},live={len(deck_ids)})"
 
         pre_drink_set = set(job.codec.drink_slots)
@@ -1610,6 +1635,8 @@ class LiveBattlePlanner:
 
         if job.codec.card_slots == live_codec.card_slots and job.codec.drink_slots == live_codec.drink_slots:
             return True, "exact"
+        if missing_cards:
+            return True, f"basic_fallback({sorted(c[0] for c in missing_cards)})"
         return True, "superset"
 
     def _try_consume_pretrain(
@@ -1750,7 +1777,7 @@ class LiveBattlePlanner:
             if self._last_raw_obs_turns_remaining is not None
             else self._last_turns_remaining
         )
-        if ref_rem is not None and obs.turns_remaining > ref_rem + 1:
+        if ref_rem is not None and obs.turns_remaining > ref_rem + 2:
             return True
         return False
 
@@ -1906,12 +1933,15 @@ class LiveBattlePlanner:
                 prev_turns, prev_deck_ids, prev_codec, prev_encoder, prev_net, prev_summary = prev_week
                 prev_set = set(prev_deck_ids)
                 overlap = sum(1 for cid in deck_ids if cid in prev_set) / float(max(1, len(deck_ids)))
-                if total_turns < prev_turns and overlap >= 0.70:
+                cur_drink_ids = {int(d.drink_id) for d in self._battle_cfg.drinks}
+                drinks_ok = cur_drink_ids.issubset(set(prev_codec.drink_slots))
+                if total_turns <= prev_turns and overlap >= 0.70 and (total_turns < prev_turns or drinks_ok):
                     cached_policy = (prev_codec, prev_encoder, prev_net, prev_summary)
-                    cache_hit = "week"
+                    cache_hit = "week_retry" if total_turns == prev_turns else "week"
                     logger.info(
-                        "Reusing active week policy (W%s, prev_turns=%d -> cur_rem=%d, deckOverlap=%.0f%%) to avoid mid-battle retrain.",
+                        "Reusing active week policy (W%s, mode=%s, prev_turns=%d -> cur_rem=%d, deckOverlap=%.0f%%) to avoid retrain.",
                         obs.week,
+                        cache_hit,
                         prev_turns,
                         total_turns,
                         overlap * 100.0,
@@ -2153,6 +2183,25 @@ class LiveBattlePlanner:
                 fb = None
 
         live_rem = raw_obs_rem
+        if fb is not None and fb.get("is_extra_turn"):
+            cur_bases_et = Counter(obs_card_bases)
+            pre_bases_et = Counter(fb.get("pre_hand_bases") or [])
+            rem_after_et = Counter(pre_bases_et)
+            played_b_et = int(fb.get("base_id") or 0)
+            if rem_after_et.get(played_b_et, 0) > 0:
+                rem_after_et[played_b_et] -= 1
+                if rem_after_et[played_b_et] <= 0:
+                    rem_after_et.pop(played_b_et, None)
+            pre_rem_et = int(fb.get("pre_rem", 0) or 0)
+            if (
+                not fb.get("sim_advanced_turn")
+                and pre_rem_et > 0
+                and raw_obs_rem == pre_rem_et
+                and (bool(rem_after_et & cur_bases_et) or len(rem_after_et) == 0)
+            ):
+                # HUD turns_remaining hasn't refreshed +1 yet after playing an extra-turn card on the same turn
+                live_rem = pre_rem_et + 1
+                obs.turns_remaining = live_rem
         if fb is not None and not fb.get("is_extra_turn"):
             cur_bases = Counter(obs_card_bases)
             pre_bases = Counter(fb.get("pre_hand_bases") or [])
@@ -2215,10 +2264,10 @@ class LiveBattlePlanner:
             extra_t = live_rem - sim.turns_remaining
             top_spec = sim.turn_schedule[-1] if sim.turn_schedule else TurnMultiplierSpec("Vo", 40.0)
             sim.turn_schedule.extend(TurnMultiplierSpec(top_spec.attribute, top_spec.multiplier) for _ in range(extra_t))
-        if live_rem > self._battle_initial_turns:
-            self._battle_initial_turns = live_rem
-
         eff_total_turns = self._battle_initial_turns + int(getattr(sim, "extra_turns_granted", 0) or 0)
+        if live_rem > eff_total_turns:
+            self._battle_initial_turns += live_rem - eff_total_turns
+            eff_total_turns = live_rem
         actual_turn = max(1, eff_total_turns - live_rem + 1)
         obs.turn = actual_turn
         is_new_turn = actual_turn != sim.turn
@@ -2237,6 +2286,29 @@ class LiveBattlePlanner:
                     sim.timed_mot_addition_buffs = sim._step_timed_buffs(sim.timed_mot_addition_buffs)
                     sim.timed_mot_gain_buffs = sim._step_timed_buffs(sim.timed_mot_gain_buffs)
                     sim.timed_score_debuffs = sim._step_timed_buffs(sim.timed_score_debuffs)
+                    # Step trigger ttl/delay when real game advanced a turn without sim.end_turn() running,
+                    # and consume already-realized unconditional startOfTurn/afterStartOfTurn/turn triggers
+                    # (e.g. #771/#772 genki+2 & delay:3 burst, #516/#517 ticks, #399 drawCard) whose effects
+                    # are already reflected in the new live HUD/hand so they don't double-fire later.
+                    surviving_tr = []
+                    for tr in sim.triggers:
+                        if tr.ttl is not None and tr.ttl != -1:
+                            tr.ttl -= 1
+                        if tr.delay is not None and tr.delay != -1:
+                            tr.delay -= 1
+                        if (
+                            tr.phase in ("startOfTurn", "afterStartOfTurn", "turn")
+                            and not tr.conditions
+                            and (tr.delay is None or tr.delay < 0)
+                            and (tr.limit is None or tr.triggers_count < tr.limit)
+                        ):
+                            tr.triggers_count += 1
+                        if tr.limit is not None and tr.triggers_count >= tr.limit:
+                            continue
+                        if tr.ttl is not None and tr.ttl < 0:
+                            continue
+                        surviving_tr.append(tr)
+                    sim.triggers = surviving_tr
             sim.turn_cards_used = 0
             sim.fresh_turn_stat_buffs.clear()
         sim.in_unfresh_phase = False
@@ -2256,9 +2328,28 @@ class LiveBattlePlanner:
         sim.stamina = max(0, int(obs.stamina))
         sim.max_stamina = max(1, int(obs.max_stamina))
         live_g = max(0, int(obs.genki))
-        if live_g < sim.genki:
-            sim.consumed_genki += sim.genki - live_g
-        sim.genki = live_g
+        last_zeroed_genki = bool(fb and fb.get("zeroes_genki"))
+        is_genki_ocr_truncation = (
+            (not last_zeroed_genki)
+            and sim.genki >= 20
+            and live_g < sim.genki
+            and (
+                live_g == 0
+                or live_g < min(sim.genki - 45, int(sim.genki * 0.65))
+                or (live_g > 0 and str(sim.genki).startswith(str(live_g)) and live_g < min(sim.genki - 8, int(sim.genki * 0.65)))
+            )
+        )
+        if is_genki_ocr_truncation:
+            logger.warning(
+                "Ignoring implausible genki OCR drop %d (sim=%d, T%d).",
+                live_g,
+                sim.genki,
+                sim.turn,
+            )
+        else:
+            if live_g < sim.genki:
+                sim.consumed_genki += sim.genki - live_g
+            sim.genki = live_g
         obs_sc = max(0, int(obs.score or 0))
         if obs_sc > 0:
             base_trusted = max(0, int(self._last_trusted_obs_score or 0))
@@ -2492,7 +2583,10 @@ class LiveBattlePlanner:
                 new_hand.append(inst)
             leftovers = [c for c in sim.hand if c.uid not in taken_uids]
             if leftovers:
-                if actual_turn == 1 and sim.turns_elapsed == 0:
+                # When sim speculatively drew a fresh hand (Turn 1 init or sim.end_turn() in notify_action_executed),
+                # unmatched speculative cards belong back in draw_pile rather than discard_pile so drawCard(N)
+                # rollouts preserve exact draw_pile vs discard_pile partitioning!
+                if (actual_turn == 1 and sim.turns_elapsed == 0) or bool(fb and fb.get("sim_advanced_turn")):
                     sim.draw_pile.extend(leftovers)
                 else:
                     sim.discard_pile.extend(leftovers)
@@ -2593,6 +2687,12 @@ class LiveBattlePlanner:
                     str(act.description or ""),
                     banned_ids=self.banned_drink_ids,
                 ):
+                    continue
+                dr_cfg_map = next(
+                    (d for d in self._sim.available_drinks if d.drink_id == did),
+                    None,
+                )
+                if dr_cfg_map is not None and not self._sim.can_use_drink(dr_cfg_map):
                     continue
                 aid = self._codec.drink_id_to_action.get(did)
                 if aid is not None:
@@ -2882,6 +2982,57 @@ class LiveBattlePlanner:
                 else (obs.turns_remaining or 1)
             ),
         )
+        # Deterministic fast-path (ZERO ISMCTS search): immediately use 0-cost, 0-downside permanent
+        # per-turn passive drinks (#20 厳選初星マキアート / #23 厳選初星ティー / #24 厳選初星ブレンド)
+        # that strictly dominate being played as early as possible.
+        live_hand_size_fast = max(
+            len(obs.cards),
+            int(getattr(obs, "hand_slot_count", 0) or 0),
+            len(self._sim.hand) if self._sim is not None else 0,
+        )
+        early_auto_drinks: List[Tuple[int, int, LegalAction]] = []
+        for act_ed in legal_actions:
+            if act_ed.action_type != "use_drink":
+                continue
+            p_ed = act_ed.payload or {}
+            did_ed = int(p_ed.get("drink_id") or 0)
+            if _is_banned_drink(
+                did_ed,
+                str(p_ed.get("name") or ""),
+                str(act_ed.description or ""),
+                banned_ids=self.banned_drink_ids,
+            ):
+                continue
+            dr_cfg_ed = (
+                next((d for d in self._sim.available_drinks if d.drink_id == did_ed), None)
+                if did_ed > 0
+                else None
+            )
+            if dr_cfg_ed is not None and not self._sim.can_use_drink(dr_cfg_ed, hand_size=live_hand_size_fast):
+                continue
+            probe_ed = dr_cfg_ed if dr_cfg_ed is not None else did_ed
+            if self._sim.plan_rules.should_auto_play_early_drink_now(
+                self._sim,
+                probe_ed,
+                rem_turns=live_rem_turns,
+            ):
+                order_key = 0 if did_ed == 24 else (1 if did_ed == 23 else 2)
+                early_auto_drinks.append((order_key, act_ed.choice_id, act_ed))
+        if early_auto_drinks:
+            early_auto_drinks.sort(key=lambda item: (item[0], item[1]))
+            chosen_ed = early_auto_drinks[0][2]
+            chosen_did_ed = int((chosen_ed.payload or {}).get("drink_id") or 0)
+            reason_ed = (
+                f"FastPath(T{self._sim.turn}/rem={live_rem_turns}, "
+                f"early_passive_drink=#{chosen_did_ed}, skipped_ismcts=True, act={chosen_ed.description})"
+            )
+            return chosen_ed.choice_id, reason_ed, {
+                "best_q_score": float(self._sim.score),
+                "visits": 0,
+                "fast_path": "early_passive_drink",
+                "skipped_search": True,
+                "drink_id": chosen_did_ed,
+            }
         has_active_turn_skip_trigger = self._has_active_turn_skip_trigger()
         has_unexhausted_813 = is_sense_plan and (
             self._sim.has_unexhausted_card_family(813)
@@ -2922,9 +3073,10 @@ class LiveBattlePlanner:
                 if a.action_type == "play_card"
             )
         )
-        senobi_hold_now = is_logic_plan and (live_rem_turns > self._sim.SENOBI_PLAY_MAX_TURNS_REMAINING)
+        senobi_hold_now = is_logic_plan and self._sim.plan_rules.should_hold_senobi_now(self._sim)
         senobi_in_window_now = is_logic_plan and (
-            self._sim.SENOBI_PLAY_MIN_TURNS_REMAINING <= live_rem_turns <= self._sim.SENOBI_PLAY_MAX_TURNS_REMAINING
+            live_rem_turns >= self._sim.SENOBI_PLAY_MIN_TURNS_REMAINING
+            and not senobi_hold_now
         )
         senobi_in_live_hand = is_logic_plan and (
             any(
@@ -3098,6 +3250,8 @@ class LiveBattlePlanner:
                     if kimegao_hold_now and self._is_kimegao_burst_card_id(cid):
                         return False
                     if senobi_hold_now and self._is_senobi_delayed_burst_card_id(cid):
+                        return False
+                    if live_rem_turns <= 1 and self._is_senobi_delayed_burst_card_id(cid):
                         return False
                     if is_sense_plan and fin_window > 0 and self._sim.double_card_effect_cards == 0:
                         if hold_for_final_turns and (
@@ -4279,6 +4433,17 @@ class LiveBattlePlanner:
                         or int(getattr(inst.cfg, "memory_draw_on_play", 0) or 0) > 0
                         or p_item_drew
                     )
+                    p_item_cleared_genki = any(
+                        it.mode == "stage"
+                        and sim.p_item_trigger_counts.get(it.item_id, 0) > pre_p_trig.get(it.item_id, 0)
+                        and bool(getattr(it, "clear_genki_on_trigger", False))
+                        for it in (sim.config.p_items or ())
+                    )
+                    zeroes_genki = bool(
+                        "genki=0" in non_phased_dsl.replace(" ", "")
+                        or inst.cfg.base_id == 152
+                        or p_item_cleared_genki
+                    )
                     self._pending_step_feedback = {
                         "action_type": "play_card",
                         "card_id": inst.cfg.card_id,
@@ -4286,6 +4451,7 @@ class LiveBattlePlanner:
                         "limit_count": inst.cfg.limit_count,
                         "is_double_enabler": self._is_double_effect_enabler_card(inst.cfg.card_id),
                         "is_extra_turn": is_extra_turn,
+                        "zeroes_genki": zeroes_genki,
                         "has_draw": has_draw,
                         "pre_base_in_hand": max(1, pre_base_in_hand),
                         "total_base_copies": max(1, total_base_copies),

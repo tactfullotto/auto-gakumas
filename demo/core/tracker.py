@@ -96,6 +96,7 @@ class GameStateTracker:
         self.battle_zone_events: List[str] = []
         self._battle_tracked_turn: Optional[int] = None
         self._battle_tracked_turns_remaining: Optional[int] = None
+        self._battle_observed_unupgraded_ids: Set[int] = set()
 
         # Single-produce persistent LLM session sync registry
         self.session_bootstrapped: bool = False
@@ -751,6 +752,16 @@ class GameStateTracker:
             return
 
         hand_counts = Counter(obs_cids)
+        temp_upgraded_cids: Set[int] = {
+            int(getattr(c, "card_id", 0) or 0)
+            for c in obs_cards
+            if getattr(c, "card_id", None) and bool(getattr(c, "temp_upgraded", False))
+        }
+        if db is not None:
+            for cid_obs in hand_counts:
+                obs_row = db.get_card_by_id(cid_obs)
+                if obs_row and obs_row.get("upgraded") == 0:
+                    self._battle_observed_unupgraded_ids.add(int(cid_obs))
         for cid, seen_n in hand_counts.items():
             # Ignore temporary battle-generated token cards (e.g. 757/758, 832/833) when checking produce_deck additions
             row = db.get_card_by_id(cid) if db is not None else None
@@ -821,9 +832,17 @@ class GameStateTracker:
             if zone_pool.get(cid, 0) >= seen_n:
                 continue
 
-            # Keep unupgraded/upgraded variants aligned without ever downgrading upgraded cards from battle OCR
+            # Keep unupgraded/upgraded variants aligned without ever downgrading upgraded cards from battle OCR,
+            # and NEVER promote in-battle temporary '+' buffs (cyan '+' badge or cards already seen unupgraded
+            # in this same battle) into permanent produce_deck upgrades.
             if row and row.get("upgraded") == 1 and base_id and cid not in self.produce_deck:
-                if self.upgrade_card_in_deck(base_id, cid):
+                is_temp_battle_upgrade = bool(
+                    cid in temp_upgraded_cids or base_id in self._battle_observed_unupgraded_ids
+                )
+                if is_temp_battle_upgrade:
+                    if base_id in self.produce_deck or fam_total >= seen_n:
+                        continue
+                elif self.upgrade_card_in_deck(base_id, cid):
                     self._replace_in_battle_zones(base_id, cid)
                     continue
             if row and row.get("upgraded") == 0 and row.get("upgraded_id"):
@@ -1706,6 +1725,7 @@ class GameStateTracker:
         self.battle_zone_events.clear()
         self._battle_tracked_turn = None
         self._battle_tracked_turns_remaining = None
+        self._battle_observed_unupgraded_ids.clear()
         if self.battle_draw_pile:
             self._record_zone_event(
                 f"【课程/考试开局建库】整局卡库 {len(self.battle_draw_pile)} 张全部置入【牌堆】，弃牌/除外区为空"
@@ -1720,20 +1740,71 @@ class GameStateTracker:
         self.signature_gi_recast_used_turn = False
         self._decrement_turn_buffs()
 
-    def reconcile_live_battle_state(self, obs: ScreenObservation) -> None:
+    def reconcile_live_battle_state(self, obs: ScreenObservation, db: Optional[Any] = None) -> None:
         """Backstop transient OCR dropouts in live battle frames using backend shield/motivation/goodImpression ledger."""
         if getattr(obs, "p_points", 0) > 0 or obs.scene_type == "shop":
             self.p_points = int(getattr(obs, "p_points", 0) or 0)
         if obs.scene_type != "battle_turn":
             return
+        # Canonicalize battle hand cards whose '+' upgrade badge flickered off in OCR
+        # when produce_deck exclusively owns the upgraded copy of that card family.
+        if db is not None and obs.cards and self.produce_deck:
+            owned_ids = {int(x) for x in self.produce_deck if int(x or 0) > 0}
+            for c in obs.cards:
+                cid_c = int(getattr(c, "card_id", 0) or 0)
+                if cid_c <= 0 or cid_c in owned_ids:
+                    continue
+                crow = db.get_card_by_id(cid_c)
+                if crow and not crow.get("upgraded") and crow.get("upgraded_id"):
+                    up_id = int(crow["upgraded_id"])
+                    if up_id in owned_ids:
+                        up_row = db.get_card_by_id(up_id)
+                        if up_row:
+                            c.card_id = up_id
+                            c.name = str(up_row.get("name") or c.name)
+                            c.upgraded = True
+                            c.dsl_summary = str(up_row.get("description") or c.dsl_summary)
         if obs.genki > 0:
-            self.genki = int(obs.genki)
+            obs_g = int(obs.genki)
+            prev_g = int(self.genki or 0)
+            is_trunc_drop = (
+                (not self._last_card_zeroed_genki)
+                and prev_g >= 20
+                and obs_g < prev_g
+                and (
+                    obs_g < min(prev_g - 45, int(prev_g * 0.65))
+                    or (str(prev_g).startswith(str(obs_g)) and obs_g < min(prev_g - 8, int(prev_g * 0.65)))
+                )
+            )
+            if is_trunc_drop:
+                obs.genki = prev_g
+            else:
+                self.genki = obs_g
             self._last_card_zeroed_genki = False
         elif self._last_card_zeroed_genki:
             self.genki = 0
             obs.genki = 0
         elif self.genki > 0:
             obs.genki = int(self.genki)
+
+        # Guard 3-digit motivation / goodImpressionTurns against single-frame label-overlap truncation (e.g. 107 -> 1, 117 -> 12).
+        for bk, max_legit_drop in (("motivation", 8), ("goodImpressionTurns", 5)):
+            prev_b = int(self.buffs.get(bk, 0) or 0)
+            if bk in obs.buffs and obs.buffs[bk] is not None:
+                obs_b = max(0, int(obs.buffs[bk]))
+                if (
+                    prev_b >= 15
+                    and obs_b < prev_b
+                    and (
+                        obs_b < prev_b - max_legit_drop
+                        or (obs_b > 0 and str(prev_b).startswith(str(obs_b)) and obs_b < prev_b - 6)
+                    )
+                ):
+                    obs.buffs[bk] = prev_b
+                else:
+                    self.buffs[bk] = obs_b
+            elif prev_b > 0:
+                obs.buffs[bk] = prev_b
 
         if self.p_idol_id == 163:
             prev_gi = int(self.buffs.get("goodImpressionTurns", 0) or 0)
@@ -2190,6 +2261,7 @@ class GameStateTracker:
         self.battle_zone_events.clear()
         self._battle_tracked_turn = None
         self._battle_tracked_turns_remaining = None
+        self._battle_observed_unupgraded_ids.clear()
         self.signature_genki_trigger_active = False
         self.signature_genki_counter = 0
         self.good_impression_effect_buff = 0.0

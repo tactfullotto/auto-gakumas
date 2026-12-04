@@ -571,6 +571,18 @@
                   <input id="hif-pref-reroll-m" type="checkbox" checked>
                   <span>前期换牌 / 选卡遇到不可除外普通 M 卡时点击『再抽選』刷新</span>
                 </label>
+                <label class="check-pill">
+                  <input id="hif-pref-skip-del-mem" type="checkbox" checked>
+                  <span>第一次进商店：当回忆除外干扰卡效果数 ≥ 干扰卡数时不删牌</span>
+                </label>
+                <label class="check-pill">
+                  <input id="hif-pref-forbid-first-upg" type="checkbox" checked>
+                  <span>第一次进商店：禁止『強化』卡牌浪费金币</span>
+                </label>
+                <label class="check-pill">
+                  <input id="hif-pref-drinks-before-cust" type="checkbox" checked>
+                  <span>第二次进商店：除高优卡外，先填满饮料再走『カスタマイズ』</span>
+                </label>
               </div>
             </section>
 
@@ -950,8 +962,9 @@
           </div>
           <div class="monitor-controls">
             <span id="monitor-summary-badge" class="status-chip">3 实例</span>
-            <label for="monitor-zoom">卡片大小</label>
+            <label for="monitor-zoom" class="muted-note">卡片大小</label>
             <input id="monitor-zoom" type="range" min="220" max="380" value="280">
+            <output id="monitor-zoom-value" for="monitor-zoom" class="monitor-zoom-value">280px</output>
             <button id="btn-monitor-refresh" type="button" class="btn-secondary">刷新全部画面</button>
           </div>
         </div>

@@ -751,7 +751,7 @@ def test_p1_planner_rules_rl_and_ismcts():
         assert sim_163.count_playable_non_free_cards() == 0
 
         # P-05: RL encoder SCALAR_DIMS == 157 & debuffs encoded in obs[151..156]; clone() parity; ISMCTS mental retrigger
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 158
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 162
         codec = GakumasActionCodec(sim_136.config, db=db)
         enc = GakumasFeatureEncoder(codec)
         sim_136.buffs["poorConditionTurns"] = 2

@@ -2156,7 +2156,7 @@ class HifLoadoutScanner:
         open_xy: Tuple[int, int] = (240, 1185),
         open_via_long_press: bool = True,
         plan: str = "logic",
-        max_scrolls: int = 40,
+        max_scrolls: int = 48,
     ) -> LoadoutScanResult:
         """Open detail modal via long-press or button click, scan full list, and close modal cleanly."""
         list_markers = ("終了時", "増加時", "獲得時", "使用時", "直接効果", "好印象", "やる気", "好調", "集中", "全力")
@@ -2242,7 +2242,7 @@ class HifLoadoutScanner:
                 dy, corr = self._estimate_scroll_delta(prev_vp, cur_vp)
                 if corr >= 0.94 and abs(dy) <= 8:
                     stale_count += 1
-                    if stale_count >= 2:
+                    if stale_count >= 3:
                         break
                 else:
                     stale_count = 0

@@ -302,7 +302,7 @@ def test_l07_truncated_body_ocr_disambiguation_by_p_idol_id() -> None:
 
 def test_l08_rl_encoder_mot_gain_buff_and_has_motivation_engine(db: GakumasDB) -> None:
     """L-08: `total_mot_gain_buff()` is encoded in RL obs[157] and recognized by `has_motivation_engine()`."""
-    assert GakumasFeatureEncoder.SCALAR_DIMS == 158
+    assert GakumasFeatureEncoder.SCALAR_DIMS == 162
     cfg107 = build_live_battle_config(
         db=db,
         plan="logic",

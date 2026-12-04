@@ -43,6 +43,49 @@ class BasePlanBattleRules:
 
     plan_name: str = "common"
 
+    EARLY_AUTO_PLAY_DRINK_IDS: frozenset[int] = frozenset({20, 23, 24})
+
+    @classmethod
+    def is_early_auto_play_drink(cls, drink: Any) -> bool:
+        """Return True for 0-cost, 0-downside permanent end-of-turn passive drinks
+        (#20 厳選初星マキアート / #23 厳選初星ティー / #24 厳選初星ブレンド)
+        that strictly dominate being used as early as possible without search."""
+        if isinstance(drink, int):
+            return int(drink) in cls.EARLY_AUTO_PLAY_DRINK_IDS
+        did = int(getattr(drink, "drink_id", 0) or 0)
+        if did in cls.EARLY_AUTO_PLAY_DRINK_IDS:
+            return True
+        dsl_l = str(getattr(drink, "dsl_actions", "") or "").lower().strip()
+        if not dsl_l:
+            return False
+        return bool(
+            re.fullmatch(
+                r"at:endofturn\s*\{\s*(concentration|goodimpressionturns|motivation)\s*\+=\s*\d+\s*;?\s*\}",
+                dsl_l,
+            )
+        )
+
+    @classmethod
+    def should_auto_play_early_drink_now(
+        cls,
+        sim: "HeadlessBattleSimulator",
+        drink: Any,
+        *,
+        rem_turns: Optional[int] = None,
+    ) -> bool:
+        """Return True when an early-optimal permanent passive drink should fire immediately without search."""
+        if not cls.is_early_auto_play_drink(drink):
+            return False
+        eff_rem = int(rem_turns if rem_turns is not None else sim.effective_turns_remaining())
+        did = int(drink) if isinstance(drink, int) else int(getattr(drink, "drink_id", 0) or 0)
+        dsl_l = "" if isinstance(drink, int) else str(getattr(drink, "dsl_actions", "") or "").lower()
+        # #23 (goodImpressionTurns+=1 at endOfTurn) triggers BEFORE EOT Good Impression score settlement,
+        # so it yields free score even on the final turn (eff_rem >= 1).
+        # #20 (concentration+=1) and #24 (motivation+=1) only help subsequent turns (eff_rem >= 2).
+        if did == 23 or "goodimpressionturns" in dsl_l:
+            return eff_rem >= 1
+        return eff_rem >= 2
+
     @staticmethod
     def is_trouble_card(card_cfg: Any) -> bool:
         """Return True for trouble/interference cards (e.g. #23 眠気)."""
@@ -71,8 +114,16 @@ class BasePlanBattleRules:
         return False
 
     def is_hand_upgrade_drink(self, drink: Any) -> bool:
-        """Return True for plan-specific drinks that upgrade the current hand."""
-        return False
+        """Return True for drinks that upgrade cards in the current hand (e.g. #11 フレッシュビネガー, #21)."""
+        return int(getattr(drink, "drink_id", 0) or 0) in (11, 21) or "upgradehand" in (
+            getattr(drink, "dsl_actions", "") or ""
+        ).lower()
+
+    def is_exchange_hand_drink(self, drink: Any) -> bool:
+        """Return True for drinks that replace the current hand (`exchangeHand`, e.g. #9 ミックススムージー)."""
+        return int(getattr(drink, "drink_id", 0) or 0) == 9 or "exchangehand" in (
+            getattr(drink, "dsl_actions", "") or ""
+        ).lower()
 
     def is_active_retrigger_drink(self, drink: Any) -> bool:
         """Return True for plan-specific drinks that grant an Active-only card effect retrigger."""
@@ -108,6 +159,10 @@ class BasePlanBattleRules:
 
     def has_unexhausted_senobi_card(self, sim: "HeadlessBattleSimulator") -> bool:
         """Return True if an unexhausted `#771/#772` burst card exists in the deck (Logic only)."""
+        return False
+
+    def should_hold_senobi_now(self, sim: "HeadlessBattleSimulator") -> bool:
+        """Return True when `#771/#772 せのびの魔法(+)` should be held for its optimal 4-turn landing window."""
         return False
 
     def drink_draw_count(self, drink: Any) -> int:
@@ -508,6 +563,40 @@ class LogicBattleRules(BasePlanBattleRules):
     def has_unexhausted_senobi_card(self, sim: "HeadlessBattleSimulator") -> bool:
         return sim.has_unexhausted_card_family(771)
 
+    def should_hold_senobi_now(self, sim: "HeadlessBattleSimulator") -> bool:
+        """Hold `#771/#772 せのびの魔法(+)` (`at:startOfTurn genki+=2 x3` + `delay:3` 4-turn burst)
+        until `rem <= 6` so the 4-turn burst lands on the final 2 turns (`rem = 1..2`), EXCEPT at
+        `rem == 7` when `#771/#772` is in hand and `draw_pile` is too deep to reshuffle before `rem=5`
+        (otherwise discarding at `rem=7` guarantees missing `rem=6..5` and dying at `rem<=4`)."""
+        eff_rem = sim.effective_turns_remaining()
+        if eff_rem <= self.SENOBI_PLAY_MAX_TURNS_REMAINING:
+            return False
+        if eff_rem == self.SENOBI_PLAY_MAX_TURNS_REMAINING + 1:
+            in_hand = any(self.is_senobi_delayed_burst_card(c.cfg) for c in sim.hand)
+            if in_hand:
+                turn_draw = max(1, int(getattr(sim, "TURN_DRAW", 3) or 3))
+                extra_draw_next_2 = 0
+                for tr in sim.triggers:
+                    if tr.limit is not None and tr.triggers_count >= tr.limit:
+                        continue
+                    if tr.ttl is not None and tr.ttl < 0:
+                        continue
+                    if tr.phase not in ("startOfTurn", "afterStartOfTurn", "turn"):
+                        continue
+                    if tr.delay is not None and tr.delay > 1:
+                        continue
+                    per_turn_d = 0
+                    for act in (tr.actions or ()):
+                        if isinstance(act, dict) and act.get("name") == "drawCard":
+                            args = act.get("args") or []
+                            per_turn_d += max(1, int(float(args[0].get("value", 1)))) if args and isinstance(args[0], dict) and args[0].get("type") == "number" else 1
+                    if per_turn_d > 0:
+                        rem_trig = 2 if tr.limit is None else min(2, max(0, int(tr.limit) - int(tr.triggers_count or 0)))
+                        extra_draw_next_2 += per_turn_d * rem_trig
+                if len(sim.draw_pile) >= 2 * turn_draw + extra_draw_next_2:
+                    return False
+        return True
+
     @staticmethod
     def _has_consumed_genki_engine(sim: "HeadlessBattleSimulator") -> bool:
         if getattr(sim.config, "p_idol_id", None) in (136, 138):
@@ -636,12 +725,12 @@ class LogicBattleRules(BasePlanBattleRules):
         drink: "DrinkConfig",
         senobi_inst: Optional["CardInstance"] = None,
     ) -> bool:
-        """Return True when #25 can immediately combo with an affordable `#771/#772` inside its delay:3 landing window (rem 5..6)."""
+        """Return True when #25 can immediately combo with an affordable `#771/#772` inside its live landing window."""
         eff_rem = sim.effective_turns_remaining()
         if (
             not self.is_active_retrigger_drink(drink)
             or eff_rem < self.SENOBI_PLAY_MIN_TURNS_REMAINING
-            or eff_rem > self.SENOBI_PLAY_MAX_TURNS_REMAINING
+            or self.should_hold_senobi_now(sim)
             or sim.double_card_effect_cards != 0
         ):
             return False
@@ -662,7 +751,7 @@ class LogicBattleRules(BasePlanBattleRules):
         active_ids: set[int],
         get_cfg: Any,
     ) -> set[int]:
-        """Prioritize `#777/#778` (rem<=5) and `#771/#772` (5<=rem<=6), and drop dead `#771/#772` at rem<=4."""
+        """Prioritize `#777/#778` (rem<=5) and `#771/#772` (live window), and drop dead `#771/#772` at rem<=4."""
         if not active_ids:
             return active_ids
         rem = sim.effective_turns_remaining()
@@ -670,14 +759,12 @@ class LogicBattleRules(BasePlanBattleRules):
             non_dead = {a for a in active_ids if not self.is_senobi_delayed_burst_card(get_cfg(a))}
             if non_dead:
                 active_ids = non_dead
+        senobi_live = (rem >= self.SENOBI_PLAY_MIN_TURNS_REMAINING) and (not self.should_hold_senobi_now(sim))
         burst_hits = {
             a
             for a in active_ids
             if (rem <= self.KIMEGAO_PLAY_MAX_TURNS_REMAINING and self.is_kimegao_burst_card(get_cfg(a)))
-            or (
-                self.SENOBI_PLAY_MIN_TURNS_REMAINING <= rem <= self.SENOBI_PLAY_MAX_TURNS_REMAINING
-                and self.is_senobi_delayed_burst_card(get_cfg(a))
-            )
+            or (senobi_live and self.is_senobi_delayed_burst_card(get_cfg(a)))
         }
         return burst_hits or active_ids
 
@@ -711,20 +798,20 @@ class LogicBattleRules(BasePlanBattleRules):
             and eff_rem > self.KIMEGAO_PLAY_MAX_TURNS_REMAINING
         ):
             return True
-        # Hold #771/#772 せのびの魔法(+) (delay:3) until rem <= 6 so its big genki burst lands on final 2 turns.
-        if (
-            card_cfg is not None
-            and self.is_senobi_delayed_burst_card(card_cfg)
-            and eff_rem > self.SENOBI_PLAY_MAX_TURNS_REMAINING
-        ):
-            return True
+        # Hold #771/#772 せのびの魔法(+) (3 turns genki + 4-turn delayed burst) until its live landing window,
+        # and avoid playing it on the final turn (rem <= 1) where neither its genki ticks nor burst can fire.
+        if card_cfg is not None and self.is_senobi_delayed_burst_card(card_cfg):
+            if self.should_hold_senobi_now(sim):
+                return True
+            if eff_rem <= 1:
+                return True
         has_zfin = has_zeroing if has_zeroing is not None else sim.has_unexhausted_zeroing_finisher()
         if drink_cfg is not None:
             if self.is_active_retrigger_drink(drink_cfg):
                 has_km = has_kimegao if has_kimegao is not None else self.has_unexhausted_kimegao_card(sim)
                 has_sn = has_senobi if has_senobi is not None else self.has_unexhausted_senobi_card(sim)
                 if has_sn:
-                    if eff_rem > self.SENOBI_PLAY_MAX_TURNS_REMAINING:
+                    if self.should_hold_senobi_now(sim):
                         return True
                     if (
                         eff_rem == self.SENOBI_PLAY_MAX_TURNS_REMAINING
@@ -783,7 +870,10 @@ class LogicBattleRules(BasePlanBattleRules):
                 )
 
         if (
-            sim.effective_turns_remaining() <= max(self.KIMEGAO_PLAY_MAX_TURNS_REMAINING, self.SENOBI_PLAY_MAX_TURNS_REMAINING)
+            (
+                sim.effective_turns_remaining() <= max(self.KIMEGAO_PLAY_MAX_TURNS_REMAINING, self.SENOBI_PLAY_MAX_TURNS_REMAINING)
+                or not self.should_hold_senobi_now(sim)
+            )
             and sim.double_card_effect_cards == 0
             and not sim.has_armed_active_retrigger(same_turn_only=True)
         ):
@@ -868,7 +958,10 @@ class LogicBattleRules(BasePlanBattleRules):
                     return pruned, True
 
         if (
-            sim.effective_turns_remaining() <= max(self.KIMEGAO_PLAY_MAX_TURNS_REMAINING, self.SENOBI_PLAY_MAX_TURNS_REMAINING)
+            (
+                sim.effective_turns_remaining() <= max(self.KIMEGAO_PLAY_MAX_TURNS_REMAINING, self.SENOBI_PLAY_MAX_TURNS_REMAINING)
+                or not self.should_hold_senobi_now(sim)
+            )
             and sim.double_card_effect_cards == 0
             and not sim.has_armed_active_retrigger(same_turn_only=True)
         ):
@@ -935,20 +1028,80 @@ class LogicBattleRules(BasePlanBattleRules):
         armed_kimegao_window = armed_same_turn and eff_rem <= self.KIMEGAO_PLAY_MAX_TURNS_REMAINING
         armed_senobi_window = (
             armed_same_turn
-            and self.SENOBI_PLAY_MIN_TURNS_REMAINING <= eff_rem <= self.SENOBI_PLAY_MAX_TURNS_REMAINING
+            and eff_rem >= self.SENOBI_PLAY_MIN_TURNS_REMAINING
+            and not self.should_hold_senobi_now(sim)
+        )
+        senobi_live_window = (
+            eff_rem >= self.SENOBI_PLAY_MIN_TURNS_REMAINING
+            and not self.should_hold_senobi_now(sim)
+        )
+        senobi_dead_window = eff_rem < self.SENOBI_PLAY_MIN_TURNS_REMAINING
+        has_non_senobi_card = any(
+            action_map.get(a, ("", -1))[0] == "card"
+            and 0 <= action_map[a][1] < len(sim.hand)
+            and not self.is_trouble_card(sim.hand[action_map[a][1]].cfg)
+            and not self.is_senobi_delayed_burst_card(sim.hand[action_map[a][1]].cfg)
+            for a in legal_actions
         )
         km_floor = float(getattr(cfg, "kimegao_combo_prior_floor", 0.45))
+        # On the penultimate turn (eff_rem == 2) with an unexhausted zeroing finisher (#152/#153)
+        # and more than TURN_DRAW (3) active cards left in rotation, ensure next-turn draw cards
+        # (e.g. #399 きらきら紙吹雪+ `at:turn { drawCard(2) }`, #251) receive adequate ISMCTS visits
+        # so rollouts accurately weigh guaranteed final-turn finisher draws (capped at MAX_HAND_SIZE=5).
+        active_cycle_cards = len(sim.hand) + len(sim.draw_pile) + len(sim.discard_pile)
+        want_penultimate_draw_probe = (
+            eff_rem == 2
+            and sim.has_unexhausted_zeroing_finisher()
+            and active_cycle_cards > int(getattr(sim, "TURN_DRAW", 3) or 3)
+        )
         modified = False
         for a in legal_actions:
             kind, idx = action_map.get(a, ("", -1))
             if kind == "card" and 0 <= idx < len(sim.hand):
                 inst = sim.hand[idx]
+                is_senobi = self.is_senobi_delayed_burst_card(inst.cfg)
                 is_burst_armed = (armed_kimegao_window and self.is_kimegao_burst_card(inst.cfg)) or (
-                    armed_senobi_window and self.is_senobi_delayed_burst_card(inst.cfg)
+                    armed_senobi_window and is_senobi
                 )
                 if is_burst_armed and float(priors[a]) < km_floor:
                     priors[a] = max(float(priors[a]), km_floor)
                     modified = True
+                elif is_senobi and senobi_live_window:
+                    # Ensure live #771/#772 (3 turns genki + 4-turn delayed burst) gets strong search visits,
+                    # especially at rem==5 (the final turn that lands its 280% burst on rem==1!).
+                    sn_floor = 0.44 if eff_rem == self.SENOBI_PLAY_MIN_TURNS_REMAINING else 0.34
+                    if float(priors[a]) < sn_floor:
+                        priors[a] = sn_floor
+                        modified = True
+                elif is_senobi and senobi_dead_window and has_non_senobi_card:
+                    # At rem<=4, #771/#772's 4-turn 180%/280% burst CANNOT fire; suppress stale rem=5..6 PPO prior
+                    # so ISMCTS accurately evaluates live scorers like #516/#517 デイドリーミング(+) & #273!
+                    if float(priors[a]) > 0.05:
+                        priors[a] = 0.05
+                        modified = True
+                if (
+                    inst.cfg.base_id == 516
+                    and eff_rem >= 2
+                    and sim.genki >= 200
+                    and float(priors[a]) < 0.32
+                ):
+                    # #516/#517 デイドリーミング(+) fires live startOfTurn genki-score ticks on every remaining turn
+                    priors[a] = 0.32
+                    modified = True
+                if want_penultimate_draw_probe:
+                    has_next_turn_draw = any(
+                        blk.get("phase") in ("turn", "startOfTurn", "afterStartOfTurn")
+                        and int(blk.get("delay") or 0) <= 0
+                        and any(
+                            isinstance(act_n, dict) and act_n.get("name") == "drawCard"
+                            for act_n in (blk.get("actions") or ())
+                        )
+                        for blk in ((inst.cfg.parsed_effects or {}).get("actions") or ())
+                        if isinstance(blk, dict)
+                    )
+                    if has_next_turn_draw and float(priors[a]) < 0.38:
+                        priors[a] = 0.38
+                        modified = True
             elif kind == "drink" and 0 <= idx < len(sim.available_drinks):
                 dr_i = sim.available_drinks[idx]
                 if (

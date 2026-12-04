@@ -46,6 +46,26 @@ const RARITY_RANK = {
   T: 1,
 };
 
+/** Display labels for p_idols.recommended_effect (raw engine keys → in-game terms). */
+const EFFECT_LABELS = {
+  goodConditionTurns: "好調",
+  perfectConditionTurns: "絶好調",
+  concentration: "集中",
+  goodImpressionTurns: "好印象",
+  motivation: "やる気",
+  genki: "元気",
+  strength: "強気",
+  preservation: "温存",
+  fullPower: "全力",
+};
+
+const PLAN_LABELS = { sense: "感性", logic: "理性", anomaly: "异常" };
+
+function effectLabel(key, fallback = "") {
+  if (!key) return fallback;
+  return EFFECT_LABELS[key] || PLAN_LABELS[key] || key;
+}
+
 function isUsableForSelectedIdol(card, selectedPid) {
   if ((card.category || "") !== "signature") return true;
   if (!selectedPid) return true;
@@ -238,7 +258,7 @@ function renderRosterStage() {
     }
 
     const nameEl = makeEl("h3", "hif-idol-name", `[${idol.title}] ${idol.idol_name}`);
-    const effEl = makeEl("p", "hif-idol-eff", `推荐轴：${idol.recommended_effect || activePlan}`);
+    const effEl = makeEl("p", "hif-idol-eff", `推荐轴：${effectLabel(idol.recommended_effect, effectLabel(activePlan))}`);
 
     body.append(topRow, nameEl, effEl);
     if (idol.unique_p_item?.name) {
@@ -296,7 +316,9 @@ function renderWorkbenchHeader() {
   planPill.className = `hif-prof-pill hif-prof-pill--${plan}`;
 
   const effPill = byId("hif-wb-eff-pill");
-  effPill.textContent = idol?.recommended_effect || st.run_config?.scenario_id || "hif_honsen";
+  effPill.textContent = idol?.recommended_effect
+    ? effectLabel(idol.recommended_effect)
+    : st.run_config?.scenario_id || "hif_honsen";
 
   const statusPill = byId("hif-wb-status-pill");
   statusPill.textContent = st.running ? "RUNNING" : "IDLE";
@@ -1096,7 +1118,6 @@ async function renderMemoryTab(options = {}) {
         valEdit.max = "999";
         valEdit.className = "hif-passive-val";
         valEdit.dataset.passiveIndex = String(pIdx);
-        valEdit.style.width = "64px";
         valEdit.value = String(mp.value ?? 0);
         valEdit.addEventListener("input", () => {
           valEdit.dataset.dirty = "1";
@@ -1330,6 +1351,19 @@ async function renderPrefsTab() {
 
   byId("hif-pref-spend-all").checked = Boolean(prefs.spend_all_final_shop ?? true);
   byId("hif-pref-reroll-m").checked = Boolean(prefs.reroll_early_non_exhaust_mental ?? true);
+  if (byId("hif-pref-skip-del-mem")) {
+    byId("hif-pref-skip-del-mem").checked = Boolean(
+      prefs.skip_first_shop_delete_when_memory_covers_trouble ?? true
+    );
+  }
+  if (byId("hif-pref-forbid-first-upg")) {
+    byId("hif-pref-forbid-first-upg").checked = Boolean(prefs.forbid_first_shop_upgrade ?? true);
+  }
+  if (byId("hif-pref-drinks-before-cust")) {
+    byId("hif-pref-drinks-before-cust").checked = Boolean(
+      prefs.fill_drinks_before_customize_final_shop ?? true
+    );
+  }
 
   const renderPillBucket = (listId, cntId, items, fieldName) => {
     const box = byId(listId);
@@ -1577,6 +1611,16 @@ async function savePrefs(partial = {}) {
     spend_all_final_shop: partial.spend_all_final_shop ?? byId("hif-pref-spend-all")?.checked ?? true,
     reroll_early_non_exhaust_mental:
       partial.reroll_early_non_exhaust_mental ?? byId("hif-pref-reroll-m")?.checked ?? true,
+    skip_first_shop_delete_when_memory_covers_trouble:
+      partial.skip_first_shop_delete_when_memory_covers_trouble ??
+      byId("hif-pref-skip-del-mem")?.checked ??
+      true,
+    forbid_first_shop_upgrade:
+      partial.forbid_first_shop_upgrade ?? byId("hif-pref-forbid-first-upg")?.checked ?? true,
+    fill_drinks_before_customize_final_shop:
+      partial.fill_drinks_before_customize_final_shop ??
+      byId("hif-pref-drinks-before-cust")?.checked ??
+      true,
   };
   const res = await hifState.ctx.apiPost("/api/hif/preferences", payload);
   if (res?.state) {
@@ -1994,7 +2038,13 @@ function bindHifEvents() {
     await savePrefs();
     hifState.ctx.showToast("已保存全部选卡与饮料偏好");
   });
-  for (const id of ["hif-pref-spend-all", "hif-pref-reroll-m"]) {
+  for (const id of [
+    "hif-pref-spend-all",
+    "hif-pref-reroll-m",
+    "hif-pref-skip-del-mem",
+    "hif-pref-forbid-first-upg",
+    "hif-pref-drinks-before-cust",
+  ]) {
     byId(id)?.addEventListener("change", async () => {
       await savePrefs();
     });
@@ -2010,6 +2060,9 @@ function bindHifEvents() {
       drink_score_overrides: {},
       spend_all_final_shop: true,
       reroll_early_non_exhaust_mental: true,
+      skip_first_shop_delete_when_memory_covers_trouble: true,
+      forbid_first_shop_upgrade: true,
+      fill_drinks_before_customize_final_shop: true,
     });
     await refreshHifState();
     hifState.ctx.showToast("已恢复默认培育偏好（默认禁用并丢弃 #19 青汁）");

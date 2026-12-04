@@ -1136,7 +1136,7 @@ class GakumasRunner:
                     if not self.tracker.in_battle:
                         self.tracker.start_new_battle(db=self.db)
                     if is_live_ctrl:
-                        self.tracker.reconcile_live_battle_state(obs)
+                        self.tracker.reconcile_live_battle_state(obs, db=self.db)
                     self.tracker.sync_observed_hand(
                         obs.cards,
                         db=self.db,
@@ -1229,7 +1229,7 @@ class GakumasRunner:
                                 self.agent.reset_battle()
                         self.tracker.in_battle = False
                     if is_live_ctrl:
-                        self.tracker.reconcile_live_battle_state(obs)
+                        self.tracker.reconcile_live_battle_state(obs, db=self.db)
             self.tracker.update_observation(obs)
 
             # 4. Prompt & Legal Action Building
@@ -1299,13 +1299,28 @@ class GakumasRunner:
                         self.controller.swipe(sx, sy1, sx, sy2, duration_ms=650)
                         time.sleep(0.35)
                 time.sleep(0.5)
-                reco_inner = getattr(self.scene_routing_reco, "recognizer", None)
-                if reco_inner is not None and hasattr(reco_inner, "_reward_visited_slots"):
-                    reco_inner._reward_visited_slots.clear()
-                if hasattr(self.agent, "_clear_reward_scan_state"):
-                    self.agent._clear_reward_scan_state()
                 with self._ctrl_lock:
                     flipped_grid = self.controller.screencap()
+                grid_actually_moved = True
+                if flipped_grid is not None and flipped_grid.size > 0 and flipped_grid.shape == frame.shape:
+                    gy1, gy2 = int(fh * 0.36), int(fh * 0.78)
+                    vp_diff = float(
+                        np.mean(
+                            np.abs(
+                                flipped_grid[gy1:gy2, :].astype(np.float32)
+                                - frame[gy1:gy2, :].astype(np.float32)
+                            )
+                        )
+                    )
+                    grid_actually_moved = vp_diff >= 6.0
+                if grid_actually_moved:
+                    reco_inner = getattr(self.scene_routing_reco, "recognizer", None)
+                    if reco_inner is not None and hasattr(reco_inner, "_reward_visited_slots"):
+                        reco_inner._reward_visited_slots.clear()
+                    if hasattr(self.agent, "_clear_reward_scan_state"):
+                        self.agent._clear_reward_scan_state()
+                else:
+                    logger.info("Deck grid did not move on flip swipe; keeping already-scanned removal scores.")
                 if flipped_grid is not None and flipped_grid.size > 0:
                     flipped_obs = self.scene_routing_reco.recognize(flipped_grid)
                     if flipped_obs is not None:

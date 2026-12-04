@@ -56,6 +56,9 @@ class ProducePreferences:
     drink_score_overrides: Dict[int, int] = field(default_factory=dict)
     spend_all_final_shop: bool = True
     reroll_early_non_exhaust_mental: bool = True
+    skip_first_shop_delete_when_memory_covers_trouble: bool = True
+    forbid_first_shop_upgrade: bool = True
+    fill_drinks_before_customize_final_shop: bool = True
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -68,6 +71,13 @@ class ProducePreferences:
             "drink_score_overrides": {str(int(k)): int(v) for k, v in self.drink_score_overrides.items()},
             "spend_all_final_shop": bool(self.spend_all_final_shop),
             "reroll_early_non_exhaust_mental": bool(self.reroll_early_non_exhaust_mental),
+            "skip_first_shop_delete_when_memory_covers_trouble": bool(
+                self.skip_first_shop_delete_when_memory_covers_trouble
+            ),
+            "forbid_first_shop_upgrade": bool(self.forbid_first_shop_upgrade),
+            "fill_drinks_before_customize_final_shop": bool(
+                self.fill_drinks_before_customize_final_shop
+            ),
         }
 
     @classmethod
@@ -117,6 +127,13 @@ class ProducePreferences:
             drink_score_overrides=_clamp_overrides(raw.get("drink_score_overrides")),
             spend_all_final_shop=bool(raw.get("spend_all_final_shop", True)),
             reroll_early_non_exhaust_mental=bool(raw.get("reroll_early_non_exhaust_mental", True)),
+            skip_first_shop_delete_when_memory_covers_trouble=bool(
+                raw.get("skip_first_shop_delete_when_memory_covers_trouble", True)
+            ),
+            forbid_first_shop_upgrade=bool(raw.get("forbid_first_shop_upgrade", True)),
+            fill_drinks_before_customize_final_shop=bool(
+                raw.get("fill_drinks_before_customize_final_shop", True)
+            ),
         )
 
 

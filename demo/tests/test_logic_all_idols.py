@@ -832,7 +832,7 @@ def test_logic_63_idols_batch_sim_and_rl_encoder():
             ).fetchall()
         ]
         assert len(pids) == 63
-        assert GakumasFeatureEncoder.SCALAR_DIMS == 158
+        assert GakumasFeatureEncoder.SCALAR_DIMS == 162
 
         for pid in pids:
             sig = IDOL_SIGNATURE_START_CARD[pid]

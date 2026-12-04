@@ -22,7 +22,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from demo.core.db import GakumasDB
 from demo.core.hif_catalog import (
@@ -135,13 +135,45 @@ def encode_png(frame_rgb: np.ndarray) -> Tuple[bytes, int, int]:
     return buf.getvalue(), w, h
 
 
+def _load_placeholder_font(size: int, bold: bool = False):
+    """Best-effort CJK-capable font for the idle preview; falls back to PIL's default."""
+    candidates = (
+        ["msyhbd.ttc", "msyh.ttc"] if bold else ["msyh.ttc"]
+    ) + ["NotoSansCJK-Regular.ttc", "PingFang.ttc", "arial.ttf"]
+    for name in candidates:
+        try:
+            return ImageFont.truetype(name, size)
+        except (OSError, IOError):
+            continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:  # Pillow < 10.1
+        return ImageFont.load_default()
+
+
 def _default_placeholder_png() -> Tuple[bytes, int, int]:
     w, h = 540, 960
-    img = Image.new("RGB", (w, h), (22, 30, 48))
+    img = Image.new("RGB", (w, h), (18, 20, 26))
     draw = ImageDraw.Draw(img)
-    draw.rectangle([28, 28, w - 28, h - 28], outline=(82, 122, 204), width=2)
-    draw.text((120, 420), "Gakumas H.I.F Live Preview", fill=(210, 224, 250))
-    draw.text((90, 460), "Click Preview ADB Frame or Start H.I.F Run", fill=(140, 165, 208))
+    # soft phone-screen frame
+    draw.rounded_rectangle([24, 24, w - 24, h - 24], radius=28, outline=(46, 52, 64), width=2)
+    # play glyph inside a circle (brand orange)
+    cx, cy, r = w // 2, h // 2 - 70, 54
+    draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(251, 146, 60), width=4)
+    draw.polygon([(cx - 16, cy - 26), (cx - 16, cy + 26), (cx + 28, cy)], fill=(251, 146, 60))
+
+    title_font = _load_placeholder_font(30, bold=True)
+    sub_font = _load_placeholder_font(20)
+    lines = [
+        ("等待实机画面", title_font, (232, 234, 239), cy + r + 44),
+        ("点击「抓取实机画面预览」或启动 H.I.F 自动化", sub_font, (154, 163, 178), cy + r + 96),
+    ]
+    for text, font, fill, y in lines:
+        try:
+            tw = draw.textlength(text, font=font)
+        except Exception:
+            tw = len(text) * 10
+        draw.text(((w - tw) / 2, y), text, fill=fill, font=font)
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue(), w, h

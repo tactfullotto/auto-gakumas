@@ -1224,6 +1224,8 @@ function bindEvents() {
 
   els.monitorZoom.addEventListener("input", () => {
     els.monitorGrid.style.setProperty("--monitor-card-w", `${els.monitorZoom.value}px`);
+  const zoomOut = document.getElementById("monitor-zoom-value");
+  if (zoomOut) zoomOut.textContent = `${els.monitorZoom.value}px`;
   });
 
   els.btnMonitorRefresh.addEventListener("click", async () => {

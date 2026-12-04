@@ -1113,6 +1113,7 @@ class LiveScreenRecognizer:
                 "中断したプロデュース",
                 "続きから",
                 "再挑戦確認",
+                "再挑戦確",
                 "再挑戦が可能ですが",
                 "プロデュース終了を選択した場合は失敗",
                 "交換確認",
@@ -1632,12 +1633,19 @@ class LiveScreenRecognizer:
                 if _pp.size > 0 and float(((_pp[:, :, 0] > 205) & (_pp[:, :, 1] < 105) & (_pp[:, :, 2] > 100)).mean()) >= 0.35:
                     has_pink_event_pill = True
                     break
+        is_shop_hdr_ctx = ("インターバル" in hdr_label) or ("相談" in hdr_label)
         is_event_tooltip_hud = (
             (
-                "審査基準" in joined
-                or "番査基準" in joined
-                or "審百基準" in joined
-                or "査基準" in joined
+                (
+                    (not dim_top_backdrop)
+                    and (not is_shop_hdr_ctx)
+                    and (
+                        "審査基準" in joined
+                        or "番査基準" in joined
+                        or "審百基準" in joined
+                        or "査基準" in joined
+                    )
+                )
                 or "授業" in hdr_label
                 or "授只" in hdr_label
                 or "おでかけ" in hdr_label
@@ -1758,6 +1766,26 @@ class LiveScreenRecognizer:
             self._shop_slot_cache.clear()
             self._reward_visited_slots.clear()
             return self._parse_produce_screen(frame, lines, active_plan, meta)
+
+        # 5b. Post-purchase shop obtain celebration popup (dimmed overlay over 相談/インターバル where
+        # dimmed shop controls fail OCR so `is_shop_like` is False). Must be caught BEFORE
+        # `produce_event` so runner NEVER double-taps drink effect text (~y=1090 -> カスタマイズ)!
+        if (not self._in_battle_scene) and (not has_pink_event_pill) and (not ("授業" in hdr_label or "おでかけ" in hdr_label)):
+            obtain_popup_obs = self._detect_shop_obtain_celebration(
+                frame,
+                lines,
+                active_plan,
+                meta,
+                joined=joined,
+                norm_joined=norm_joined,
+                hdr_label=hdr_label,
+                dim_top_backdrop=dim_top_backdrop,
+                in_shop_screen=False,
+            )
+            if obtain_popup_obs is not None:
+                self._in_battle_scene = False
+                self._non_battle_streak = 0
+                return obtain_popup_obs
 
         # 6. Produce event choice screen (guarded against mid-battle modal & Home HUD fallthrough!)
         has_home_only_hud = ("PLV" in joined_upper) or any(
@@ -2993,10 +3021,61 @@ class LiveScreenRecognizer:
         full_joined = "".join(ln["text"] for ln in lines)
         is_retry_confirm_modal = (
             ("再挑戦確認" in full_joined)
+            or ("再挑戦確" in full_joined)
             or ("プロデュース終了を選択した場合は失敗" in full_joined)
             or ("再挑戦が可能ですが" in full_joined)
         )
         if is_retry_confirm_modal:
+            # Voluntary retry confirmation popup (キャンセル + 決定 without exam-failure cue) -> cancel safely!
+            is_voluntary_retry_cancel_modal = (
+                ("キャンセル" in full_joined)
+                and not any(
+                    fk in full_joined
+                    for fk in ("プロデュース終了", "再挑戦が可能ですが", "失敗")
+                )
+            )
+            if is_voluntary_retry_cancel_modal:
+                cancel_bbox: Optional[BoundingBox] = None
+                for ln in lines:
+                    if "キャンセル" in ln["text"] and ln["bbox"][1] > int(h * 0.72):
+                        bx1, by1, bx2, by2 = ln["bbox"]
+                        cancel_bbox = BoundingBox(
+                            xmin=max(int(w * 0.08), bx1 - 65),
+                            ymin=max(int(h * 0.80), by1 - 24),
+                            xmax=min(int(w * 0.48), bx2 + 65),
+                            ymax=min(int(h * 0.96), by2 + 24),
+                        )
+                        break
+                if cancel_bbox is None:
+                    cancel_bbox = BoundingBox(
+                        xmin=int(w * 0.10),
+                        ymin=int(h * 0.885),
+                        xmax=int(w * 0.46),
+                        ymax=int(h * 0.945),
+                    )
+                ctx = compute_week_stats_and_stage_bonus(scenario_id=self.scenario_id, week=meta["week"], plan=plan, override_stats=meta["stats"])
+                return ScreenObservation(
+                    scene_type="popup",
+                    plan=plan,
+                    scenario_id=self.scenario_id,
+                    week=meta["week"],
+                    total_weeks=meta["total_weeks"],
+                    week_activity=f"{meta['week_label'] or ctx['week_node'].title} | 持有P点:{meta['p_points']}",
+                    stamina=meta["stamina"],
+                    max_stamina=meta["max_stamina"],
+                    p_points=meta["p_points"],
+                    idol_stats=meta["stats"],
+                    p_items=ctx["p_items"],
+                    stage_bonuses=ctx["stage_bonuses"],
+                    options=[{
+                        "choice_id": 0,
+                        "name": "キャンセル",
+                        "title": "キャンセル (取消误触的再挑戦确认)",
+                        "description": "当前为误触触发的再挑戦確認弹窗，点击左侧『キャンセル』保留本次成绩",
+                        "bbox": cancel_bbox.model_dump(),
+                    }],
+                    raw_text="\n".join(ln["text"] for ln in lines),
+                )
             has_retry_jewel = ("ジュエル" in full_joined) or ("あと0回" in full_joined)
             retry_options: List[Dict[str, Any]] = []
             if not has_retry_jewel:
@@ -3448,12 +3527,18 @@ class LiveScreenRecognizer:
             if any(ig in txt for ig in ignore_tokens):
                 continue
             if "再挑戦" in txt:
+                # Never click bottom-left voluntary 再挑戦 on passed H.I.F result screens;
+                # failed exams surface a dedicated popup ("再挑戦が可能ですが..." / "プロデュース終了").
+                bx1_r, _, bx2_r, _ = ln["bbox"]
+                if bx1_r < int(w * 0.45):
+                    continue
+                if not any(k in full_joined for k in ("プロデュース終了", "失敗")):
+                    continue
                 if any(k in full_joined for k in ("チケットがありません", "再挑戦チケット", "ジュエル", "あと0", "残り0", "1位", "2位", "3位")):
                     continue
                 if orange_btn is not None and orange_btn.get("name") == "次へ":
                     continue
                 if frame is not None:
-                    bx1_r, _, bx2_r, _ = ln["bbox"]
                     btn_p = frame[max(0, y1 - 8) : min(h, y2 + 8), max(0, (bx1_r + bx2_r) // 2) : min(w, bx2_r + 18)]
                     if btn_p.size and float(np.percentile(btn_p, 85)) < 215.0:
                         continue
@@ -3845,7 +3930,7 @@ class LiveScreenRecognizer:
             or (
                 "チェンジ" in norm_joined
                 and "チェンジで獲得" not in norm_joined
-                and any(k in norm_joined for k in ("スキルカードを選択", "を選択してください", "カスタマイズ確認"))
+                and any(k in norm_joined for k in ("スキルカードを選択", "を選択してください", "を選択してくださ", "カスタマイズ確認"))
             )
         )
         is_customize_flow = any(k in norm_joined for k in ("カスタマイズ", "特別指導")) and any(
@@ -3949,7 +4034,13 @@ class LiveScreenRecognizer:
             and not has_change_or_delete_cue
             and (has_upgrade_header or ("強化確認" in norm_joined))
         )
-        want_deck_grid = want_deck_grid or is_upgrade_flow or is_shop_delete_flow or is_move_to_hand_flow
+        want_deck_grid = (
+            want_deck_grid
+            or is_upgrade_flow
+            or is_shop_delete_flow
+            or is_move_to_hand_flow
+            or (has_change_or_delete_cue and not has_reward_receive_cue)
+        )
         is_deck_trade_or_delete = (
             ("削除" in norm_joined)
             or ("手放す" in norm_joined)
@@ -4103,6 +4194,28 @@ class LiveScreenRecognizer:
                             break
         else:
             matched_pv = None
+        if want_deck_grid and not matched_pv and h >= 400 and w >= 240:
+            # Upscaled dark-on-light fallback for short 2-char titles (e.g. 眠気) missed by full-patch OCR
+            title_y1 = int(h * (0.068 if (is_upgrade_flow or is_shop_delete_flow or is_move_to_hand_flow) else 0.158))
+            title_y2 = int(h * (0.128 if (is_upgrade_flow or is_shop_delete_flow or is_move_to_hand_flow) else 0.218))
+            pv_title_txt = self._ocr_crop_upscaled(
+                frame,
+                (int(w * 0.25), title_y1, int(w * 0.88), title_y2),
+                scale=2,
+                use_en=False,
+                mode="dark_on_light",
+                pad=12,
+            )
+            cleaned_t = re.sub(r"^[\d\W_]+", "", pv_title_txt).strip()
+            if len(cleaned_t) >= 2:
+                matched_pv = self.match_card_by_name(cleaned_t, plan=plan)
+                if matched_pv:
+                    preview_card_name = matched_pv["name"]
+                    if not pv_lines:
+                        pv_lines = [preview_card_name]
+                elif not preview_card_name:
+                    preview_card_name = cleaned_t
+                    pv_lines = [cleaned_t] + pv_lines
         if is_move_to_hand_flow and not matched_pv:
             pv2_patch = frame[int(h * 0.22) : int(h * 0.46), int(w * 0.14) : int(w * 0.92)]
             pv2_res = self.ocr.recognize_array(pv2_patch)
@@ -5677,7 +5790,20 @@ class LiveScreenRecognizer:
             shop_label="インターバル商店",
         )
 
-    def _parse_shop_screen(self, frame: np.ndarray, lines: List[Dict[str, Any]], plan: str, meta: Dict[str, Any]) -> ScreenObservation:
+    def _detect_shop_obtain_celebration(
+        self,
+        frame: np.ndarray,
+        lines: List[Dict[str, Any]],
+        plan: str,
+        meta: Dict[str, Any],
+        *,
+        joined: str = "",
+        norm_joined: str = "",
+        hdr_label: str = "",
+        dim_top_backdrop: bool = False,
+        in_shop_screen: bool = True,
+    ) -> Optional[ScreenObservation]:
+        """Detect post-purchase shop obtain celebration popup (`獲得演出`) safely as single-tap center `popup`."""
         h, w = frame.shape[:2]
 
         def _make_celebration_popup(raw_label: str, title_desc: str, desc_txt: str) -> ScreenObservation:
@@ -5708,6 +5834,17 @@ class LiveScreenRecognizer:
                 ],
                 raw_text=raw_label,
             )
+
+        in_shop_ctx = bool(
+            in_shop_screen
+            or dim_top_backdrop
+            or "インターバル" in hdr_label
+            or "相談" in hdr_label
+            or "インターバル" in joined
+            or "相談" in joined
+        )
+        if not in_shop_ctx:
+            return None
 
         if h >= 400 and w >= 240:
             tb_top = frame[int(h * 0.625) : int(h * 0.658), int(w * 0.12) : int(w * 0.88)]
@@ -5745,6 +5882,44 @@ class LiveScreenRecognizer:
                             "次へ (关闭チェンジ/获得完成演出)",
                             "点击屏幕中央关闭商店チェンジ/获得完成画面",
                         )
+
+        if not in_shop_screen:
+            nj = norm_joined or _normalize_katakana_ocr(joined)
+            has_obtain_item_effect = any(
+                tok in nj
+                for tok in (
+                    "を獲得しました",
+                    "ドリンクを獲得",
+                    "スキルカードを獲得",
+                    "パラメータ上昇量増加",
+                    "以降の5ターン",
+                    "以降、ターン終了時",
+                    "固定体力消費",
+                    "スキルカードを2枚引く",
+                    "スキルカード使用数追加",
+                    "アクティブスキルカードの効果をもう1回",
+                )
+            )
+            if has_obtain_item_effect and (dim_top_backdrop or "インターバル" in hdr_label or "相談" in hdr_label):
+                return _make_celebration_popup(
+                    "獲得演出 (ショップ購入ポップアップ)",
+                    "次へ (关闭获得演出弹窗)",
+                    "点击屏幕中央关闭商店获得演出画面",
+                )
+        return None
+
+    def _parse_shop_screen(self, frame: np.ndarray, lines: List[Dict[str, Any]], plan: str, meta: Dict[str, Any]) -> ScreenObservation:
+        h, w = frame.shape[:2]
+        celebration = self._detect_shop_obtain_celebration(
+            frame,
+            lines,
+            plan,
+            meta,
+            hdr_label=str(meta.get("header_label") or ""),
+            in_shop_screen=True,
+        )
+        if celebration is not None:
+            return celebration
         full_joined_shop = "".join(ln["text"] for ln in lines)
         norm_joined_shop = re.sub(r"\s+", "", full_joined_shop)
         if any(
@@ -6449,11 +6624,11 @@ class LiveScreenRecognizer:
         if dig.size == 0:
             return None
         core = self._extract_outlined_white_core(dig, radius=3, white_min=200, dark_max=135)
-        val = self._ocr_bw_banner_number(core, prefix="GK:", max_val=999, scale=3)
+        val = self._ocr_bw_banner_number(core, prefix="GK:", max_val=9999, scale=3, max_digits=4)
         if val is not None:
             return val
         bright_white = (dig[:, :, 0] > 200) & (dig[:, :, 1] > 200) & (dig[:, :, 2] > 200)
-        return self._ocr_bw_banner_number(bright_white, prefix="GK:", max_val=999, scale=3)
+        return self._ocr_bw_banner_number(bright_white, prefix="GK:", max_val=9999, scale=3, max_digits=4)
 
     def _build_recognized_card(
         self,
@@ -6467,11 +6642,23 @@ class LiveScreenRecognizer:
         customized: bool = False,
         customization_count: int = 0,
     ) -> RecognizedCard:
-        cyan_plus = bool(
-            right_title_patch.size > 0
-            and ((right_title_patch[:, :, 2] > 195) & (right_title_patch[:, :, 1] > 135) & (right_title_patch[:, :, 0] < 115)).sum() >= 15
+        cyan_px = (
+            int(
+                (
+                    (right_title_patch[:, :, 2] > 195)
+                    & (right_title_patch[:, :, 1] > 135)
+                    & (right_title_patch[:, :, 0] < 115)
+                ).sum()
+            )
+            if right_title_patch.size > 0
+            else 0
         )
+        cyan_plus = bool(cyan_px >= 15)
+        has_double_plus = ("++" in raw_title) or ("＋＋" in raw_title)
         is_up = bool(matched.get("upgraded", 0) == 1 or "+" in raw_title or "＋" in raw_title or cyan_plus)
+        # In-battle temporary upgrades render a cyan/blue '+' (or '++' on already-upgraded cards),
+        # whereas permanent '+' upgrades render dark title text (cyan_px == 0).
+        is_temp_up = bool(is_up and (cyan_px >= 10 or has_double_plus))
         if is_up and matched.get("upgraded", 0) == 0 and matched.get("upgraded_id"):
             up_row = self.db.get_card_by_id(matched["upgraded_id"])
             if up_row:
@@ -6481,6 +6668,7 @@ class LiveScreenRecognizer:
             card_id=matched["id"],
             name=matched["name"],
             upgraded=is_up,
+            temp_upgraded=is_temp_up,
             playable=playable if visual_playable is None else bool(visual_playable and playable),
             visual_playable=visual_playable,
             selected=selected,
@@ -7095,14 +7283,69 @@ class LiveScreenRecognizer:
                             turn_cand = val
             raw_turn_cand = turn_cand
 
+        # Detect blue-on-white "+N" extra-turn pill rendered below the turn multiplier (e.g. #171 私がスター+, #728, #485).
+        # Without adding this badge, the game's base turn circle reaches "1" while "+1" is still active, causing the
+        # planner to treat the penultimate turn as the final turn and fire genki-zeroing finishers 1 turn early!
+        extra_turns_badge = 0
+        if raw_turn_cand is not None and h >= 400 and w >= 240:
+            ex_y1, ex_y2 = int(h * 0.071), int(h * 0.103)
+            ex_x1, ex_x2 = int(w * 0.128), int(w * 0.226)
+            ex_patch = frame[ex_y1:ex_y2, ex_x1:ex_x2]
+            if ex_patch.size > 0:
+                ex_r = ex_patch[:, :, 0].astype(np.int16)
+                ex_g = ex_patch[:, :, 1].astype(np.int16)
+                ex_b = ex_patch[:, :, 2].astype(np.int16)
+                ex_white = (ex_r > 225) & (ex_g > 225) & (ex_b > 225)
+                white_ratio = float(ex_white.mean())
+                if white_ratio >= 0.25:
+                    # Confine crisp sky-blue glyph check strictly to the interior of the white rounded pill
+                    # so bright stage spotlights (pale white/blue) and background blue outside pill corners never false-trigger.
+                    wy, wx = np.where(ex_white)
+                    if wy.size >= 40:
+                        py1, py2 = int(wy.min()), int(wy.max()) + 1
+                        px1, px2 = int(wx.min()), int(wx.max()) + 1
+                        ph, pw = py2 - py1, px2 - px1
+                        if pw >= int(w * 0.055) and ph >= int(h * 0.016):
+                            in_y1 = py1 + max(2, int(ph * 0.16))
+                            in_y2 = py2 - max(2, int(ph * 0.16))
+                            in_x1 = px1 + max(3, int(pw * 0.12))
+                            in_x2 = px2 - max(3, int(pw * 0.12))
+                            pill_core = ex_patch[in_y1:in_y2, in_x1:in_x2]
+                            if pill_core.size > 0:
+                                pr = pill_core[:, :, 0].astype(np.int16)
+                                pg = pill_core[:, :, 1].astype(np.int16)
+                                pb = pill_core[:, :, 2].astype(np.int16)
+                                core_white_ratio = float(((pr > 225) & (pg > 225) & (pb > 225)).mean())
+                                # Crisp sky-blue "+1" / "+2" ink on pure white pill surface (high B, low R)
+                                crisp_blue = (pb > 200) & (pr < 120) & ((pb - pr) > 90)
+                                blue_cnt = int(crisp_blue.sum())
+                                min_blue_px = max(35, int((w / 720.0) * (h / 1600.0) * 55))
+                                if core_white_ratio >= 0.45 and blue_cnt >= min_blue_px:
+                                    badge_num = self._ocr_bw_banner_number(
+                                        crisp_blue,
+                                        prefix="+",
+                                        max_val=4,
+                                        scale=3,
+                                        min_val=1,
+                                    )
+                                    if badge_num is not None and 1 <= badge_num <= 4:
+                                        extra_turns_badge = int(badge_num)
+                                    elif core_white_ratio >= 0.55 and blue_cnt >= int(min_blue_px * 1.4):
+                                        extra_turns_badge = 1
+        if raw_turn_cand is not None and extra_turns_badge > 0:
+            raw_turn_cand = int(raw_turn_cand) + int(extra_turns_badge)
+
         if not was_in_battle:
             self._turn_drop_candidate = None
-        if raw_turn_cand is not None and 1 <= raw_turn_cand <= 15:
+        if raw_turn_cand is not None and 1 <= raw_turn_cand <= 18:
             if was_in_battle and self._last_turns_remaining > 0:
                 # Within a single continuous battle, remaining turns normally drop by <=2 per step;
                 # if 2+ turns were missed earlier, recover once 2 consecutive battle frames confirm the lower turn.
                 diff_turns = self._last_turns_remaining - raw_turn_cand
-                if raw_turn_cand <= self._last_turns_remaining and diff_turns <= 2:
+                # Allow +1 turn increase (or +2 only when a >=2 extra-turn pill is visually confirmed)
+                # in addition to normal 0..2 turn decrements; live_battle_planner guards spurious spikes.
+                max_up_turns = 2 if extra_turns_badge >= 2 else 1
+                if raw_turn_cand <= self._last_turns_remaining + max_up_turns and diff_turns <= 2:
                     turns_remaining = raw_turn_cand
                     self._turn_drop_candidate = None
                 elif raw_turn_cand < self._last_turns_remaining and diff_turns > 2:
@@ -7120,7 +7363,10 @@ class LiveScreenRecognizer:
                 turns_remaining = raw_turn_cand
                 self._turn_drop_candidate = None
         self._last_turns_remaining = turns_remaining
-        if is_exam_hud and self.scenario_id in ("hif_honsen", "hif") and turns_remaining >= 11:
+        base_turn_for_week = (
+            max(1, turns_remaining - extra_turns_badge) if extra_turns_badge > 0 else turns_remaining
+        )
+        if is_exam_hud and self.scenario_id in ("hif_honsen", "hif") and base_turn_for_week >= 11:
             meta["week"] = 9
             meta["week_label"] = "H.I.F本戦ラウンド2"
             self._last_week = 9
@@ -7137,7 +7383,7 @@ class LiveScreenRecognizer:
             if sb.size > 0 and h >= 400 and w >= 300:
                 bot_tol = max(5, int(h * 0.004))
 
-                def _read_sb_mask(m_sb: np.ndarray) -> Optional[Tuple[int, int]]:
+                def _read_sb_mask(m_sb: np.ndarray) -> Optional[Tuple[int, int, bool]]:
                     n_cc, cc_lbl, cc_stats, _ = cv2.connectedComponentsWithStats(m_sb.astype(np.uint8), connectivity=8)
                     clean_sb = np.zeros_like(m_sb)
                     valid_ccs: List[Tuple[int, int, int, int]] = []
@@ -7149,6 +7395,7 @@ class LiveScreenRecognizer:
                         area = int(cc_stats[cid, cv2.CC_STAT_AREA])
                         if int(h * 0.010) <= ch <= int(h * 0.028) and cw <= int(w * 0.055) and area >= 18:
                             valid_ccs.append((cid, x, y, ch))
+                    has_tall_cc = bool(valid_ccs)
                     if valid_ccs:
                         tall_bots = [y + ch for (_, _, y, ch) in valid_ccs if ch >= int(h * 0.012)]
                         max_bot = max(tall_bots) if tall_bots else max(y + ch for (_, _, y, ch) in valid_ccs)
@@ -7191,26 +7438,29 @@ class LiveScreenRecognizer:
                             en_first=True,
                         )
                         if cand_sc is not None and len(str(cand_sc)) <= cc_cnt + 1:
-                            return (cand_sc, sw)
+                            return (cand_sc, sw, has_tall_cc)
                     return None
 
                 enc_lo_res = _read_sb_mask(self._extract_enclosed_white_digits(sb, white_min=200, outline_max=170))
                 enc_res = _read_sb_mask(self._extract_enclosed_white_digits(sb, white_min=222, outline_max=195))
                 core_res = _read_sb_mask(self._extract_outlined_white_core(sb, radius=3, white_min=205, dark_max=135))
+                sb_tall_parsed = any(res is not None and res[2] for res in (enc_lo_res, enc_res, core_res))
                 best_sc, best_sw = 0, 0
                 if enc_lo_res is not None:
-                    best_sc, best_sw = enc_lo_res
+                    best_sc, best_sw = enc_lo_res[0], enc_lo_res[1]
                 if enc_res is not None and (
                     best_sc == 0 or (len(str(enc_res[0])) > len(str(best_sc)) and enc_res[1] >= best_sw + 10)
                 ):
-                    best_sc, best_sw = enc_res
+                    best_sc, best_sw = enc_res[0], enc_res[1]
                 if core_res is not None and (
                     best_sc == 0 or (len(str(core_res[0])) > len(str(best_sc)) and core_res[1] >= best_sw + 10)
                 ):
-                    best_sc, best_sw = core_res
+                    best_sc, best_sw = core_res[0], core_res[1]
                 if best_sc > score:
                     score = best_sc
-            if score == 0:
+            else:
+                sb_tall_parsed = False
+            if score == 0 and not sb_tall_parsed:
                 sb_band = frame[int(h * 0.004) : int(h * 0.112), int(w * 0.30) : w]
                 if sb_band.size > 0:
                     sb_2x = Image.fromarray(sb_band).resize((sb_band.shape[1] * 2, sb_band.shape[0] * 2), Image.Resampling.BICUBIC)
@@ -7226,7 +7476,7 @@ class LiveScreenRecognizer:
                         m_ex_sc = re.search(r"(\d[\d,]{0,8})", sb_cands[0][1])
                         if m_ex_sc:
                             score = int(m_ex_sc.group(1).replace(",", ""))
-            if score == 0:
+            if score == 0 and not sb_tall_parsed:
                 sc_exam = self._ocr_crop_upscaled(
                     frame, (int(w * 0.29), int(h * 0.072), int(w * 0.52), int(h * 0.106)), scale=2, use_en=True, mode="white", pad=10
                 )
@@ -7270,22 +7520,22 @@ class LiveScreenRecognizer:
         genki = 0
         best_hp_y = -1
         if is_exam_hud:
-            # Anchor on blue Genki shield first (reliable for 1-, 2-, 3-digit shields), then crop fallback
-            shield_gk = self._ocr_shield_anchored_genki(frame, (0.855, 0.102, 0.988, 0.135))
+            # Anchor on blue Genki shield first (reliable for 1- to 4-digit shields), then crop fallback
+            shield_gk = self._ocr_shield_anchored_genki(frame, (0.855, 0.102, 0.996, 0.135))
             if shield_gk is not None:
                 genki = shield_gk
             if genki == 0:
-                gk = frame[int(h * 0.104) : int(h * 0.132), int(w * 0.88) : int(w * 0.98)]
+                gk = frame[int(h * 0.104) : int(h * 0.132), int(w * 0.88) : int(w * 0.994)]
                 if gk.size > 0:
                     gk_mw = (gk[:, :, 0] > 205) & (gk[:, :, 1] > 205) & (gk[:, :, 2] > 205)
                     gk_bw = np.where(gk_mw[:, :, None], 0, 255).astype(np.uint8).repeat(3, axis=2)
                     gk_3x = Image.fromarray(gk_bw).resize((gk_bw.shape[1] * 3, gk_bw.shape[0] * 3), Image.Resampling.BICUBIC)
                     gk_txt = self.en_ocr.recognize_array(np.array(ImageOps.expand(gk_3x, 18, (255, 255, 255)))).get("text", "")
-                    m_gk = re.search(r"(\d{1,3})", gk_txt)
+                    m_gk = re.search(r"(\d{1,4})", gk_txt)
                     if m_gk:
                         genki = int(m_gk.group(1))
                     elif int(((gk[:, :, 2] > 165) & (gk[:, :, 0] < 135)).sum()) >= 20:
-                        banner_gk = self._ocr_bw_banner_number(gk_mw, prefix="GK:", max_val=999, scale=3)
+                        banner_gk = self._ocr_bw_banner_number(gk_mw, prefix="GK:", max_val=9999, scale=3, max_digits=4)
                         if banner_gk is not None:
                             genki = banner_gk
             hp_found = False
@@ -7334,7 +7584,7 @@ class LiveScreenRecognizer:
                     dom_k = max(meta["stats"], key=lambda k: meta["stats"][k])
                     meta["stats"][dom_k] = val
                     self._last_stats[dom_k] = val
-                elif 195 <= ry <= 325 and rx >= 260 and val <= 999:
+                elif 195 <= ry <= 325 and rx >= 260 and val <= 9999:
                     genki = val
                 elif ry >= 315 and rx < 265 and "+" not in rtxt and val <= 99:
                     if ry > best_hp_y:
@@ -7346,14 +7596,14 @@ class LiveScreenRecognizer:
                     stamina = reg_heart_hp
                     best_hp_y = 1
             if genki < 10:
-                shield_reg_gk = self._ocr_shield_anchored_genki(frame, (0.855, 0.066, 0.992, 0.110))
+                shield_reg_gk = self._ocr_shield_anchored_genki(frame, (0.855, 0.066, 0.996, 0.110))
                 if shield_reg_gk is not None and shield_reg_gk > genki:
                     genki = shield_reg_gk
                 elif genki == 0:
-                    gk_reg = frame[int(h * 0.068) : int(h * 0.108), int(w * 0.892) : int(w * 0.988)]
+                    gk_reg = frame[int(h * 0.068) : int(h * 0.108), int(w * 0.892) : int(w * 0.996)]
                     if gk_reg.size > 0 and int(((gk_reg[:, :, 2] > 165) & (gk_reg[:, :, 0] < 135)).sum()) >= 20:
                         gk_reg_mw = (gk_reg[:, :, 0] > 200) & (gk_reg[:, :, 1] > 200) & (gk_reg[:, :, 2] > 200)
-                        banner_reg_gk = self._ocr_bw_banner_number(gk_reg_mw, prefix="GK:", max_val=999, scale=3)
+                        banner_reg_gk = self._ocr_bw_banner_number(gk_reg_mw, prefix="GK:", max_val=9999, scale=3, max_digits=4)
                         if banner_reg_gk is not None:
                             genki = banner_reg_gk
         if is_exam_hud and hp_found or (not is_exam_hud and best_hp_y >= 0):

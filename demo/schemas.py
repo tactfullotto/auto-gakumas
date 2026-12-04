@@ -40,6 +40,7 @@ class RecognizedCard(BaseModel):
     card_id: int
     name: str
     upgraded: bool = False
+    temp_upgraded: bool = False
     playable: bool = True
     selected: bool = False
     bbox: BoundingBox

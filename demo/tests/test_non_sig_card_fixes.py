@@ -481,7 +481,7 @@ def test_p1_3_246_247_random_upgraded_card_codec_and_tracker(db: GakumasDB) -> N
     """P1-3: #246/#247 spawned card is exposed & playable via GakumasActionCodec (SCALAR_DIMS==158, order-invariant)
     and GameStateTracker.sync_observed_hand never pollutes produce_deck.
     """
-    assert GakumasFeatureEncoder.SCALAR_DIMS == 158
+    assert GakumasFeatureEncoder.SCALAR_DIMS == 162
 
     # 1. Deck WITHOUT addRandomUpgraded keeps 0 dynamic card slots
     cfg_plain = build_live_battle_config(

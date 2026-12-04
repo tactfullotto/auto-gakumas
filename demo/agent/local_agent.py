@@ -190,6 +190,7 @@ class LocalHybridDecisionAgent:
         self._shop_attempted_drink_ids: Set[int] = set()
         self._shop_attempted_card_ids: Set[int] = set()
         self._shop_clicked_slots: Set[str] = set()
+        self._shop_drink_slot_retry_counts: Dict[str, int] = {}
         self._shop_noop_features: Set[str] = set()
         self._shop_last_clicked_feature: Optional[str] = None
         self._shop_last_points: Optional[int] = None
@@ -206,6 +207,7 @@ class LocalHybridDecisionAgent:
         self._rest_hp_recheck_confirmed: bool = False
         self._rest_hp_recheck_week: Optional[int] = None
         self._rest_hp_recheck_cancels: int = 0
+        self._w6_rest_cancel_count: int = 0
         self.set_preferences(preferences)
 
     def _resolve_card_base_id(self, card_id: Optional[int], base_id: int = 0) -> int:
@@ -363,6 +365,8 @@ class LocalHybridDecisionAgent:
 
         tracker_hooks = (getattr(self.tracker, "card_memory_hooks", None) or {}) if self.tracker is not None else {}
         hook_meta = resolve_card_family_meta(tracker_hooks, cid, db=self.db)
+        if hook_meta.get("has_customization_marker"):
+            return True
         eff_pid = p_idol_id if p_idol_id is not None else (
             getattr(self.tracker, "p_idol_id", None) if self.tracker is not None else None
         )
@@ -461,6 +465,7 @@ class LocalHybridDecisionAgent:
         self._shop_attempted_drink_ids.clear()
         self._shop_attempted_card_ids.clear()
         self._shop_clicked_slots.clear()
+        self._shop_drink_slot_retry_counts.clear()
         self._shop_noop_features.clear()
         self._shop_last_clicked_feature = None
         self._shop_last_points = None
@@ -477,6 +482,7 @@ class LocalHybridDecisionAgent:
         self._rest_hp_recheck_confirmed = False
         self._rest_hp_recheck_week = None
         self._rest_hp_recheck_cancels = 0
+        self._w6_rest_cancel_count = 0
         self.battle_planner.cancel_pretrain("reset_session")
         self.battle_planner.reset_battle()
 
@@ -588,6 +594,51 @@ class LocalHybridDecisionAgent:
     def _deck_has_trouble_card(self) -> bool:
         deck_ids = list(getattr(self.tracker, "produce_deck", []) or []) if self.tracker is not None else []
         return any(self._is_trouble_card_id(cid_d) for cid_d in deck_ids)
+
+    def _count_memory_trouble_exiles(self, deck_ids: Sequence[int]) -> int:
+        """Count distinct memory abilities with `exiles_trouble_on_play` (each exiles 1 trouble per battle)."""
+        tracker_hooks = (getattr(self.tracker, "card_memory_hooks", None) or {}) if self.tracker is not None else {}
+        if not isinstance(tracker_hooks, dict) or not tracker_hooks:
+            return 0
+        deck_exact_ids: Set[int] = set()
+        deck_base_ids: Set[int] = set()
+        non_trouble_cnt = 0
+        for cid_d in deck_ids or ():
+            try:
+                ci = int(cid_d)
+            except (TypeError, ValueError):
+                continue
+            if ci <= 0:
+                continue
+            deck_exact_ids.add(ci)
+            if not self._is_trouble_card_id(ci):
+                non_trouble_cnt += 1
+            row_d = self.db.get_card_by_id(ci)
+            deck_base_ids.add(int(row_d.get("base_id") or ci) if row_d else ci)
+        # If the full starting deck has been scanned (>=4 non-trouble cards), ensure each hooked card family
+        # is still present in the player's deck (so swapped/deleted memory cards don't over-count).
+        deck_populated = non_trouble_cnt >= 4
+        counted_families: Set[int] = set()
+        total = 0
+        for raw_k, meta in tracker_hooks.items():
+            if not isinstance(meta, dict) or not meta.get("exiles_trouble_on_play"):
+                continue
+            try:
+                hk_id = int(raw_k)
+            except (TypeError, ValueError):
+                continue
+            if hk_id <= 0:
+                continue
+            row_h = self.db.get_card_by_id(hk_id)
+            base_h = int(row_h.get("base_id") or hk_id) if row_h else hk_id
+            if base_h in counted_families:
+                continue
+            if deck_populated and (hk_id not in deck_exact_ids and base_h not in deck_base_ids):
+                continue
+            counted_families.add(base_h)
+            cnt = int(meta.get("exile_trouble_limit") or meta.get("exiles_trouble_count") or 1)
+            total += max(1, cnt)
+        return total
 
     def _deck_has_removable_unwanted_card(
         self,
@@ -776,6 +827,12 @@ class LocalHybridDecisionAgent:
                 if isinstance(cm, dict) and (cm.get("levels") or cm.get("modifiers")):
                     card_has_custom = True
                     break
+        if (not card_has_custom) and self.tracker is not None and card_id:
+            from demo.core.idol_guides import resolve_card_family_meta as _rcfm_cust
+
+            tr_hooks_c = getattr(self.tracker, "card_memory_hooks", None) or {}
+            if _rcfm_cust(tr_hooks_c, card_id, db=self.db).get("has_customization_marker"):
+                card_has_custom = True
 
         # Trouble cards (`眠気` / `トラブル`): terrible to pick, top priority to remove
         if card_id == 23 or ctype == "trouble" or "眠気" in cname or "トラブル" in cname:
@@ -976,18 +1033,32 @@ class LocalHybridDecisionAgent:
         is_logic_gi_build = (target_effect == "goodImpressionTurns") or (
             plan.lower() == "logic" and target_effect != "motivation"
         )
+        is_logic_mot_build = (plan.lower() == "logic" and target_effect == "motivation")
+        is_genki_scaling_active = bool(
+            is_logic_mot_build
+            and ctype == "active"
+            and rarity != "N"
+            and (
+                "score+=genki" in dsl.replace(" ", "")
+                or bool(re.search(r"元気の\d+%分パラメータ上昇", text_l))
+            )
+        )
         is_elite_active = bool(
             ctype == "active"
             and (
                 (base_id and base_id in _ELITE_LOGIC_ACTIVE_BASE_IDS)
                 or (row is not None and row.get("is_signature"))
                 or rarity in ("L", "LEGEND")
+                or is_genki_scaling_active
                 or "setgoodimpressionturnseffectbuff" in dsl
                 or "goodimpressionturns*=" in dsl
             )
         )
 
-        # Strongly prefer Mental (M) cards over ordinary Active (A) cards for Logic / GI builds
+        # Strongly prefer Mental (M) cards over ordinary Active (A) cards for Logic / GI builds,
+        # and protect Genki-scaling Active finishers/tickers (#152/#517/#307/#399/#772) in Motivation builds.
+        if is_genki_scaling_active:
+            score += 2_200 if rarity == "SSR" else 1_400
         if is_logic_gi_build:
             if ctype == "mental":
                 score += 850
@@ -1108,7 +1179,7 @@ class LocalHybridDecisionAgent:
                 return (650 if not upgraded else 550) - override_delta
             if not upgraded:
                 score -= 350
-        elif (not is_core_keep and not has_strong_user_protection) and (
+        elif (not is_core_keep and not is_elite_active and not has_strong_user_protection) and (
             (rarity == "R" and not upgraded)
             or ((card_id in (68, 69, 94) or (ignore_upgrade and base_id in (68, 94))) and not upgraded)
         ):
@@ -1231,9 +1302,15 @@ class LocalHybridDecisionAgent:
                     ),
                     None,
                 )
+                is_hif_w6 = bool(
+                    obs is not None
+                    and obs.scenario_id in ("hif_honsen", "hif")
+                    and wk_sched == 6
+                )
+                min_soudan_hp = 0 if is_hif_w6 else 6
                 has_w6_soudan_override = bool(
-                    stamina >= 6
-                    and (has_trouble_sched or (wk_sched >= 5 and p_pts_sched >= 125))
+                    stamina >= min_soudan_hp
+                    and (has_trouble_sched or (wk_sched >= 5 and p_pts_sched >= (100 if is_hif_w6 else 125)))
                     and any(
                         any(
                             k in f"{(a.payload or {}).get('title') or (a.payload or {}).get('name') or ''} {a.description or ''}".lower()
@@ -1294,8 +1371,14 @@ class LocalHybridDecisionAgent:
 
             is_rest = any(k in combined for k in ("休む", "休息", "rest"))
             is_soudan = any(k in combined for k in ("特別指導", "相談"))
-            if is_soudan and stamina >= 6 and (has_trouble_sched or (wk_sched >= 5 and p_pts_sched >= 125)):
-                # W6 相談 is the critical pre-Battle-1 shop to delete #23 眠気 / trouble cards
+            is_hif_w6_sc = bool(
+                obs is not None
+                and obs.scenario_id in ("hif_honsen", "hif")
+                and wk_sched == 6
+            )
+            min_soudan_hp_sc = 0 if is_hif_w6_sc else 6
+            if is_soudan and stamina >= min_soudan_hp_sc and (has_trouble_sched or (wk_sched >= 5 and p_pts_sched >= (100 if is_hif_w6_sc else 125))):
+                # W6 相談 costs 0 stamina and is the critical pre-Battle-1 shop to delete #23 眠気 / trouble cards
                 return 6_000 + attr_bonus
             if low_hp and is_rest:
                 return 5_000
@@ -1318,6 +1401,7 @@ class LocalHybridDecisionAgent:
         if not any(k in best_combined for k in ("休む", "休息", "rest")):
             self._rest_hp_recheck_confirmed = False
             self._rest_hp_recheck_cancels = 0
+            self._w6_rest_cancel_count = 0
         if _is_sp_action(best) and self._stat_attr_bonus(obs, best_combined, est_gain=420, is_sp=True, p_idol_id=resolved_pid, db=self.db) > -5_000:
             return DecisionResult(
                 choice_id=best.choice_id,
@@ -1818,6 +1902,28 @@ class LocalHybridDecisionAgent:
             else 0
         )
         return (is_single_use_exhaust, rarity_rank, type_rank, upgraded_rank)
+
+    def _commit_change_to_tracker(self, removed_cid: Optional[int], removed_title: str = "") -> None:
+        """Sync H.I.F / shop チェンジ card swap into tracker.produce_deck (inheriting '+' when swapping out an upgraded card)."""
+        gain_cid = self._pending_change_gain_card_id
+        if self.tracker is None or not gain_cid:
+            return
+        gain_cid_i = int(gain_cid)
+        removed_is_upgraded = "+" in str(removed_title or "") or "＋" in str(removed_title or "")
+        if removed_cid:
+            r_row = self.db.get_card_by_id(int(removed_cid))
+            if r_row and r_row.get("upgraded"):
+                removed_is_upgraded = True
+            try:
+                self.tracker.produce_deck.remove(int(removed_cid))
+            except ValueError:
+                pass
+        if removed_is_upgraded:
+            g_row = self.db.get_card_by_id(gain_cid_i)
+            if g_row and not g_row.get("upgraded") and g_row.get("upgraded_id"):
+                gain_cid_i = int(g_row["upgraded_id"])
+        if gain_cid_i not in self.tracker.produce_deck:
+            self.tracker.produce_deck.append(gain_cid_i)
 
     def _clear_reward_scan_state(self) -> None:
         self._reward_preview_count = 0
@@ -2400,6 +2506,8 @@ class LocalHybridDecisionAgent:
                 ):
                     if is_delete_removal and self._shop_visit_count <= 1:
                         self._first_shop_delete_done = True
+                    if claim_name == "チェンジする":
+                        self._commit_change_to_tracker(claim_cid, claim_title)
                     self._came_from_change_pickup = False
                     self._pending_change_gain_card_id = None
                     self._pending_change_gain_base_id = None
@@ -2457,7 +2565,7 @@ class LocalHybridDecisionAgent:
                     if non_cust_alts:
                         best_nc = max(
                             non_cust_alts,
-                            key=lambda p: self._reward_grid_scores.get(self._extract_reward_slot_idx(p) or -1, -9_999),
+                            key=lambda p: self._reward_grid_scores.get(self._extract_reward_slot_idx(p) or -1, -99_999),
                         )
                         nc_slot = self._extract_reward_slot_idx(best_nc)
                         if nc_slot is not None:
@@ -2510,6 +2618,8 @@ class LocalHybridDecisionAgent:
                             )
                 if is_delete_removal and self._shop_visit_count <= 1:
                     self._first_shop_delete_done = True
+                if claim_name == "チェンジする":
+                    self._commit_change_to_tracker(claim_cid, claim_title)
                 self._came_from_change_pickup = False
                 self._pending_change_gain_card_id = None
                 self._pending_change_gain_base_id = None
@@ -2522,6 +2632,19 @@ class LocalHybridDecisionAgent:
 
             # Skill card 3-choice reward / Upgrade / #22 Tutor: inspect candidates cleanly
             if preview_acts and not is_removal:
+                if (
+                    obs is not None
+                    and int(obs.week or 0) >= 9
+                    and claim_name not in ("強化する", "移動する", "チェンジする", "削除する")
+                    and "次へ" in str(claim_act.description or "")
+                    and len(preview_acts) >= 3
+                ):
+                    self._clear_reward_scan_state()
+                    return DecisionResult(
+                        choice_id=claim_act.choice_id,
+                        reason=f"LocalAgent(post-exam): Skipping memory showcase card scan -> {claim_act.description}",
+                        source="local_hybrid",
+                    )
                 parsed_cid = int(claim_cid) if claim_cid else None
                 in_chg_pick = is_change_pickup and (claim_name not in ("強化する", "移動する"))
                 if claim_name == "移動する":
@@ -2811,6 +2934,8 @@ class LocalHybridDecisionAgent:
             if is_removal:
                 if is_delete_removal and self._shop_visit_count <= 1:
                     self._first_shop_delete_done = True
+                if claim_name == "チェンジする":
+                    self._commit_change_to_tracker(claim_cid, claim_title)
                 self._came_from_change_pickup = False
                 self._pending_change_gain_card_id = None
                 self._pending_change_gain_base_id = None
@@ -3024,6 +3149,7 @@ class LocalHybridDecisionAgent:
         if wk > 0 and self._shop_last_week is not None and wk != self._shop_last_week:
             self._shop_noop_features.clear()
             self._shop_clicked_slots.clear()
+            self._shop_drink_slot_retry_counts.clear()
             self._shop_refresh_noop_streak = 0
             self._shop_refresh_since_purchase = 0
             self._shop_last_clicked_feature = None
@@ -3036,9 +3162,27 @@ class LocalHybridDecisionAgent:
             return maybe_discard
         tot_wk = int(getattr(obs, "total_weeks", 0) or 0) if obs is not None else 0
         scen = str(getattr(obs, "scenario_id", "") or "") if obs is not None else ""
+        blob_shop = (
+            f"{getattr(obs, 'week_activity', '') or ''} {getattr(obs, 'raw_text', '') or ''}"
+            if obs is not None
+            else ""
+        )
+        has_interval_marker = bool(
+            "インターバル" in blob_shop
+            or (
+                scen in ("hif_honsen", "hif")
+                and (wk == 0 or wk >= 8)
+                and any(
+                    str((a.payload or {}).get("name") or "") in ("カスタマイズ", "リフレッシュ")
+                    or str((a.payload or {}).get("shop_slot_key") or "") in ("カスタマイズ", "リフレッシュ")
+                    for a in legal_actions
+                )
+            )
+        )
         is_final_shop = bool(
-            (scen in ("hif_honsen", "hif") and wk >= 8)
+            (scen in ("hif_honsen", "hif") and (wk >= 8 or (wk == 0 and self._shop_visit_count >= 2)))
             or (tot_wk >= 2 and wk >= tot_wk - 1)
+            or has_interval_marker
         )
         is_first_shop = (not is_final_shop) and self._shop_visit_count <= 1
         if (
@@ -3052,6 +3196,7 @@ class LocalHybridDecisionAgent:
                 # Refresh succeeded and actually spent P-points -> unlock refreshed shop actions
                 self._shop_refresh_noop_streak = 0
                 self._shop_clicked_slots.clear()
+                self._shop_drink_slot_retry_counts.clear()
                 self._shop_noop_features.clear()
                 self._shop_attempted_drink_ids.clear()
                 self._shop_attempted_card_ids.clear()
@@ -3066,10 +3211,18 @@ class LocalHybridDecisionAgent:
         self._shop_last_clicked_feature = None
         if self._shop_last_points is not None and p_pts != self._shop_last_points:
             self._shop_clicked_slots.clear()
+            self._shop_drink_slot_retry_counts.clear()
         held_drinks = list(getattr(obs, "drinks", []) or [])
         cap_drinks = 4 if (obs and obs.scenario_id in ("hif_honsen", "hif")) else 3
         deck_ids = list(getattr(self.tracker, "produce_deck", []) or [])
-        has_trouble = any(self._is_trouble_card_id(cid_d) for cid_d in deck_ids)
+        trouble_count = sum(1 for cid_d in deck_ids if self._is_trouble_card_id(cid_d))
+        has_trouble = trouble_count > 0
+        mem_exile_trouble_count = self._count_memory_trouble_exiles(deck_ids)
+        trouble_covered_by_memory = bool(
+            self.preferences.skip_first_shop_delete_when_memory_covers_trouble
+            and mem_exile_trouble_count > 0
+            and mem_exile_trouble_count >= trouble_count
+        )
         resolved_pid, _, _ = self._resolve_idol_and_effect(obs, p_idol_id=p_idol_id)
         forb_bases = _FORBIDDEN_BASE_IDS_BY_P_IDOL.get(int(resolved_pid or 0), frozenset())
         has_forbidden_in_deck = False
@@ -3222,32 +3375,85 @@ class LocalHybridDecisionAgent:
         self._shop_expecting_drink_confirm = False
         self._shop_pending_drink_id = None
 
-        has_affordable_drink_opt = any(
-            (
-                str((a.payload or {}).get("name") or "").startswith("Pドリンク")
-                or str((a.payload or {}).get("shop_slot_key") or "").startswith("Pドリンク:")
-            )
-            and int((a.payload or {}).get("price") or 0) <= p_pts
-            for a in allowed
-        )
+        def _is_affordable_unbanned_drink_slot(act: LegalAction) -> bool:
+            p = act.payload or {}
+            nm_d = str(p.get("name") or "")
+            skey_d = str(p.get("shop_slot_key") or "")
+            if not (nm_d.startswith("Pドリンク") or skey_d.startswith("Pドリンク:")):
+                return False
+            if self._is_shop_banned_drink_action(act):
+                return False
+            if int(p.get("price") or 0) > p_pts:
+                return False
+            did_d = int(p.get("drink_id") or 0)
+            if did_d > 0 and did_d in self._shop_attempted_drink_ids:
+                return False
+            return True
+
+        has_affordable_drink_opt = any(_is_affordable_unbanned_drink_slot(a) for a in allowed)
+        has_any_unbanned_drink_in_legal = any(_is_affordable_unbanned_drink_slot(a) for a in legal_actions)
         refresh_since_purchase = int(getattr(self, "_shop_refresh_since_purchase", 0) or 0)
-        can_refresh_for_drinks = any(
-            (
-                str((a.payload or {}).get("name") or "") == "リフレッシュ"
-                or str((a.payload or {}).get("shop_slot_key") or "") == "リフレッシュ"
+
+        def _can_refresh_drink_act(act: LegalAction) -> bool:
+            p = act.payload or {}
+            nm_r = str(p.get("name") or "")
+            skey_r = str(p.get("shop_slot_key") or "")
+            if not (nm_r == "リフレッシュ" or skey_r == "リフレッシュ"):
+                return False
+            if "リフレッシュ" in self._shop_noop_features:
+                return False
+            if not self.preferences.spend_all_final_shop:
+                return False
+            if self._shop_refresh_count >= 8:
+                return False
+            r_price = int(p.get("price") or 0)
+            # When the shelf rolled ONLY banned drinks (0 unbanned drinks in legal_actions) on a cheap
+            # W8 refresh (<=20P), allow up to 4 consecutive rolls to fill missing drink slots; when
+            # unbanned drink slots were already tried without buying, keep the tight cap of 2.
+            max_fruitless = (
+                4
+                if (len(held_drinks) < cap_drinks and r_price <= 20 and not has_any_unbanned_drink_in_legal)
+                else 2
             )
-            and "リフレッシュ" not in self._shop_noop_features
-            and self.preferences.spend_all_final_shop
-            and self._shop_refresh_count < 8
-            and refresh_since_purchase < 2
-            and int((a.payload or {}).get("price") or 0) <= 90
-            and p_pts >= int((a.payload or {}).get("price") or 0) + 75
-            for a in allowed
+            if refresh_since_purchase >= max_fruitless:
+                return False
+            return r_price <= 90 and p_pts >= r_price + 75
+
+        can_refresh_for_drinks = any(_can_refresh_drink_act(a) for a in allowed)
+        has_refresh_in_legal = any(
+            str((a.payload or {}).get("name") or "") == "リフレッシュ"
+            or str((a.payload or {}).get("shop_slot_key") or "") == "リフレッシュ"
+            for a in legal_actions
         )
-        # Iron rule in W8 インターバル: while held drinks < 4 and a drink or refresh is available,
-        # strictly fill all 4 drink slots BEFORE allowing any card customization (加点) or upgrade!
+        if (
+            is_final_shop
+            and self.preferences.fill_drinks_before_customize_final_shop
+            and len(held_drinks) < cap_drinks
+            and not has_affordable_drink_opt
+            and not can_refresh_for_drinks
+            and not has_refresh_in_legal
+            and refresh_since_purchase == 0
+        ):
+            # Only on transient frames with no リフレッシュ button: if a clicked Pドリンク preview lagged
+            # before showing 交換する, allow 1 retry instead of falling through into カスタマイズ.
+            re_admitted_drinks = [
+                a for a in legal_actions
+                if _is_affordable_unbanned_drink_slot(a)
+                and _slot_id(a) not in self._shop_noop_features
+                and self._shop_drink_slot_retry_counts.get(_slot_id(a), 0) < 2
+            ]
+            if re_admitted_drinks:
+                existing_ids = {a.choice_id for a in allowed}
+                for rd in re_admitted_drinks:
+                    if rd.choice_id not in existing_ids:
+                        allowed.append(rd)
+                        existing_ids.add(rd.choice_id)
+                has_affordable_drink_opt = True
+        # Iron rule in W8 インターバル: aside from priority cards, strictly fill all drink slots
+        # BEFORE allowing any card customization (加点/カスタマイズ) or upgrade (強化)!
         need_fill_drinks_first = bool(
             is_final_shop
+            and self.preferences.fill_drinks_before_customize_final_shop
             and len(held_drinks) < cap_drinks
             and (has_affordable_drink_opt or can_refresh_for_drinks)
         )
@@ -3267,6 +3473,8 @@ class LocalHybridDecisionAgent:
             if nm == "削除" or slot_key == "削除":
                 if has_forbidden_in_deck:
                     return 2_400
+                if is_first_shop and trouble_covered_by_memory:
+                    return -5_000
                 if is_first_shop and not self._first_shop_delete_done:
                     # First shop (W6 相談): always inspect 削除 once to clear any W1-W5 Trouble (T / #23 眠気)
                     # card even if it was injected by an event/授業 without updating tracker.produce_deck.
@@ -3274,10 +3482,12 @@ class LocalHybridDecisionAgent:
                     return 2_400
                 if self._first_shop_delete_done:
                     return -5_000
-                if has_trouble:
+                if has_trouble and not trouble_covered_by_memory:
                     return 2_400
                 return 1_200 if ((not deck_ids) or has_basic_n_or_avoided) else -5_000
             if nm == "強化" or slot_key == "強化":
+                if is_first_shop and self.preferences.forbid_first_shop_upgrade:
+                    return -5_000
                 if not has_upgradable_card:
                     return -5_000
                 if need_fill_drinks_first:
@@ -3285,7 +3495,15 @@ class LocalHybridDecisionAgent:
                 # Post-Battle-1 final shop (W8 インターバル): low priority for 強化; prefer Pドリンク (full 4) -> カスタマイズ first!
                 return 950 if is_final_shop else 2_100
             if (nm.startswith("Pドリンク") or slot_key.startswith("Pドリンク:")) and len(held_drinks) < cap_drinks:
-                return 2_400 if is_final_shop else 1_950
+                base_d_score = 2_400 if is_final_shop else 1_950
+                did_s = int(p.get("drink_id") or 0)
+                if did_s > 0:
+                    if did_s in self._preferred_drink_ids:
+                        base_d_score += 80
+                    ov_d = int((self.preferences.drink_score_overrides or {}).get(did_s, 0) or 0)
+                    if ov_d:
+                        base_d_score += max(-60, min(60, ov_d // 100))
+                return base_d_score
             if nm == "カスタマイズ" or slot_key == "カスタマイズ":
                 # Iron rule in W8 インターバル: MUST fill all 4 drink slots before any card customization (加点)!
                 if need_fill_drinks_first:
@@ -3297,15 +3515,20 @@ class LocalHybridDecisionAgent:
             if (nm == "セレクトチェンジ" or slot_key == "セレクトチェンジ"):
                 if has_forbidden_in_deck:
                     return 1_900
-                if has_trouble:
+                if has_trouble and not trouble_covered_by_memory:
                     return 1_100
             if nm == "リフレッシュ" or slot_key == "リフレッシュ":
                 noop_probe = self._shop_refresh_noop_streak > 0
                 if is_final_shop:
+                    max_fruitless_r = (
+                        4
+                        if (len(held_drinks) < cap_drinks and price <= 20 and not has_any_unbanned_drink_in_legal)
+                        else 2
+                    )
                     if (
                         self.preferences.spend_all_final_shop
                         and self._shop_refresh_count < 8
-                        and (refresh_since_purchase < 2 or noop_probe)
+                        and (refresh_since_purchase < max_fruitless_r or noop_probe)
                         and price <= 200
                         and ((len(held_drinks) < cap_drinks and p_pts >= price + 60) or p_pts >= price + 70)
                     ):
@@ -3335,6 +3558,10 @@ class LocalHybridDecisionAgent:
             self._shop_last_clicked_feature = "リフレッシュ"
         elif best is not exit_act and best_key and best_name not in ("終了", "次へ", "交換する", "チェンジする", "チェンジ"):
             self._shop_clicked_slots.add(best_key)
+            if best_name.startswith("Pドリンク") or best_key.startswith("Pドリンク:"):
+                self._shop_drink_slot_retry_counts[best_key] = (
+                    self._shop_drink_slot_retry_counts.get(best_key, 0) + 1
+                )
             if best_key in ("強化", "削除", "カスタマイズ", "セレクトチェンジ"):
                 self._shop_last_clicked_feature = best_key
 
@@ -3513,7 +3740,9 @@ class LocalHybridDecisionAgent:
                 obs is not None
                 and obs.scenario_id in ("hif_honsen", "hif")
                 and int(obs.week or 0) == 6
+                and self._w6_rest_cancel_count < 2
             ):
+                self._w6_rest_cancel_count += 1
                 return DecisionResult(
                     choice_id=cancel_rest.choice_id,
                     reason="LocalAgent(popup): Cancelling W6 rest modal to inspect 相談",
@@ -3699,6 +3928,7 @@ class LocalHybridDecisionAgent:
         if scene in ("produce_schedule", "battle_turn", "home", "produce_setup"):
             self._in_shop_visit = False
             self._shop_clicked_slots.clear()
+            self._shop_drink_slot_retry_counts.clear()
             self._shop_noop_features.clear()
             self._shop_last_clicked_feature = None
             self._shop_last_points = None
