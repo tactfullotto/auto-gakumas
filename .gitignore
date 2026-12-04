@@ -18,6 +18,10 @@ __pycache__/
 *.pyd
 .pytest_cache/
 
+# Rust / PyO3 build artifacts
+rust_sim/target/
+rust_sim/**/*.pyd
+
 # Environment
 .env
 .env.*

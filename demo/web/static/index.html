@@ -331,6 +331,18 @@
                     </div>
                   </div>
 
+                  <div class="form-row">
+                    <div class="ppo-label-row">
+                      <label for="hif-ppo-backend">PPO 训练后端引擎</label>
+                      <span id="hif-ppo-backend-status" class="ppo-status-pill ppo-status-pill--muted" role="status" aria-live="polite">检测中…</span>
+                    </div>
+                    <select id="hif-ppo-backend" name="ppo_backend" aria-describedby="hif-ppo-backend-status">
+                      <option value="auto">自动 (Rust 优先 / 自动回退)</option>
+                      <option value="rust">Rust 多线程 (强制)</option>
+                      <option value="python">Python (NumPy 纯CPU)</option>
+                    </select>
+                  </div>
+
                   <details class="sim-details">
                     <summary>可选调试输出文件（留空则不写入磁盘）</summary>
                     <div class="sim-details-body">
@@ -1119,7 +1131,7 @@
 
           <section class="glass-card settings-card">
             <h2>本地离线决策引擎与自检</h2>
-            <div class="settings-grid">
+            <div class="settings-grid settings-grid--engine">
               <div class="form-row">
                 <label for="set-engine-mode">本地决策引擎模式</label>
                 <select id="set-engine-mode">
@@ -1130,6 +1142,17 @@
               <div class="form-row">
                 <label for="set-ppo-episodes">混合引擎 PPO 训练轮数</label>
                 <input id="set-ppo-episodes" type="number" min="16" max="10000" step="100" value="400">
+              </div>
+              <div class="form-row">
+                <div class="ppo-label-row">
+                  <label for="set-ppo-backend">PPO 训练后端引擎</label>
+                  <span id="set-ppo-backend-status" class="ppo-status-pill ppo-status-pill--muted" role="status" aria-live="polite">检测中…</span>
+                </div>
+                <select id="set-ppo-backend" name="ppo_backend" aria-describedby="set-ppo-backend-status">
+                  <option value="auto">自动 (Rust 优先 / 自动回退)</option>
+                  <option value="rust">Rust 多线程 (强制)</option>
+                  <option value="python">Python (NumPy 纯CPU)</option>
+                </select>
               </div>
               <div class="form-row">
                 <label for="set-ismcts-sims">混合引擎 ISMCTS 模拟次数</label>

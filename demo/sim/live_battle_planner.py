@@ -69,6 +69,11 @@ from demo.sim.battle_simulator import (
 )
 from demo.sim.ismcts import ISMCTSAgent, ISMCTSConfig
 from demo.sim.maskable_ppo import MaskablePPOConfig, MaskablePPOTrainer, PolicyValueNet
+from demo.sim.rust_bridge import (
+    get_rust_import_error,
+    is_rust_available,
+    train_ppo_with_rust,
+)
 from demo.sim.p_item_dsl import (
     LOGIC_DEFAULT_P_ITEM_BY_PID,
     SENSE_DEFAULT_P_ITEM_BY_PID,
@@ -898,6 +903,79 @@ def build_live_battle_config(
 _POLICY_DISK_CACHE_VERSION = "v13"
 _MAX_POLICY_DISK_CACHE_FILES = 64
 
+VALID_PPO_BACKENDS: Tuple[str, ...] = ("auto", "rust", "python")
+
+
+def normalize_ppo_backend(val: Any) -> str:
+    """Normalize a PPO training backend selector to one of ``('auto', 'rust', 'python')``."""
+    s = str(val or "").strip().lower()
+    return s if s in VALID_PPO_BACKENDS else "auto"
+
+
+def get_default_ppo_backend_status(
+    configured_backend: str = "auto",
+    *,
+    last_train_backend: Optional[str] = None,
+    last_train_summary: Optional[Dict[str, Any]] = None,
+    pretrain_status: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build the standardized PPO engine status dictionary shared by planner and WebUI APIs."""
+    summ = last_train_summary or {}
+    rust_ok = bool(is_rust_available())
+    rust_err = None if rust_ok else get_rust_import_error()
+    raw_elapsed = summ.get("elapsed_s", summ.get("async_pretrain_elapsed_s"))
+    raw_eps = summ.get("episodes_trained")
+    raw_best = summ.get("best_val_mean")
+    return {
+        "configured_backend": normalize_ppo_backend(configured_backend),
+        "rust_available": rust_ok,
+        "rust_import_error": str(rust_err) if rust_err else None,
+        "last_train_backend": str(last_train_backend) if last_train_backend else None,
+        "last_train_elapsed_s": float(raw_elapsed) if raw_elapsed is not None else None,
+        "last_train_episodes": int(raw_eps) if raw_eps is not None else None,
+        "last_train_best_val": float(raw_best) if raw_best is not None else None,
+        "last_fallback_reasons": list(summ.get("fallback_reasons") or ()),
+        "pretrain_status": dict(pretrain_status) if isinstance(pretrain_status, dict) else None,
+    }
+
+
+def _train_ppo_for_backend(
+    env: GakumasBattleEnv,
+    ppo_cfg: MaskablePPOConfig,
+    ppo_backend: str = "auto",
+) -> Tuple[PolicyValueNet, Dict[str, Any]]:
+    """Train PPO using ``auto`` (Rust w/ fallback), ``rust`` (forced Rust), or ``python`` (forced NumPy)."""
+    mode = normalize_ppo_backend(ppo_backend)
+    if mode == "python":
+        t0 = time.perf_counter()
+        trainer = MaskablePPOTrainer(env, ppo_cfg)
+        net, summary = trainer.train()
+        out_summary = dict(summary)
+        out_summary["backend"] = "python"
+        out_summary["configured_backend"] = "python"
+        out_summary["forced_python"] = True
+        out_summary["fallback_reasons"] = []
+        out_summary["elapsed_s"] = float(time.perf_counter() - t0)
+        return net, out_summary
+    if mode == "rust":
+        try:
+            net, summary = train_ppo_with_rust(
+                env,
+                ppo_cfg,
+                require_rust=True,
+                allow_fallback=False,
+                respect_python_monkeypatch=False,
+            )
+        except (RuntimeError, ValueError) as exc:
+            raise RuntimeError(f"Forced Rust PPO backend unavailable or unsupported: {exc}") from exc
+        out_summary = dict(summary)
+        out_summary["configured_backend"] = "rust"
+        return net, out_summary
+    net, summary = train_ppo_with_rust(env, ppo_cfg, require_rust=False)
+    out_summary = dict(summary)
+    out_summary["configured_backend"] = "auto"
+    return net, out_summary
+
 
 def _build_policy_disk_cache_path(
     policy_cache_dir: Optional[str],
@@ -907,16 +985,23 @@ def _build_policy_disk_cache_path(
     use_early_stop: bool,
     early_stop_patience: int,
     early_stop_min_episodes: int,
+    ppo_backend: str = "auto",
 ) -> Optional[Path]:
     if not policy_cache_dir or eff_ppo_episodes < 256:
         return None
+    backend_norm = normalize_ppo_backend(ppo_backend)
+    payload_obj: Dict[str, Any] = {
+        "v": _POLICY_DISK_CACHE_VERSION,
+        "key": cache_key,
+        "patience": int(early_stop_patience) if use_early_stop else 0,
+        "min_ep": int(early_stop_min_episodes) if use_early_stop else 0,
+    }
+    # Separate forced-Python disk cache from Rust/auto so switching engines never cross-serves stale weights,
+    # while keeping 'auto' and 'rust' sharing the existing warm Rust cache.
+    if backend_norm == "python":
+        payload_obj["ppo_backend"] = "python"
     disk_payload = json.dumps(
-        {
-            "v": _POLICY_DISK_CACHE_VERSION,
-            "key": cache_key,
-            "patience": int(early_stop_patience) if use_early_stop else 0,
-            "min_ep": int(early_stop_min_episodes) if use_early_stop else 0,
-        },
+        payload_obj,
         sort_keys=True,
         default=str,
     )
@@ -983,6 +1068,7 @@ def _ppo_pretrain_worker(job_spec: Dict[str, Any]) -> None:
         early_stop_patience = int(job_spec["early_stop_patience"])
         early_stop_min_episodes = int(job_spec["early_stop_min_episodes"])
         seed = int(job_spec["seed"])
+        ppo_backend = normalize_ppo_backend(job_spec.get("ppo_backend", "auto"))
 
         env = GakumasBattleEnv(
             battle_cfg,
@@ -1010,6 +1096,9 @@ def _ppo_pretrain_worker(job_spec: Dict[str, Any]) -> None:
                         "best_val_mean": 0.0,
                         "final_val_mean": 0.0,
                         "disk_cache_hit": True,
+                        "backend": "disk_cache",
+                        "elapsed_s": 0.0,
+                        "fallback_reasons": [],
                     }
             except Exception:
                 net = None
@@ -1027,8 +1116,7 @@ def _ppo_pretrain_worker(job_spec: Dict[str, Any]) -> None:
                 early_stop_min_episodes=early_stop_min_episodes if use_early_stop else 0,
                 seed=seed,
             )
-            trainer = MaskablePPOTrainer(env, ppo_cfg)
-            net, summary = trainer.train()
+            net, summary = _train_ppo_for_backend(env, ppo_cfg, ppo_backend)
             if disk_cache_path is not None:
                 try:
                     _save_policy_to_disk_cache(net, disk_cache_path)
@@ -1039,9 +1127,10 @@ def _ppo_pretrain_worker(job_spec: Dict[str, Any]) -> None:
         net.save_npz(tmp_w)
         os.replace(tmp_w, out_weights)
 
+        total_elapsed_s = round(time.perf_counter() - t0, 3)
         meta_payload = {
             "ok": True,
-            "elapsed_s": round(time.perf_counter() - t0, 3),
+            "elapsed_s": total_elapsed_s,
             "obs_dim": int(env.obs_dim),
             "num_actions": int(env.num_actions),
             "hidden_dim": int(hidden_dim),
@@ -1051,6 +1140,10 @@ def _ppo_pretrain_worker(job_spec: Dict[str, Any]) -> None:
                 "final_val_mean": float(summary.get("final_val_mean", 0.0)),
                 "disk_cache_hit": bool(summary.get("disk_cache_hit", False)),
                 "stopped_early": bool(summary.get("stopped_early", False)),
+                "backend": str(summary.get("backend", "python")),
+                "configured_backend": ppo_backend,
+                "elapsed_s": float(summary.get("elapsed_s", total_elapsed_s)),
+                "fallback_reasons": list(summary.get("fallback_reasons") or ()),
             },
         }
         tmp_m = out_meta.with_name(f"{out_meta.stem}.tmp.{os.getpid()}.json")
@@ -1101,6 +1194,7 @@ class _AsyncPretrainJob:
     out_meta_path: Path
     proc: Any
     started_at: float
+    ppo_backend: str = "auto"
 
 
 _LIVE_PLANNERS: "weakref.WeakSet[LiveBattlePlanner]" = weakref.WeakSet()
@@ -1122,6 +1216,7 @@ class LiveBattlePlannerConfig:
     ppo_hidden_dim: int = 128
     ppo_episodes: int = 2000
     ppo_episodes_per_update: int = 32
+    ppo_backend: str = "auto"  # 'auto' | 'rust' | 'python'
     ismcts_simulations: int = 64
     seed: int = 2026
     finisher_hold_min_turns_remaining: int = 3
@@ -1134,6 +1229,9 @@ class LiveBattlePlannerConfig:
     reserve_drink25_for_second_exam: bool = True
     reserve_drink25_min_held: int = 2
     reserve_drink25_keep_count: int = 1
+
+    def __post_init__(self) -> None:
+        self.ppo_backend = normalize_ppo_backend(self.ppo_backend)
 
 
 class LiveBattlePlanner:
@@ -1177,10 +1275,22 @@ class LiveBattlePlanner:
         self.banned_drink_ids: set[int] = set(_BANNED_DRINK_IDS)
         self._pretrain_job: Optional[_AsyncPretrainJob] = None
         self._last_train_cache_hit: Any = None
+        self._last_train_backend: Optional[str] = None
+        self._last_train_summary: Optional[Dict[str, Any]] = None
         self._battle_is_first_exam: bool = False
         self._battle_reserve_drink25_count: int = 0
         self._reserved_drink25_weeks: set[int] = set()
         _LIVE_PLANNERS.add(self)
+
+    def get_ppo_backend_status(self) -> Dict[str, Any]:
+        """Return live PPO backend configuration, Rust extension availability, and last training stats."""
+        pre_st = self.get_pretrain_status() if self._pretrain_job is not None else None
+        return get_default_ppo_backend_status(
+            self.cfg.ppo_backend,
+            last_train_backend=self._last_train_backend,
+            last_train_summary=self._last_train_summary,
+            pretrain_status=pre_st,
+        )
 
     def set_banned_drink_ids(self, drink_ids: Optional[Sequence[int]]) -> None:
         self.banned_drink_ids = {int(x) for x in (drink_ids or ())}
@@ -1345,17 +1455,23 @@ class LiveBattlePlanner:
             alive = bool(job.proc is not None and job.proc.is_alive())
         except Exception:
             alive = False
+        meta_summary: Dict[str, Any] = {}
+        meta_error: Optional[str] = None
         if alive:
             status = "running"
         elif job.out_meta_path.is_file():
             try:
                 meta = json.loads(job.out_meta_path.read_text(encoding="utf-8"))
                 status = "ready" if (meta.get("ok") and job.out_weights_path.is_file()) else "failed"
+                if isinstance(meta.get("summary"), dict):
+                    meta_summary = meta["summary"]
+                if not meta.get("ok") and meta.get("error"):
+                    meta_error = str(meta["error"])
             except Exception:
                 status = "failed"
         else:
             status = "failed"
-        return {
+        res_status: Dict[str, Any] = {
             "status": status,
             "job_id": job.job_id,
             "pid": pid,
@@ -1364,8 +1480,17 @@ class LiveBattlePlanner:
             "deck_count": len(job.deck_ids),
             "drink_ids": list(job.drink_ids),
             "ppo_episodes": job.ppo_episodes,
+            "ppo_backend": job.ppo_backend,
             "elapsed_s": elapsed,
         }
+        if meta_error:
+            res_status["error"] = meta_error
+        if meta_summary:
+            if "backend" in meta_summary:
+                res_status["backend"] = meta_summary["backend"]
+            if "fallback_reasons" in meta_summary:
+                res_status["fallback_reasons"] = list(meta_summary["fallback_reasons"] or ())
+        return res_status
 
     def start_async_pretrain(
         self,
@@ -1528,6 +1653,7 @@ class LiveBattlePlanner:
         )
         p_item_ids = tuple(it.item_id for it in pre_battle_cfg.p_items)
         pre_drink_ids = tuple(d.drink_id for d in pre_battle_cfg.drinks)
+        ppo_backend = normalize_ppo_backend(self.cfg.ppo_backend)
         pretrain_sig = (
             scenario_id,
             plan_l,
@@ -1543,6 +1669,7 @@ class LiveBattlePlanner:
             int(self.cfg.ppo_hidden_dim),
             int(self.cfg.finisher_hold_min_turns_remaining),
             bool(self.cfg.prefer_double_effect_before_finisher),
+            ppo_backend,
         )
 
         # Idempotent guard: if an identical pretrain job is already running or ready, keep it untouched.
@@ -1597,6 +1724,7 @@ class LiveBattlePlanner:
             use_early_stop=use_early_stop,
             early_stop_patience=int(self.cfg.early_stop_patience),
             early_stop_min_episodes=int(self.cfg.early_stop_min_episodes),
+            ppo_backend=ppo_backend,
         )
 
         job_id = f"w{t_week}_{t_turns}t_{uuid.uuid4().hex[:8]}"
@@ -1641,6 +1769,7 @@ class LiveBattlePlanner:
             "ppo_episodes": int(eff_ppo_episodes),
             "ppo_hidden_dim": int(self.cfg.ppo_hidden_dim),
             "ppo_episodes_per_update": int(self.cfg.ppo_episodes_per_update),
+            "ppo_backend": ppo_backend,
             "use_early_stop": bool(use_early_stop),
             "early_stop_patience": int(self.cfg.early_stop_patience),
             "early_stop_min_episodes": int(self.cfg.early_stop_min_episodes),
@@ -1679,9 +1808,10 @@ class LiveBattlePlanner:
             out_meta_path=out_meta_path,
             proc=proc,
             started_at=started_at,
+            ppo_backend=ppo_backend,
         )
         logger.info(
-            "Started async PPO pretrain subprocess (job=%s, pid=%s, target=W%d/%dT, deckN=%d, drinks=%s, eps=%d).",
+            "Started async PPO pretrain subprocess (job=%s, pid=%s, target=W%d/%dT, deckN=%d, drinks=%s, eps=%d, backendMode=%s).",
             job_id,
             proc.pid,
             t_week,
@@ -1689,6 +1819,7 @@ class LiveBattlePlanner:
             len(deck_ids),
             list(pre_drink_ids),
             eff_ppo_episodes,
+            ppo_backend,
         )
         return True
 
@@ -1714,6 +1845,9 @@ class LiveBattlePlanner:
             return False, f"turns_mismatch(pre={job.target_turns},live={total_turns})"
         if job.ppo_hidden_dim != int(self.cfg.ppo_hidden_dim) or job.finisher_window != int(finisher_window):
             return False, "hyperparam_mismatch"
+        live_backend = normalize_ppo_backend(self.cfg.ppo_backend)
+        if normalize_ppo_backend(job.ppo_backend) != live_backend:
+            return False, f"backend_mismatch(pre={job.ppo_backend},live={live_backend})"
         if job.ppo_episodes < eff_ppo_episodes:
             return False, f"episodes_short(pre={job.ppo_episodes}<live={eff_ppo_episodes})"
         if job.hooks_sig != hooks_sig or job.custs_sig != custs_sig:
@@ -1847,15 +1981,20 @@ class LiveBattlePlanner:
                         summary["async_pretrain_compat"] = compat_reason
                         summary["async_pretrain_wait_s"] = round(wait_s, 3)
                         summary["async_pretrain_elapsed_s"] = float(meta.get("elapsed_s", 0.0))
+                        pre_backend = str(summary.get("backend", "unknown"))
+                        pre_fb = list(summary.get("fallback_reasons") or ())
+                        fb_note = f", fallback={pre_fb}" if pre_fb else ""
                         tag = "async_pretrain_wait" if wait_s > 0.1 else "async_pretrain"
                         logger.info(
-                            "Reusing async pre-trained PPO policy (job=%s, compat=%s, wait=%.2fs, trainElapsed=%.1fs, eps=%d, bestVal=%.0f).",
+                            "Reusing async pre-trained PPO policy (job=%s, backend=%s, compat=%s, wait=%.2fs, trainElapsed=%.2fs, eps=%d, bestVal=%.0f%s).",
                             job.job_id,
+                            pre_backend,
                             compat_reason,
                             wait_s,
                             float(meta.get("elapsed_s", 0.0)),
                             int(summary.get("episodes_trained", job.ppo_episodes)),
                             float(summary.get("best_val_mean", 0.0)),
+                            fb_note,
                         )
                         loaded_res = (job.codec, job.encoder, cand_net, summary, tag)
                 else:
@@ -2065,6 +2204,8 @@ class LiveBattlePlanner:
         custs_sig = tuple(
             sorted((str(k), json.dumps(v, sort_keys=True)) for k, v in (card_custs or {}).items())
         )
+        ppo_backend = normalize_ppo_backend(self.cfg.ppo_backend)
+        backend_cache_tag = "python" if ppo_backend == "python" else "rust_auto"
         cache_key = (
             obs.scenario_id,
             str(obs.plan or "").lower(),
@@ -2088,9 +2229,10 @@ class LiveBattlePlanner:
             int(self.cfg.finisher_hold_min_turns_remaining),
             bool(self.cfg.prefer_double_effect_before_finisher),
         )
+        mem_cache_key = (*cache_key, backend_cache_tag)
         week_int = int(obs.week or 0)
-        week_key = (obs.scenario_id, str(obs.plan or "").lower(), p_idol_id, week_int)
-        cached_policy = self._trained_policy_cache.get(cache_key)
+        week_key = (obs.scenario_id, str(obs.plan or "").lower(), p_idol_id, week_int, backend_cache_tag)
+        cached_policy = self._trained_policy_cache.get(mem_cache_key)
         cache_hit: Any = cached_policy is not None
         if cached_policy is None and week_int > 0:
             prev_week = self._week_policy_cache.get(week_key)
@@ -2138,33 +2280,10 @@ class LiveBattlePlanner:
                 use_early_stop=use_early_stop,
                 early_stop_patience=int(self.cfg.early_stop_patience),
                 early_stop_min_episodes=int(self.cfg.early_stop_min_episodes),
+                ppo_backend=ppo_backend,
             )
-            loaded_net: Optional[PolicyValueNet] = None
-            if disk_cache_path is not None and disk_cache_path.is_file():
-                try:
-                    cand_net = PolicyValueNet.load_npz(disk_cache_path)
-                    if (
-                        cand_net.obs_dim == env.obs_dim
-                        and cand_net.num_actions == env.num_actions
-                        and cand_net.hidden_dim == self.cfg.ppo_hidden_dim
-                    ):
-                        loaded_net = cand_net
-                except Exception:
-                    loaded_net = None
-
-            if loaded_net is not None:
-                net = loaded_net
-                summary = {
-                    "episodes_trained": eff_ppo_episodes,
-                    "best_val_mean": 0.0,
-                    "final_val_mean": 0.0,
-                    "disk_cache_hit": True,
-                }
-                cache_hit = "disk"
-                if self._pretrain_job is not None:
-                    self.cancel_pretrain("disk_cache_hit")
-            else:
-                pre_consumed = self._try_consume_pretrain(
+            pre_consumed = (
+                self._try_consume_pretrain(
                     scenario_id=str(obs.scenario_id or ""),
                     plan=str(obs.plan or "").lower(),
                     p_idol_id=p_idol_id,
@@ -2176,8 +2295,39 @@ class LiveBattlePlanner:
                     eff_ppo_episodes=eff_ppo_episodes,
                     finisher_window=finisher_window,
                 )
-                if pre_consumed is not None:
-                    codec, encoder, net, summary, cache_hit = pre_consumed
+                if self._pretrain_job is not None
+                else None
+            )
+            if pre_consumed is not None:
+                codec, encoder, net, summary, cache_hit = pre_consumed
+            else:
+                loaded_net: Optional[PolicyValueNet] = None
+                if disk_cache_path is not None and disk_cache_path.is_file():
+                    try:
+                        cand_net = PolicyValueNet.load_npz(disk_cache_path)
+                        if (
+                            cand_net.obs_dim == env.obs_dim
+                            and cand_net.num_actions == env.num_actions
+                            and cand_net.hidden_dim == self.cfg.ppo_hidden_dim
+                        ):
+                            loaded_net = cand_net
+                    except Exception:
+                        loaded_net = None
+
+                if loaded_net is not None:
+                    net = loaded_net
+                    summary = {
+                        "episodes_trained": eff_ppo_episodes,
+                        "best_val_mean": 0.0,
+                        "final_val_mean": 0.0,
+                        "disk_cache_hit": True,
+                        "backend": "disk_cache",
+                        "elapsed_s": 0.0,
+                        "fallback_reasons": [],
+                    }
+                    cache_hit = "disk"
+                    if self._pretrain_job is not None:
+                        self.cancel_pretrain("disk_cache_hit")
                 else:
                     ep_per_upd = min(self.cfg.ppo_episodes_per_update, max(1, eff_ppo_episodes))
                     val_interval = max(2, min(8, max(1, eff_ppo_episodes // max(1, ep_per_upd))))
@@ -2192,15 +2342,14 @@ class LiveBattlePlanner:
                         early_stop_min_episodes=int(self.cfg.early_stop_min_episodes) if use_early_stop else 0,
                         seed=self.cfg.seed,
                     )
-                    trainer = MaskablePPOTrainer(env, ppo_cfg)
-                    net, summary = trainer.train()
+                    net, summary = _train_ppo_for_backend(env, ppo_cfg, ppo_backend)
                     if disk_cache_path is not None:
                         try:
                             _save_policy_to_disk_cache(net, disk_cache_path)
                         except Exception as cache_err:
                             logger.debug("Failed saving battle policy cache %s: %s", disk_cache_path, cache_err)
 
-            self._trained_policy_cache[cache_key] = (codec, encoder, net, summary)
+            self._trained_policy_cache[mem_cache_key] = (codec, encoder, net, summary)
 
         if week_int > 0:
             prev_w_entry = self._week_policy_cache.get(week_key)
@@ -2215,17 +2364,31 @@ class LiveBattlePlanner:
                 )
 
         self._last_train_cache_hit = cache_hit
+        train_backend = str(summary.get("backend", "disk_cache" if cache_hit == "disk" else "python"))
+        train_elapsed = float(summary.get("elapsed_s", summary.get("async_pretrain_elapsed_s", 0.0)) or 0.0)
+        train_fb = list(summary.get("fallback_reasons") or ())
+        fb_note = f", fallback={train_fb}" if train_fb else ""
+        backend_disp = (
+            "python (forced)"
+            if (train_backend == "python" and not train_fb and ppo_backend == "python")
+            else train_backend
+        )
+        self._last_train_backend = train_backend
+        self._last_train_summary = dict(summary)
         logger.info(
-            "Trained battle PPO+ISMCTS policy (W%s, turns=%d, deckN=%d, p_items=%d, stats=%s, eps=%d, bestVal=%.0f, finalVal=%.0f, cacheHit=%s).",
+            "Trained battle PPO+ISMCTS policy (W%s, turns=%d, deckN=%d, p_items=%d, stats=%s, backend=%s, elapsed=%.2fs, eps=%d, bestVal=%.0f, finalVal=%.0f, cacheHit=%s%s).",
             obs.week,
             total_turns,
             len(self._battle_cfg.deck),
             len(self._battle_cfg.p_items),
             self._battle_cfg.idol_stats,
+            backend_disp,
+            train_elapsed,
             int(summary.get("episodes_trained", eff_ppo_episodes)),
             float(summary.get("best_val_mean", 0.0)),
             float(summary.get("final_val_mean", 0.0)),
             cache_hit,
+            fb_note,
         )
 
         self._codec = codec

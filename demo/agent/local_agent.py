@@ -13,7 +13,11 @@ from demo.core.idol_guides import PIdolGuide, get_p_idol_guide, resolve_p_idol_i
 from demo.core.rules import strip_phased_dsl_blocks
 from demo.core.tracker import GameStateTracker
 from demo.schemas import DecisionResult, LegalAction, ScreenObservation
-from demo.sim.live_battle_planner import LiveBattlePlanner, LiveBattlePlannerConfig
+from demo.sim.live_battle_planner import (
+    LiveBattlePlanner,
+    LiveBattlePlannerConfig,
+    normalize_ppo_backend,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -140,13 +144,20 @@ class LocalHybridDecisionAgent:
         planner_cfg: Optional[LiveBattlePlannerConfig] = None,
         library_out_path: Optional[Union[str, Path]] = None,
         preferences: Optional[Union[ProducePreferences, Dict[str, Any]]] = None,
+        ppo_backend: Optional[str] = None,
     ):
         self._owns_db = db is None
         self.db = db or GakumasDB("gakumas_library.db")
         self.is_client_available = True
         self.tracker: Optional[GameStateTracker] = None
         self.library_out_path = Path(library_out_path) if library_out_path else None
-        self.battle_planner = LiveBattlePlanner(db=self.db, cfg=planner_cfg)
+        effective_planner_cfg = planner_cfg
+        if ppo_backend is not None:
+            if effective_planner_cfg is None:
+                effective_planner_cfg = LiveBattlePlannerConfig(ppo_backend=normalize_ppo_backend(ppo_backend))
+            else:
+                effective_planner_cfg.ppo_backend = normalize_ppo_backend(ppo_backend)
+        self.battle_planner = LiveBattlePlanner(db=self.db, cfg=effective_planner_cfg)
 
         self.preferences: ProducePreferences = ProducePreferences()
         self._priority_card_ids: Set[int] = set()

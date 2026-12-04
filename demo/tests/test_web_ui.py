@@ -2,7 +2,11 @@
 Integration & API tests for the MFAAvalonia-style Gakumas Web UI server (demo/web/).
 """
 
+from html.parser import HTMLParser
 import json
+from pathlib import Path
+import shutil
+import subprocess
 import threading
 import time
 import urllib.error
@@ -1278,6 +1282,368 @@ def test_p_item_non_pidol_alignment_filtering_and_icons(web_server):
     assert "select.hif-rich-card-select::picker(select)" in css_t
     assert "appearance: base-select;" in css_t
     assert ".hif-hook-opt-icon" in css_t
+
+
+def _assert_ppo_engine_contract(eng: dict, expected_backend: str) -> None:
+    expected_keys = {
+        "configured_backend",
+        "rust_available",
+        "rust_import_error",
+        "last_train_backend",
+        "last_train_elapsed_s",
+        "last_train_episodes",
+        "last_train_best_val",
+        "last_fallback_reasons",
+        "pretrain_status",
+    }
+    assert expected_keys.issubset(set(eng.keys())), f"Missing ppo_engine keys: {expected_keys - set(eng.keys())}"
+    assert eng["configured_backend"] == expected_backend
+    assert eng["rust_available"] is True
+    assert eng["rust_import_error"] is None
+    assert isinstance(eng["last_fallback_reasons"], list)
+
+
+def test_hif_workbench_ppo_backend_api_status_and_start_forwarding(web_server, monkeypatch):
+    """Verify H.I.F Workbench /api/hif/state, /api/hif/config, HTTP 400 validation, and start() ppo_backend forwarding."""
+    from demo.web import hif_session
+
+    base_url, manager = web_server
+    orig_backend = manager.hif.run_config.get("ppo_backend", "auto")
+
+    try:
+        # 1) Default state exposes run_config.ppo_backend == "auto" and live ppo_engine status
+        st, _, raw = _get_bytes(f"{base_url}/api/hif/state")
+        assert st == 200
+        state0 = json.loads(raw.decode("utf-8"))
+        assert state0["run_config"]["ppo_backend"] == "auto"
+        _assert_ppo_engine_contract(state0["ppo_engine"], "auto")
+
+        # 2) Round-trip valid values via POST /api/hif/config
+        for req_val, norm_val in (("python", "python"), ("rust", "rust"), (" PYTHON ", "python"), ("auto", "auto")):
+            c_st, c_res = _post_json(f"{base_url}/api/hif/config", {"ppo_backend": req_val})
+            assert c_st == 200 and c_res["ok"] is True
+            assert c_res["state"]["run_config"]["ppo_backend"] == norm_val
+            _assert_ppo_engine_contract(c_res["state"]["ppo_engine"], norm_val)
+
+            g_st, _, g_raw = _get_bytes(f"{base_url}/api/hif/state")
+            assert g_st == 200
+            g_state = json.loads(g_raw.decode("utf-8"))
+            assert g_state["run_config"]["ppo_backend"] == norm_val
+            assert g_state["ppo_engine"]["configured_backend"] == norm_val
+
+        # 3) Invalid ppo_backend returns HTTP 400 and does not overwrite valid config
+        for bad_val in ("cuda", "", "numpy"):
+            with pytest.raises(urllib.error.HTTPError) as exc_info:
+                _post_json(f"{base_url}/api/hif/config", {"ppo_backend": bad_val})
+            assert exc_info.value.code == 400
+            err_body = json.loads(exc_info.value.read().decode("utf-8"))
+            assert err_body.get("ok") is False
+            assert "ppo_backend" in str(err_body.get("error") or "")
+
+        _, _, after_bad_raw = _get_bytes(f"{base_url}/api/hif/state")
+        assert json.loads(after_bad_raw.decode("utf-8"))["run_config"]["ppo_backend"] == "auto"
+
+        # 4) HifWorkbenchSession.start() forwards ppo_backend to build_local_hif_runner & captures post-run snapshot
+        captured_start_kwargs = {}
+
+        class _FakePlanner:
+            def get_ppo_backend_status(self):
+                return {
+                    "configured_backend": "python",
+                    "rust_available": True,
+                    "rust_import_error": None,
+                    "last_train_backend": "python",
+                    "last_train_elapsed_s": 1.25,
+                    "last_train_episodes": 256,
+                    "last_train_best_val": 1234567.0,
+                    "last_fallback_reasons": [],
+                    "pretrain_status": None,
+                }
+
+        class _FakeAgent:
+            def __init__(self):
+                self.battle_planner = _FakePlanner()
+
+        class _FakeDB:
+            def close(self):
+                pass
+
+        class _FakeRunner:
+            _csv_file_handle = None
+            loadout_scanner = None
+
+            def __init__(self):
+                self.agent = _FakeAgent()
+                self.db = _FakeDB()
+                self.stopped = False
+
+            def run_loop(self, **kwargs):
+                return []
+
+            def stop(self):
+                self.stopped = True
+
+        def _fake_build_local_hif_runner(**kwargs):
+            captured_start_kwargs.update(kwargs)
+            return _FakeRunner()
+
+        monkeypatch.setattr(hif_session, "build_local_hif_runner", _fake_build_local_hif_runner)
+
+        c_st, _ = _post_json(f"{base_url}/api/hif/config", {"ppo_backend": "python"})
+        assert c_st == 200
+
+        s_st, s_res = _post_json(f"{base_url}/api/hif/start", {})
+        assert s_st == 200 and s_res["ok"] is True
+
+        deadline = time.perf_counter() + 5.0
+        while time.perf_counter() < deadline:
+            _, _, poll_raw = _get_bytes(f"{base_url}/api/hif/state")
+            poll_st = json.loads(poll_raw.decode("utf-8"))
+            if not poll_st.get("running"):
+                break
+            time.sleep(0.05)
+
+        assert captured_start_kwargs.get("ppo_backend") == "python"
+        _, _, final_raw = _get_bytes(f"{base_url}/api/hif/state")
+        final_st = json.loads(final_raw.decode("utf-8"))
+        assert final_st["running"] is False
+        eng = final_st["ppo_engine"]
+        _assert_ppo_engine_contract(eng, "python")
+        assert eng["last_train_backend"] == "python"
+        assert eng["last_train_elapsed_s"] == 1.25
+        assert eng["last_train_episodes"] == 256
+        assert eng["last_train_best_val"] == 1234567.0
+    finally:
+        with manager.hif.lock:
+            manager.hif.run_config["ppo_backend"] = orig_backend
+            manager.hif._last_ppo_engine_snapshot = None
+
+
+def test_server_config_and_state_ppo_backend_api_and_planner_rebuild(web_server):
+    """Verify /api/config, /api/state ppo_backend round-trip, HTTP 400 validation, and LiveBattlePlanner rebuild."""
+    base_url, manager = web_server
+    prev_active_id = manager.active_id
+
+    c_st, c_res = _post_json(f"{base_url}/api/instance/create", {"name": "PPO Backend Verify", "plan": "logic"})
+    assert c_st == 200 and c_res["ok"] is True
+    inst_id = c_res["id"]
+
+    try:
+        # 1) GET /api/config & GET /api/state expose default ppo_backend="auto" & ppo_engine
+        g_st, _, g_raw = _get_bytes(f"{base_url}/api/config?instance_id={inst_id}")
+        assert g_st == 200
+        g_data = json.loads(g_raw.decode("utf-8"))
+        assert g_data["config"]["ppo_backend"] == "auto"
+        _assert_ppo_engine_contract(g_data["ppo_engine"], "auto")
+
+        s_st, _, s_raw = _get_bytes(f"{base_url}/api/state")
+        assert s_st == 200
+        s_data = json.loads(s_raw.decode("utf-8"))
+        assert s_data["active_id"] == inst_id
+        assert s_data["active"]["config"]["ppo_backend"] == "auto"
+        _assert_ppo_engine_contract(s_data["active"]["ppo_engine"], "auto")
+        assert s_data["ppo_engine"] == s_data["active"]["ppo_engine"]
+
+        # Unknown instance_id on GET /api/config -> HTTP 404
+        with pytest.raises(urllib.error.HTTPError) as nf_exc:
+            _get_bytes(f"{base_url}/api/config?instance_id=does-not-exist")
+        assert nf_exc.value.code == 404
+
+        # 2) Switch to hybrid + rust, build runner, verify planner config & sig
+        p_st, p_res = _post_json(
+            f"{base_url}/api/config",
+            {"instance_id": inst_id, "engine_mode": "hybrid", "ppo_episodes": 128, "ismcts_sims": 8, "ppo_backend": "rust"},
+        )
+        assert p_st == 200 and p_res["ok"] is True
+        assert p_res["config"]["engine_mode"] == "hybrid"
+        assert p_res["config"]["ppo_backend"] == "rust"
+        _assert_ppo_engine_contract(p_res["ppo_engine"], "rust")
+
+        inst = manager.get_instance(inst_id)
+        with inst.lock:
+            inst.ensure_runner()
+            planner_rust = inst._agent.battle_planner
+            assert planner_rust.cfg.ppo_backend == "rust"
+            assert inst._agent_sig[-1] == "rust"
+
+        # 3) Switching ppo_backend -> "python" invalidates old agent & rebuilds LiveBattlePlanner
+        p2_st, p2_res = _post_json(f"{base_url}/api/config", {"instance_id": inst_id, "ppo_backend": "python"})
+        assert p2_st == 200 and p2_res["ok"] is True
+        assert p2_res["config"]["ppo_backend"] == "python"
+        _assert_ppo_engine_contract(p2_res["ppo_engine"], "python")
+
+        with inst.lock:
+            assert inst._agent is None, "Changing ppo_backend must invalidate cached hybrid agent immediately"
+            inst.ensure_runner()
+            planner_py = inst._agent.battle_planner
+            assert planner_py is not planner_rust
+            assert planner_py.cfg.ppo_backend == "python"
+            assert inst._agent_sig[-1] == "python"
+
+        # GET /api/config & GET /api/state reflect rebuilt planner status
+        _, _, g2_raw = _get_bytes(f"{base_url}/api/config?instance_id={inst_id}")
+        g2_data = json.loads(g2_raw.decode("utf-8"))
+        assert g2_data["config"]["ppo_backend"] == "python"
+        _assert_ppo_engine_contract(g2_data["ppo_engine"], "python")
+
+        _, _, s2_raw = _get_bytes(f"{base_url}/api/state")
+        s2_data = json.loads(s2_raw.decode("utf-8"))
+        assert s2_data["active"]["config"]["ppo_backend"] == "python"
+        assert s2_data["ppo_engine"]["configured_backend"] == "python"
+
+        # 4) Switching back to "auto" rebuilds planner again
+        p3_st, p3_res = _post_json(f"{base_url}/api/config", {"instance_id": inst_id, "ppo_backend": "auto"})
+        assert p3_st == 200 and p3_res["config"]["ppo_backend"] == "auto"
+        with inst.lock:
+            inst.ensure_runner()
+            planner_auto = inst._agent.battle_planner
+            assert planner_auto is not planner_py
+            assert planner_auto.cfg.ppo_backend == "auto"
+            assert inst._agent_sig[-1] == "auto"
+
+        # 5) Invalid ppo_backend rejected with HTTP 400
+        with pytest.raises(urllib.error.HTTPError) as bad_exc:
+            _post_json(f"{base_url}/api/config", {"instance_id": inst_id, "ppo_backend": "invalid_mode"})
+        assert bad_exc.value.code == 400
+        err_json = json.loads(bad_exc.value.read().decode("utf-8"))
+        assert err_json.get("ok") is False
+        assert "ppo_backend" in str(err_json.get("error") or "")
+    finally:
+        inst = manager.get_instance(inst_id)
+        with inst.lock:
+            if inst._agent is not None and hasattr(inst._agent, "close"):
+                inst._agent.close()
+        _post_json(f"{base_url}/api/instance/select", {"instance_id": prev_active_id})
+
+
+def test_webui_frontend_ppo_backend_dom_js_css_and_api_contract(web_server):
+    """Verify index.html DOM IDs/options, hif_workbench.js & app.js 1:1 API field parity, styles.css, and JS syntax."""
+    base_url, _ = web_server
+
+    h_st, _, h_raw = _get_bytes(f"{base_url}/")
+    assert h_st == 200
+    html_text = h_raw.decode("utf-8")
+
+    class _SelectAndBadgeParser(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self._cur_select_id = None
+            self.select_attrs = {}
+            self.select_options = {}
+            self.elements_by_id = {}
+
+        def handle_starttag(self, tag, attrs):
+            attr_map = dict(attrs)
+            el_id = attr_map.get("id")
+            if el_id:
+                self.elements_by_id[el_id] = (tag, attr_map)
+            if tag == "select" and el_id:
+                self._cur_select_id = el_id
+                self.select_attrs[el_id] = attr_map
+                self.select_options[el_id] = []
+            elif tag == "option" and self._cur_select_id:
+                self.select_options[self._cur_select_id].append(attr_map.get("value"))
+
+        def handle_endtag(self, tag):
+            if tag == "select":
+                self._cur_select_id = None
+
+    parser = _SelectAndBadgeParser()
+    parser.feed(html_text)
+
+    # Both H.I.F Workbench and General Settings dropdowns & status badges exist with exact options
+    for sel_id, badge_id in (
+        ("hif-ppo-backend", "hif-ppo-backend-status"),
+        ("set-ppo-backend", "set-ppo-backend-status"),
+    ):
+        assert sel_id in parser.select_options, f"Missing <select id={sel_id!r}> in index.html"
+        assert parser.select_attrs[sel_id].get("name") == "ppo_backend"
+        assert parser.select_options[sel_id] == ["auto", "rust", "python"], (
+            f"Unexpected options for #{sel_id}: {parser.select_options[sel_id]}"
+        )
+        assert badge_id in parser.elements_by_id, f"Missing status badge #{badge_id} in index.html"
+        b_tag, b_attrs = parser.elements_by_id[badge_id]
+        assert b_tag == "span"
+        assert "ppo-status-pill" in (b_attrs.get("class") or "")
+
+    # Inspect hif_workbench.js, app.js, and styles.css against frozen API contract (#43)
+    w_st, _, w_raw = _get_bytes(f"{base_url}/static/hif_workbench.js")
+    a_st, _, a_raw = _get_bytes(f"{base_url}/static/app.js")
+    c_st, _, c_raw = _get_bytes(f"{base_url}/static/styles.css")
+    assert w_st == 200 and a_st == 200 and c_st == 200
+
+    wb_js = w_raw.decode("utf-8")
+    app_js = a_raw.decode("utf-8")
+    css_text = c_raw.decode("utf-8")
+
+    # Every ppo_engine contract key must be wired in renderPpoEngineStatus (hif_workbench.js)
+    for contract_field in (
+        "configured_backend",
+        "rust_available",
+        "rust_import_error",
+        "last_train_backend",
+        "last_train_elapsed_s",
+        "last_train_episodes",
+        "last_train_best_val",
+        "last_fallback_reasons",
+        "pretrain_status",
+    ):
+        assert contract_field in wb_js, f"Missing API contract field {contract_field!r} in hif_workbench.js"
+
+    for token in (
+        "export const PPO_BACKEND_LABELS",
+        "export function renderPpoEngineStatus",
+        "hif-ppo-backend",
+        "hif-ppo-backend-status",
+        "rc.ppo_backend",
+        "st.ppo_engine",
+        "ppo_backend:",
+        "Rust 就绪",
+        "Rust 未安装",
+        "disk_cache",
+        "(回退)",
+    ):
+        assert token in wb_js, f"Missing expected wiring token {token!r} in hif_workbench.js"
+
+    for token in (
+        "PPO_BACKEND_LABELS",
+        "renderPpoEngineStatus",
+        "set-ppo-backend",
+        "set-ppo-backend-status",
+        "cfg.ppo_backend",
+        "active.ppo_engine",
+        "full.ppo_engine",
+        "/api/config",
+        "ppo_backend:",
+        "res.ppo_engine",
+    ):
+        assert token in app_js, f"Missing expected wiring token {token!r} in app.js"
+
+    for css_cls in (
+        ".settings-grid--engine",
+        ".ppo-label-row",
+        ".ppo-status-pill",
+        ".ppo-status-pill--ok",
+        ".ppo-status-pill--warn",
+        ".ppo-status-pill--danger",
+        ".ppo-status-pill--muted",
+    ):
+        assert css_cls in css_text, f"Missing CSS rule {css_cls!r} in styles.css"
+
+    # Optional Node.js syntax check when node is installed in the environment
+    node_bin = shutil.which("node")
+    if node_bin:
+        static_dir = Path("demo/web/static")
+        for js_name in ("hif_workbench.js", "app.js"):
+            proc = subprocess.run(
+                [node_bin, "--check", str(static_dir / js_name)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert proc.returncode == 0, f"node --check failed on {js_name}: {proc.stderr}"
+
+    assert not Path("demo/state").exists()
 
 
 

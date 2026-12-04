@@ -46,6 +46,11 @@ from demo.maa_bridge.mumu_ipc_controller import (
 )
 from demo.maa_bridge.runner import StepResult
 from demo.run_hif_local import build_local_hif_runner
+from demo.sim.live_battle_planner import (
+    VALID_PPO_BACKENDS,
+    get_default_ppo_backend_status,
+    normalize_ppo_backend,
+)
 from demo.vision.loadout_scanner import KNOWN_P_ITEM_DEFS
 
 logger = logging.getLogger(__name__)
@@ -318,6 +323,7 @@ class HifWorkbenchSession:
             "max_steps": 450,
             "delay": 0.5,
             "ppo_episodes": 2000,
+            "ppo_backend": "auto",  # 'auto' | 'rust' | 'python'
             "ismcts_sims": 64,
             "stop_on_home_return": True,
             "async_pretrain_after_shop": True,
@@ -341,6 +347,7 @@ class HifWorkbenchSession:
         self._stop_event = threading.Event()
         self._worker_thread: Optional[threading.Thread] = None
         self._active_runner: Optional[Any] = None
+        self._last_ppo_engine_snapshot: Optional[Dict[str, Any]] = None
         self.step_count: int = 0
         self.frame_seq: int = 0
         self._frame_png_bytes, self.frame_width, self.frame_height = _default_placeholder_png()
@@ -763,6 +770,11 @@ class HifWorkbenchSession:
                 self.run_config["delay"] = max(0.0, min(10.0, float(payload["delay"])))
             if "ppo_episodes" in payload and payload["ppo_episodes"] is not None:
                 self.run_config["ppo_episodes"] = max(100, min(10000, int(payload["ppo_episodes"])))
+            if "ppo_backend" in payload and payload["ppo_backend"] is not None:
+                pb = str(payload["ppo_backend"]).strip().lower()
+                if pb not in VALID_PPO_BACKENDS:
+                    raise ValueError(f"Invalid ppo_backend: {pb!r} (expected one of {VALID_PPO_BACKENDS})")
+                self.run_config["ppo_backend"] = pb
             if "ismcts_sims" in payload and payload["ismcts_sims"] is not None:
                 self.run_config["ismcts_sims"] = max(8, min(512, int(payload["ismcts_sims"])))
             if "stop_on_home_return" in payload and payload["stop_on_home_return"] is not None:
@@ -781,7 +793,7 @@ class HifWorkbenchSession:
             )
             self.add_log(
                 "info",
-                f"已更新 H.I.F 运行配置 (loadout={self.loadout_mode}, input={ctrl_desc})",
+                f"已更新 H.I.F 运行配置 (loadout={self.loadout_mode}, ppo={self.run_config['ppo_backend']}, input={ctrl_desc})",
             )
         self._broadcast("hif_state", {"ts": time.time()})
         return {"ok": True, "state": self.get_state()}
@@ -1328,6 +1340,7 @@ class HifWorkbenchSession:
                     p_idol_id=p_idol_id,
                     loadout_mode=loadout_mode,
                     ppo_episodes=int(cfg["ppo_episodes"]),
+                    ppo_backend=normalize_ppo_backend(cfg.get("ppo_backend", "auto")),
                     ismcts_sims=int(cfg["ismcts_sims"]),
                     async_pretrain_after_shop=bool(cfg.get("async_pretrain_after_shop", True)),
                     initial_loadout_dict=loadout_dict,
@@ -1353,6 +1366,14 @@ class HifWorkbenchSession:
                 self.add_log("error", f"H.I.F 自动化异常中止: {exc}")
             finally:
                 if runner is not None:
+                    try:
+                        bp = getattr(getattr(runner, "agent", None), "battle_planner", None)
+                        if bp is not None and hasattr(bp, "get_ppo_backend_status"):
+                            snap = bp.get_ppo_backend_status()
+                            with self.lock:
+                                self._last_ppo_engine_snapshot = dict(snap)
+                    except Exception:
+                        pass
                     try:
                         runner.stop()
                     except Exception:
@@ -1403,6 +1424,36 @@ class HifWorkbenchSession:
             self.add_log("info", "已请求停止 H.I.F 自动化")
         self._broadcast("hif_state", {"ts": time.time()})
         return {"ok": True}
+
+    def get_ppo_engine_status(self) -> Dict[str, Any]:
+        """Return live PPO engine availability, configured backend, and last training stats."""
+        with self.lock:
+            configured = normalize_ppo_backend(self.run_config.get("ppo_backend", "auto"))
+            runner = self._active_runner
+            last_snap = dict(self._last_ppo_engine_snapshot) if self._last_ppo_engine_snapshot else None
+
+        if runner is not None:
+            bp = getattr(getattr(runner, "agent", None), "battle_planner", None)
+            if bp is not None and hasattr(bp, "get_ppo_backend_status"):
+                try:
+                    st = bp.get_ppo_backend_status()
+                    st["configured_backend"] = configured
+                    return st
+                except Exception:
+                    pass
+
+        base = get_default_ppo_backend_status(configured)
+        if last_snap:
+            for k in (
+                "last_train_backend",
+                "last_train_elapsed_s",
+                "last_train_episodes",
+                "last_train_best_val",
+                "last_fallback_reasons",
+            ):
+                if last_snap.get(k) is not None:
+                    base[k] = list(last_snap[k]) if k == "last_fallback_reasons" else last_snap[k]
+        return base
 
     def get_state(self) -> Dict[str, Any]:
         with self.lock:
@@ -1463,6 +1514,7 @@ class HifWorkbenchSession:
                 "p_idol": p_idol_info,
                 "loadout_mode": self.loadout_mode,
                 "run_config": dict(self.run_config),
+                "ppo_engine": self.get_ppo_engine_status(),
                 "idol_stats": dict(self.idol_stats),
                 "deck_ids": list(self.deck_ids),
                 "deck_cards": deck_entries,

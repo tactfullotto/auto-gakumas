@@ -19,7 +19,11 @@ from demo.core.hif_catalog import ProducePreferences
 from demo.maa_bridge.adb_controller import AdbConfig, AdbController
 from demo.maa_bridge.mumu_ipc_controller import MuMuIpcConfig, MuMuIpcController
 from demo.maa_bridge.runner import GakumasRunner, StepResult
-from demo.sim.live_battle_planner import LiveBattlePlannerConfig
+from demo.sim.live_battle_planner import (
+    LiveBattlePlannerConfig,
+    VALID_PPO_BACKENDS,
+    normalize_ppo_backend,
+)
 from demo.vision.loadout_scanner import HifLoadoutScanner
 
 
@@ -44,6 +48,7 @@ def build_local_hif_runner(
     p_idol_id: Optional[int] = None,
     loadout_mode: str = "auto",  # 'auto' | 'manual' | 'hybrid'
     ppo_episodes: int = 2000,
+    ppo_backend: str = "auto",  # 'auto' | 'rust' | 'python'
     ismcts_sims: int = 64,
     async_pretrain_after_shop: bool = True,
     initial_library: Optional[str] = None,
@@ -129,6 +134,7 @@ def build_local_hif_runner(
         db=db,
         planner_cfg=LiveBattlePlannerConfig(
             ppo_episodes=ppo_episodes,
+            ppo_backend=normalize_ppo_backend(ppo_backend),
             ismcts_simulations=ismcts_sims,
             async_pretrain_after_shop=bool(async_pretrain_after_shop),
         ),
@@ -413,6 +419,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--max-steps", type=int, default=400, help="Maximum loop steps")
     parser.add_argument("--delay", type=float, default=0.5, help="Delay between steps in seconds")
     parser.add_argument("--ppo-episodes", type=int, default=2000, help="PPO training episodes per battle")
+    parser.add_argument(
+        "--ppo-backend",
+        default="auto",
+        choices=VALID_PPO_BACKENDS,
+        help="PPO training engine: auto (Rust preferred w/ Python fallback), rust (forced Rust), or python (pure NumPy)",
+    )
     parser.add_argument("--ismcts-sims", type=int, default=64, help="SO-ISMCTS simulations per battle decision")
     parser.add_argument("--no-async-pretrain", action="store_true", help="Disable post-shop background subprocess PPO pretraining")
     parser.add_argument("--initial-library", default=None, help="Optional initial produce library or Web config JSON")
@@ -441,6 +453,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         scenario_id=args.scenario,
         loadout_mode=args.loadout_mode,
         ppo_episodes=args.ppo_episodes,
+        ppo_backend=args.ppo_backend,
         ismcts_sims=args.ismcts_sims,
         async_pretrain_after_shop=(not args.no_async_pretrain),
         initial_library=args.initial_library,

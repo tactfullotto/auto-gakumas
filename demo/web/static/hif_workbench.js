@@ -348,6 +348,133 @@ const CONTROLLER_MODE_BADGE = {
   adb: "ADB",
 };
 
+export const PPO_BACKEND_LABELS = {
+  auto: "自动 (Rust 优先 / 自动回退)",
+  rust: "Rust 多线程 (强制)",
+  python: "Python (NumPy 纯CPU)",
+};
+
+const TRAIN_BACKEND_SHORT = {
+  rust: "Rust",
+  python: "Python",
+  disk_cache: "磁盘缓存",
+};
+
+export function renderPpoEngineStatus(el, engineStatus, fallbackConfigured = "auto") {
+  if (!el) return;
+  if (!engineStatus || typeof engineStatus !== "object") {
+    el.textContent = "检测中…";
+    el.className = "ppo-status-pill ppo-status-pill--muted";
+    el.title = "正在获取 PPO 训练引擎状态";
+    delete el.dataset.rustAvailable;
+    delete el.dataset.configuredBackend;
+    return;
+  }
+
+  const configured = String(engineStatus.configured_backend || fallbackConfigured || "auto");
+  const rustAvailable = Boolean(engineStatus.rust_available);
+  const rustImportError = engineStatus.rust_import_error ? String(engineStatus.rust_import_error) : "";
+  const lastBackend = engineStatus.last_train_backend ? String(engineStatus.last_train_backend) : null;
+  const lastElapsed = engineStatus.last_train_elapsed_s;
+  const lastEpisodes = engineStatus.last_train_episodes;
+  const lastBestVal = engineStatus.last_train_best_val;
+  const fallbackReasons = Array.isArray(engineStatus.last_fallback_reasons)
+    ? engineStatus.last_fallback_reasons.filter(Boolean).map(String)
+    : [];
+  const pretrainStatus = engineStatus.pretrain_status ?? null;
+
+  const formatElapsed = (sec) => {
+    if (typeof sec !== "number" || !Number.isFinite(sec)) return "";
+    return ` ${sec.toFixed(sec >= 10 ? 1 : 2)}s`;
+  };
+
+  let text = rustAvailable ? "Rust 就绪" : "Rust 未安装";
+  const fellBack = lastBackend === "python" && fallbackReasons.length > 0;
+  let pretrainFailed = false;
+
+  if (lastBackend) {
+    const bLabel = TRAIN_BACKEND_SHORT[lastBackend] || lastBackend;
+    const elapsedStr = formatElapsed(lastElapsed);
+    text += ` · 上次 ${bLabel}${elapsedStr}${fellBack ? " (回退)" : ""}`;
+  } else if (pretrainStatus) {
+    if (typeof pretrainStatus === "string") {
+      if (pretrainStatus === "running") {
+        text += " · 预训练中";
+      } else if (pretrainStatus === "failed" || pretrainStatus === "error") {
+        text += " · 预训练异常";
+        pretrainFailed = true;
+      }
+    } else if (typeof pretrainStatus === "object") {
+      const psState = String(pretrainStatus.status || pretrainStatus.state || "");
+      if (pretrainStatus.error || pretrainStatus.ok === false || psState === "failed" || psState === "error") {
+        text += " · 预训练异常";
+        pretrainFailed = true;
+      } else if (pretrainStatus.running || psState === "running") {
+        text += " · 预训练中";
+      } else if (pretrainStatus.backend) {
+        const pbLabel = TRAIN_BACKEND_SHORT[pretrainStatus.backend] || String(pretrainStatus.backend);
+        text += ` · 预训练 ${pbLabel}${formatElapsed(pretrainStatus.elapsed_s)}`;
+      }
+    }
+  }
+
+  let variant = "ppo-status-pill--ok";
+  if (configured === "rust" && !rustAvailable) {
+    variant = "ppo-status-pill--danger";
+  } else if (!rustAvailable || fellBack || pretrainFailed) {
+    variant = "ppo-status-pill--warn";
+  }
+
+  const tooltipLines = [
+    `已选引擎: ${PPO_BACKEND_LABELS[configured] || configured}`,
+    `Rust 扩展 (gakumas_sim_rs): ${rustAvailable ? "已安装就绪" : "未安装 / 不可用"}`,
+  ];
+  if (!rustAvailable && rustImportError) {
+    tooltipLines.push(`不可用原因: ${rustImportError}`);
+  }
+  if (lastBackend) {
+    const bLabel = TRAIN_BACKEND_SHORT[lastBackend] || lastBackend;
+    tooltipLines.push(`上次训练后端: ${bLabel}${formatElapsed(lastElapsed)}`);
+    if (typeof lastEpisodes === "number" && Number.isFinite(lastEpisodes)) {
+      tooltipLines.push(`上次训练轮数: ${lastEpisodes}`);
+    }
+    if (typeof lastBestVal === "number" && Number.isFinite(lastBestVal)) {
+      tooltipLines.push(`上次最佳评估分: ${Math.round(lastBestVal).toLocaleString()}`);
+    }
+  }
+  if (fallbackReasons.length > 0) {
+    tooltipLines.push(`回退 Python 原因: ${fallbackReasons.join("; ")}`);
+  }
+  if (pretrainStatus) {
+    if (typeof pretrainStatus === "string") {
+      tooltipLines.push(`异步预训练状态: ${pretrainStatus}`);
+    } else if (typeof pretrainStatus === "object") {
+      const parts = [];
+      if (pretrainStatus.status || pretrainStatus.state) {
+        parts.push(String(pretrainStatus.status || pretrainStatus.state));
+      }
+      if (pretrainStatus.backend) {
+        parts.push(`backend=${pretrainStatus.backend}`);
+      }
+      if (typeof pretrainStatus.elapsed_s === "number" && Number.isFinite(pretrainStatus.elapsed_s)) {
+        parts.push(`${pretrainStatus.elapsed_s.toFixed(2)}s`);
+      }
+      if (pretrainStatus.error) {
+        parts.push(`错误: ${pretrainStatus.error}`);
+      }
+      if (parts.length > 0) {
+        tooltipLines.push(`异步预训练: ${parts.join(" · ")}`);
+      }
+    }
+  }
+
+  el.textContent = text;
+  el.className = `ppo-status-pill ${variant}`;
+  el.title = tooltipLines.join("\n");
+  el.dataset.rustAvailable = String(rustAvailable);
+  el.dataset.configuredBackend = configured;
+}
+
 function syncControllerModePanels(mode) {
   const cm = mode === "adb" ? "adb" : "mumu_ipc";
   const mumuBox = byId("hif-mumu-ipc-fields");
@@ -393,7 +520,9 @@ function renderRunTab() {
   setVal("hif-max-steps", rc.max_steps || 450);
   setVal("hif-delay", rc.delay ?? 0.5);
   setVal("hif-ppo-episodes", rc.ppo_episodes || 2000);
+  setVal("hif-ppo-backend", rc.ppo_backend || "auto");
   setVal("hif-ismcts-sims", rc.ismcts_sims || 64);
+  renderPpoEngineStatus(byId("hif-ppo-backend-status"), st.ppo_engine, rc.ppo_backend || "auto");
   setVal("hif-library-out", rc.library_out || "");
   setVal("hif-csv-out", rc.csv_out || "");
   setVal("hif-debug-dir", rc.debug_dir || "");
@@ -1685,6 +1814,7 @@ async function saveRunConfig() {
     max_steps: Number(byId("hif-max-steps")?.value || 450),
     delay: Number(byId("hif-delay")?.value ?? 0.5),
     ppo_episodes: Number(byId("hif-ppo-episodes")?.value || 2000),
+    ppo_backend: byId("hif-ppo-backend")?.value || "auto",
     ismcts_sims: Number(byId("hif-ismcts-sims")?.value || 64),
     stop_on_home_return: Boolean(byId("hif-stop-home")?.checked ?? true),
     async_pretrain_after_shop: Boolean(byId("hif-async-pretrain")?.checked ?? true),
@@ -1907,6 +2037,17 @@ function bindHifEvents() {
       }
     });
   }
+
+  byId("hif-ppo-backend")?.addEventListener("change", async (e) => {
+    const val = e.target.value || "auto";
+    try {
+      await saveRunConfig();
+      hifState.ctx.showToast(`PPO 训练后端已切换为 ${PPO_BACKEND_LABELS[val] || val}`);
+    } catch (err) {
+      hifState.ctx.showToast(`切换 PPO 后端失败: ${err.message}`);
+      await refreshHifState();
+    }
+  });
 
   byId("btn-hif-save-config")?.addEventListener("click", async () => {
     try {

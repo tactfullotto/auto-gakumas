@@ -49,7 +49,12 @@ from demo.schemas import (
     LegalAction,
     ScreenObservation,
 )
-from demo.sim.live_battle_planner import LiveBattlePlannerConfig
+from demo.sim.live_battle_planner import (
+    LiveBattlePlannerConfig,
+    VALID_PPO_BACKENDS,
+    get_default_ppo_backend_status,
+    normalize_ppo_backend,
+)
 from demo.vision.mock_generator import MockFrameGenerator
 from demo.vision.recognizer import recognize_screen
 from demo.web.hif_session import HifWorkbenchSession
@@ -122,6 +127,7 @@ class InstanceConfig:
     win32_title: str = "学园偶像大师"
     engine_mode: str = "heuristic"  # 'heuristic' | 'hybrid'
     ppo_episodes: int = 400
+    ppo_backend: str = "auto"  # 'auto' | 'rust' | 'python'
     ismcts_sims: int = 32
     tasks_enabled: Dict[str, bool] = field(
         default_factory=lambda: {
@@ -155,6 +161,7 @@ class InstanceConfig:
             "win32_title": self.win32_title,
             "engine_mode": self.engine_mode,
             "ppo_episodes": self.ppo_episodes,
+            "ppo_backend": normalize_ppo_backend(self.ppo_backend),
             "ismcts_sims": self.ismcts_sims,
             "offline_only": True,
             "tasks_enabled": dict(self.tasks_enabled),
@@ -219,16 +226,30 @@ class InstanceSession:
 
     def _build_local_agent(self) -> Tuple[Any, Tuple[Any, ...]]:
         if self.config.engine_mode == "hybrid":
+            pb = normalize_ppo_backend(self.config.ppo_backend)
             agent = LocalHybridDecisionAgent(
                 db=self.db,
                 planner_cfg=LiveBattlePlannerConfig(
                     ppo_episodes=int(self.config.ppo_episodes),
+                    ppo_backend=pb,
                     ismcts_simulations=int(self.config.ismcts_sims),
                 ),
             )
-            sig = ("hybrid", int(self.config.ppo_episodes), int(self.config.ismcts_sims))
+            sig = ("hybrid", int(self.config.ppo_episodes), int(self.config.ismcts_sims), pb)
             return agent, sig
         return LocalDecisionAgent(), ("heuristic",)
+
+    def get_ppo_engine_status(self) -> Dict[str, Any]:
+        pb = normalize_ppo_backend(self.config.ppo_backend)
+        bp = getattr(self._agent, "battle_planner", None) if self._agent is not None else None
+        if bp is not None and hasattr(bp, "get_ppo_backend_status"):
+            try:
+                st = bp.get_ppo_backend_status()
+                st["configured_backend"] = pb
+                return st
+            except Exception:
+                pass
+        return get_default_ppo_backend_status(pb)
 
     def _checkpoint_file(self) -> Optional[Path]:
         # Web UI runs keep state in-memory so demo/state/ is never created on disk.
@@ -376,11 +397,21 @@ class InstanceSession:
                         f"({self.config.adb_host}:{self.config.adb_port})"
                     )
         want_sig = (
-            ("hybrid", int(self.config.ppo_episodes), int(self.config.ismcts_sims))
+            (
+                "hybrid",
+                int(self.config.ppo_episodes),
+                int(self.config.ismcts_sims),
+                normalize_ppo_backend(self.config.ppo_backend),
+            )
             if self.config.engine_mode == "hybrid"
             else ("heuristic",)
         )
         if self._agent is None or self._agent_sig != want_sig:
+            if self._agent is not None and hasattr(self._agent, "close"):
+                try:
+                    self._agent.close()
+                except Exception:
+                    pass
             self._agent, self._agent_sig = self._build_local_agent()
             self._runner = None
 
@@ -606,6 +637,7 @@ class InstanceSession:
                 "frame_source": self.frame_source,
                 "frame_meta": {"width": self.frame_width, "height": self.frame_height},
                 "config": self.config.to_public_dict(),
+                "ppo_engine": self.get_ppo_engine_status(),
                 "scenario_roadmap": {
                     "scenario_id": spec.scenario_id,
                     "name": spec.name,
@@ -745,11 +777,13 @@ class WebSessionManager:
                         "latency_ms": round(dec.latency_ms, 1) if dec else 0.0,
                     }
                 )
+        active_summary = active.to_summary_dict()
         return {
             "active_id": self.active_id,
             "instances": tabs,
             "monitors": monitors,
-            "active": active.to_summary_dict(),
+            "active": active_summary,
+            "ppo_engine": active_summary["ppo_engine"],
         }
 
     def select_instance(self, instance_id: str) -> Dict[str, Any]:
@@ -786,10 +820,11 @@ class WebSessionManager:
             "scenario_id": ("hajime_regular", "hajime_pro", "hajime_master", "nia_master", "hif_honsen"),
             "scenario_preset": ("hajime_regular", "sequence", "battle_turn", "produce_schedule", "card_reward", "shop", "popup"),
             "engine_mode": ("heuristic", "hybrid"),
+            "ppo_backend": VALID_PPO_BACKENDS,
         }
         for ek, allowed in valid_enums.items():
             if ek in payload and payload[ek] is not None:
-                val = str(payload[ek]).strip()
+                val = str(payload[ek]).strip().lower() if ek == "ppo_backend" else str(payload[ek]).strip()
                 if val not in allowed:
                     raise ValueError(f"Invalid {ek}: {val!r} (expected one of {allowed})")
 
@@ -822,13 +857,27 @@ class WebSessionManager:
         rebuild_needed = False
         with inst.lock:
             cfg = inst.config
-            for key in ("mode", "plan", "scenario_id", "scenario_preset", "adb_host", "adb_root_pwd", "mumu_path", "win32_title", "engine_mode"):
+            for key in ("mode", "plan", "scenario_id", "scenario_preset", "adb_host", "adb_root_pwd", "mumu_path", "win32_title", "engine_mode", "ppo_backend"):
                 if key in payload and payload[key] is not None:
-                    val = str(payload[key]).strip() if key != "win32_title" else str(payload[key])
+                    if key == "win32_title":
+                        val = str(payload[key])
+                    elif key == "ppo_backend":
+                        val = str(payload[key]).strip().lower()
+                    else:
+                        val = str(payload[key]).strip()
                     if getattr(cfg, key) != val:
                         setattr(cfg, key, val)
                         if key in ("mode", "plan", "scenario_id", "scenario_preset", "adb_host", "adb_root_pwd", "mumu_path", "win32_title"):
                             rebuild_needed = True
+                        elif key in ("engine_mode", "ppo_backend"):
+                            if inst._agent is not None and hasattr(inst._agent, "close"):
+                                try:
+                                    inst._agent.close()
+                                except Exception:
+                                    pass
+                            inst._agent = None
+                            inst._agent_sig = None
+                            inst._runner = None
             if mumu_idx_val is not None and cfg.mumu_instance_index != mumu_idx_val:
                 cfg.mumu_instance_index = mumu_idx_val
                 rebuild_needed = True
@@ -890,8 +939,11 @@ class WebSessionManager:
                 if cfg.mode == "mock":
                     inst.capture_preview()
 
+        with inst.lock:
+            out_cfg = inst.config.to_public_dict()
+            out_engine = inst.get_ppo_engine_status()
         self.broadcast("state")
-        return {"ok": True}
+        return {"ok": True, "config": out_cfg, "ppo_engine": out_engine}
 
     def inject_scenario(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         inst = self.get_instance(payload.get("instance_id"))
@@ -991,16 +1043,22 @@ class WebSessionManager:
         thread = threading.Thread(target=_worker, name=f"gakumas-loop-{inst.id}", daemon=True)
         inst.worker_thread = thread
         thread.start()
+        with inst.lock:
+            out_cfg = inst.config.to_public_dict()
+            out_engine = inst.get_ppo_engine_status()
         self.broadcast("state")
-        return {"ok": True}
+        return {"ok": True, "config": out_cfg, "ppo_engine": out_engine}
 
     def stop_loop(self, instance_id: Optional[str] = None) -> Dict[str, Any]:
         inst = self.get_instance(instance_id)
         with inst.lock:
             inst.stop_event.set()
             inst.running = False
+        with inst.lock:
+            out_cfg = inst.config.to_public_dict()
+            out_engine = inst.get_ppo_engine_status()
         self.broadcast("state")
-        return {"ok": True}
+        return {"ok": True, "config": out_cfg, "ppo_engine": out_engine}
 
     def stop_all(self) -> None:
         self.hif.stop()
@@ -1288,6 +1346,20 @@ class GakumasWebHandler(BaseHTTPRequestHandler):
 
         if path == "/api/state":
             self._send_json(self.manager.get_full_state())
+            return
+
+        if path == "/api/config":
+            inst_id = qs.get("instance_id", [None])[0]
+            try:
+                inst = self.manager.get_instance(inst_id)
+            except KeyError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.NOT_FOUND)
+                return
+            with inst.lock:
+                self._send_json({
+                    "config": inst.config.to_public_dict(),
+                    "ppo_engine": inst.get_ppo_engine_status(),
+                })
             return
 
         if path == "/api/scenarios":

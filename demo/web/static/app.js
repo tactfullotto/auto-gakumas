@@ -1,4 +1,9 @@
-import { initHifWorkbench, refreshHifState } from "./hif_workbench.js";
+import {
+  initHifWorkbench,
+  PPO_BACKEND_LABELS,
+  refreshHifState,
+  renderPpoEngineStatus,
+} from "./hif_workbench.js";
 
 const THEME_STORAGE_KEY = "gakumas-color-scheme";
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -121,6 +126,8 @@ const els = {
   diagAdbResult: document.getElementById("diag-adb-result"),
   setEngineMode: document.getElementById("set-engine-mode"),
   setPpoEpisodes: document.getElementById("set-ppo-episodes"),
+  setPpoBackend: document.getElementById("set-ppo-backend"),
+  setPpoBackendStatus: document.getElementById("set-ppo-backend-status"),
   setIsmctsSims: document.getElementById("set-ismcts-sims"),
   btnSaveEngine: document.getElementById("btn-save-engine"),
   btnDiagEngine: document.getElementById("btn-diag-engine"),
@@ -315,6 +322,9 @@ function switchView(viewName) {
   }
   if (viewName === "monitor" && state.full) {
     renderMonitorGrid(state.full);
+  }
+  if (viewName === "settings") {
+    refreshEngineConfig();
   }
 }
 
@@ -785,6 +795,14 @@ function renderActiveInstance(full) {
   if (els.setPpoEpisodes && document.activeElement !== els.setPpoEpisodes) {
     els.setPpoEpisodes.value = String(cfg.ppo_episodes || 400);
   }
+  if (els.setPpoBackend && document.activeElement !== els.setPpoBackend) {
+    els.setPpoBackend.value = cfg.ppo_backend || "auto";
+  }
+  renderPpoEngineStatus(
+    els.setPpoBackendStatus,
+    active.ppo_engine || full.ppo_engine || null,
+    cfg.ppo_backend || "auto"
+  );
   if (els.setIsmctsSims && document.activeElement !== els.setIsmctsSims) {
     els.setIsmctsSims.value = String(cfg.ismcts_sims || 32);
   }
@@ -927,6 +945,34 @@ async function refreshState() {
     }
   } catch (err) {
     showToast(`状态同步失败: ${err.message}`);
+  }
+}
+
+async function refreshEngineConfig() {
+  try {
+    const activeId = state.full?.active_id;
+    const url = activeId
+      ? `/api/config?instance_id=${encodeURIComponent(activeId)}`
+      : "/api/config";
+    const data = await apiGet(url);
+    const cfg = data?.config || {};
+    if (els.setEngineMode && document.activeElement !== els.setEngineMode && cfg.engine_mode) {
+      els.setEngineMode.value = cfg.engine_mode;
+    }
+    if (els.setPpoEpisodes && document.activeElement !== els.setPpoEpisodes && cfg.ppo_episodes != null) {
+      els.setPpoEpisodes.value = String(cfg.ppo_episodes);
+    }
+    if (els.setPpoBackend && document.activeElement !== els.setPpoBackend) {
+      els.setPpoBackend.value = cfg.ppo_backend || "auto";
+    }
+    if (els.setIsmctsSims && document.activeElement !== els.setIsmctsSims && cfg.ismcts_sims != null) {
+      els.setIsmctsSims.value = String(cfg.ismcts_sims);
+    }
+    if (data && "ppo_engine" in data) {
+      renderPpoEngineStatus(els.setPpoBackendStatus, data.ppo_engine, cfg.ppo_backend || "auto");
+    }
+  } catch (_) {
+    // Non-fatal: /api/state also keeps settings synced.
   }
 }
 
@@ -1334,20 +1380,40 @@ function bindEvents() {
     }
   });
 
+  const saveEngineSettings = async (toastMsg = "本地离线引擎配置已保存") => {
+    const payload = {
+      engine_mode: els.setEngineMode.value,
+      ppo_episodes: Number(els.setPpoEpisodes.value || 400),
+      ppo_backend: els.setPpoBackend ? els.setPpoBackend.value : "auto",
+      ismcts_sims: Number(els.setIsmctsSims.value || 32),
+    };
+    const res = await apiPost("/api/config", payload);
+    if (res && res.ppo_engine) {
+      renderPpoEngineStatus(els.setPpoBackendStatus, res.ppo_engine, payload.ppo_backend);
+    }
+    await refreshState();
+    if (toastMsg) showToast(toastMsg);
+  };
+
   els.btnSaveEngine.addEventListener("click", async () => {
     try {
-      const payload = {
-        engine_mode: els.setEngineMode.value,
-        ppo_episodes: Number(els.setPpoEpisodes.value || 400),
-        ismcts_sims: Number(els.setIsmctsSims.value || 32),
-      };
-      await apiPost("/api/config", payload);
-      await refreshState();
-      showToast("本地离线引擎配置已保存");
+      await saveEngineSettings("本地离线引擎配置已保存");
     } catch (err) {
       showToast(`保存失败: ${err.message}`);
     }
   });
+
+  if (els.setPpoBackend) {
+    els.setPpoBackend.addEventListener("change", async () => {
+      const val = els.setPpoBackend.value || "auto";
+      try {
+        await saveEngineSettings(`PPO 训练后端已切换为 ${PPO_BACKEND_LABELS[val] || val}`);
+      } catch (err) {
+        showToast(`切换 PPO 后端失败: ${err.message}`);
+        await refreshState();
+      }
+    });
+  }
 
   els.btnDiagEngine.addEventListener("click", async () => {
     els.diagEngineResult.textContent = "正在运行本地离线引擎自检...";
@@ -1358,6 +1424,7 @@ function bindEvents() {
         body: JSON.stringify({}),
       }).then((r) => r.json());
       els.diagEngineResult.textContent = res.message;
+      await refreshState();
     } catch (err) {
       els.diagEngineResult.textContent = `自检失败: ${err.message}`;
     }
