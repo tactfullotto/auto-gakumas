@@ -16,6 +16,7 @@ from demo.schemas import DecisionResult, LegalAction, ScreenObservation
 from demo.sim.live_battle_planner import (
     LiveBattlePlanner,
     LiveBattlePlannerConfig,
+    normalize_ismcts_backend,
     normalize_ppo_backend,
 )
 
@@ -145,6 +146,7 @@ class LocalHybridDecisionAgent:
         library_out_path: Optional[Union[str, Path]] = None,
         preferences: Optional[Union[ProducePreferences, Dict[str, Any]]] = None,
         ppo_backend: Optional[str] = None,
+        ismcts_backend: Optional[str] = None,
     ):
         self._owns_db = db is None
         self.db = db or GakumasDB("gakumas_library.db")
@@ -157,6 +159,13 @@ class LocalHybridDecisionAgent:
                 effective_planner_cfg = LiveBattlePlannerConfig(ppo_backend=normalize_ppo_backend(ppo_backend))
             else:
                 effective_planner_cfg.ppo_backend = normalize_ppo_backend(ppo_backend)
+        if ismcts_backend is not None:
+            if effective_planner_cfg is None:
+                effective_planner_cfg = LiveBattlePlannerConfig(
+                    ismcts_backend=normalize_ismcts_backend(ismcts_backend)
+                )
+            else:
+                effective_planner_cfg.ismcts_backend = normalize_ismcts_backend(ismcts_backend)
         self.battle_planner = LiveBattlePlanner(db=self.db, cfg=effective_planner_cfg)
 
         self.preferences: ProducePreferences = ProducePreferences()
@@ -3645,6 +3654,75 @@ class LocalHybridDecisionAgent:
             if not any(fk in str((a.payload or {}).get("name") or a.description) for fk in forbid_tokens)
         ] or legal_actions
 
+        has_ap_drink_tab = any(
+            str((a.payload or {}).get("name") or "") == "APドリンクタブ"
+            or "APドリンクタブ" in str(a.description or "")
+            for a in safe_acts
+        )
+        is_jewel_consume_modal = (
+            ("回復しました" not in raw_l)
+            and (
+                any(k in raw_l for k in ("ジュエルを消費", "ジュエルで回復"))
+                or (
+                    any(k in raw_l for k in ("AP回復", "APが不足", "APを回復", "APドリンク"))
+                    and (
+                        any(k in raw_l for k in ("有償", "無償"))
+                        or ("ジュエル" in raw_l and "APドリンク" not in raw_l and "ドリンク" not in raw_l)
+                    )
+                )
+            )
+        )
+        if is_jewel_consume_modal and not has_ap_drink_tab:
+            cancel_jewel = next(
+                (
+                    a for a in legal_actions
+                    if any(
+                        k in f"{(a.payload or {}).get('name') or ''} {a.description or ''}"
+                        for k in ("キャンセル", "いいえ", "閉じる", "とじる")
+                    )
+                    and not any(
+                        bad in f"{(a.payload or {}).get('name') or ''} {a.description or ''}"
+                        for bad in ("回復する", "回復", "決定", "はい", "OK", "確認")
+                    )
+                ),
+                None,
+            )
+            if cancel_jewel is not None:
+                return DecisionResult(
+                    choice_id=cancel_jewel.choice_id,
+                    reason=f"LocalAgent(popup): Refusing Jewel consumption via {cancel_jewel.description}",
+                    source="local_hybrid",
+                )
+            stop_jewel = next(
+                (
+                    a for a in legal_actions
+                    if "ジュエル消耗停止" in f"{(a.payload or {}).get('name') or ''} {a.description or ''}"
+                ),
+                None,
+            )
+            if stop_jewel is not None:
+                return DecisionResult(
+                    choice_id=stop_jewel.choice_id,
+                    reason="LocalAgent(popup): Stopping safely to avoid Jewel consumption",
+                    source="local_hybrid",
+                )
+            non_confirm_jewel = next(
+                (
+                    a for a in legal_actions
+                    if not any(
+                        bad in f"{(a.payload or {}).get('name') or ''} {a.description or ''}"
+                        for bad in ("回復する", "回復", "決定", "はい", "OK", "確認", "交換", "使う", "使用する")
+                    )
+                ),
+                None,
+            )
+            if non_confirm_jewel is not None:
+                return DecisionResult(
+                    choice_id=non_confirm_jewel.choice_id,
+                    reason=f"LocalAgent(popup): Refusing Jewel confirmation via {non_confirm_jewel.description}",
+                    source="local_hybrid",
+                )
+
         is_retire_or_quit = any(
             k in raw_l for k in ("リタイア", "中断", "あきらめる", "プロデュース終了", "プロデュースを", "データ削除")
         )
@@ -3809,7 +3887,13 @@ class LocalHybridDecisionAgent:
             self._shop_pending_drink_id = None
 
         # In H.I.F retry modal, pick 再挑戦 only when explicitly offered safely
+        pre_produce_tokens: Tuple[str, ...] = ("ホームへ戻る",) if not self._has_entered_produce else ()
         confirm_order = (
+            *pre_produce_tokens,
+            "APドリンクタブ",
+            "APドリンク+",
+            "回復する",
+            "回復",
             "再開する",
             "再開",
             "続きから",
@@ -3842,6 +3926,10 @@ class LocalHybridDecisionAgent:
                 return -10_000
             if nm in ("捨てる", "破棄する", "破棄") or "捨てる" in combined or "破棄" in combined:
                 return -5_000
+            if self._has_entered_produce and (nm == "ホームへ戻る" or "ホームへ戻る" in combined):
+                return -1_000
+            if nm in ("キャンセル", "いいえ"):
+                return 200
             for idx, tok in enumerate(confirm_order):
                 if tok in nm or tok in desc:
                     return 2_000 - idx * 25

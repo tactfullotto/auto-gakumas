@@ -15,19 +15,25 @@ from __future__ import annotations
 
 import importlib
 import json
+import random
 import time
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
+from demo.sim.battle_simulator import BattleResult, HeadlessBattleSimulator
+from demo.sim.ismcts import ISMCTSAgent, ISMCTSConfig
 from demo.sim.maskable_ppo import MaskablePPOConfig, MaskablePPOTrainer, PolicyValueNet
-from demo.sim.rl_env import GakumasBattleEnv
+from demo.sim.rl_env import GakumasActionCodec, GakumasBattleEnv, GakumasFeatureEncoder
 from demo.sim.rust_ir import (
     IR_VERSION,
     check_rust_support,
     compile_env_to_ir_dict,
     compile_env_to_ir_json,
+    compile_sim_to_ir_dict,
     extract_deterministic_reset_args,
+    serialize_ismcts_config,
+    serialize_sim_state_snapshot,
 )
 
 _RUST_MODULE_NAME = "gakumas_sim_rs"
@@ -58,6 +64,12 @@ def get_rust_module(*, force_reload: bool = False) -> Optional[Any]:
 def is_rust_available(*, force_reload: bool = False) -> bool:
     """Return True if the compiled ``gakumas_sim_rs`` extension is importable."""
     return get_rust_module(force_reload=force_reload) is not None
+
+
+def is_rust_ismcts_available(*, force_reload: bool = False) -> bool:
+    """Return True if ``gakumas_sim_rs`` is importable AND exposes ``RustISMCTSSearcher``."""
+    mod = get_rust_module(force_reload=force_reload)
+    return mod is not None and hasattr(mod, "RustISMCTSSearcher")
 
 
 def get_rust_import_error() -> Optional[str]:
@@ -746,20 +758,448 @@ def ppo_forward_backward_parity(
     }
 
 
+_VALID_ISMCTS_BACKENDS: Tuple[str, ...] = ("auto", "rust", "python")
+
+
+def _normalize_agent_backend(backend: str) -> str:
+    s = str(backend or "auto").strip().lower()
+    if s not in _VALID_ISMCTS_BACKENDS:
+        raise ValueError(f"Invalid ismcts_backend: {backend!r} (expected one of {_VALID_ISMCTS_BACKENDS})")
+    return s
+
+
+def _net_weights_signature(net: Optional[PolicyValueNet]) -> Optional[Tuple[Any, ...]]:
+    if net is None:
+        return None
+    w1 = net.params["W1"]
+    bv = net.params["bv"]
+    return (
+        id(net),
+        id(w1),
+        int(w1.size),
+        float(w1.flat[0]) if w1.size else 0.0,
+        float(w1.flat[-1]) if w1.size else 0.0,
+        float(bv.flat[0]) if bv.size else 0.0,
+    )
+
+
+class RustISMCTSAgent:
+    """Drop-in replacement for ``ISMCTSAgent`` backed by ``gakumas_sim_rs.RustISMCTSSearcher``.
+
+    Supports ``backend="auto"`` (Rust with automatic fallback to pure Python ``ISMCTSAgent``),
+    ``backend="rust"`` (strict Rust — raises ``RuntimeError`` if unavailable or unsupported),
+    and ``backend="python"`` (bypass Rust completely and run Python ``ISMCTSAgent``).
+    """
+
+    def __init__(
+        self,
+        codec: GakumasActionCodec,
+        encoder: GakumasFeatureEncoder,
+        net: Optional[PolicyValueNet] = None,
+        cfg: Optional[ISMCTSConfig] = None,
+        *,
+        backend: str = "auto",
+        allow_plans: Optional[Iterable[str]] = None,
+    ) -> None:
+        self.codec = codec
+        self.encoder = encoder
+        self.net = net
+        self.cfg = cfg or ISMCTSConfig()
+        self.backend = _normalize_agent_backend(backend)
+        self.allow_plans = tuple(allow_plans) if allow_plans is not None else None
+
+        self._py_agent = ISMCTSAgent(codec=codec, encoder=encoder, net=net, cfg=self.cfg)
+        self._cached_battle_key: Optional[Tuple[Any, ...]] = None
+        self._cached_ir_dict: Optional[Dict[str, Any]] = None
+        self._cached_ir_reasons: List[str] = []
+        self._cached_searcher: Optional[Any] = None
+        self._cached_weights_sig: Optional[Tuple[Any, ...]] = None
+
+        self.last_backend: Optional[str] = None
+        self.last_elapsed_ms: Optional[float] = None
+        self.last_fallback_reasons: List[str] = []
+
+    def _sync_py_agent(self) -> ISMCTSAgent:
+        self._py_agent.codec = self.codec
+        self._py_agent.encoder = self.encoder
+        self._py_agent.net = self.net
+        self._py_agent.cfg = self.cfg
+        return self._py_agent
+
+    def invalidate_cache(self) -> None:
+        self._cached_battle_key = None
+        self._cached_ir_dict = None
+        self._cached_ir_reasons = []
+        self._cached_searcher = None
+        self._cached_weights_sig = None
+
+    def _battle_cache_key(self, sim: HeadlessBattleSimulator) -> Tuple[Any, ...]:
+        bcfg = sim.config
+        return (
+            id(bcfg),
+            str(bcfg.plan),
+            int(bcfg.p_idol_id or 0),
+            len(bcfg.deck),
+            len(bcfg.drinks),
+            len(bcfg.p_items),
+            id(self.codec),
+            id(self.encoder),
+            int(self.codec.num_actions),
+            int(self.encoder.obs_dim),
+            float(self.cfg.score_scale),
+            bool(self.cfg.prune_dominated_free_actions),
+        )
+
+    def _ensure_rust_searcher(
+        self,
+        sim: HeadlessBattleSimulator,
+    ) -> Tuple[Optional[Any], Optional[Dict[str, Any]], List[str]]:
+        if not is_rust_ismcts_available():
+            err = get_rust_import_error()
+            reason = (
+                f"rust_module_unavailable:{err}"
+                if err
+                else "rust_ismcts_searcher_missing:RustISMCTSSearcher not exported by gakumas_sim_rs"
+            )
+            return None, None, [reason]
+
+        bkey = self._battle_cache_key(sim)
+        if self._cached_battle_key != bkey or self._cached_ir_dict is None:
+            ir_dict, ir_reasons = compile_sim_to_ir_dict(
+                sim,
+                self.codec,
+                self.encoder,
+                score_scale=self.cfg.score_scale,
+                prune_dominated_free_actions=self.cfg.prune_dominated_free_actions,
+                strict=False,
+                allow_plans=self.allow_plans,
+            )
+            self._cached_battle_key = bkey
+            self._cached_ir_dict = ir_dict
+            self._cached_ir_reasons = list(ir_reasons)
+            self._cached_searcher = None
+            self._cached_weights_sig = None
+            if ir_reasons:
+                return None, ir_dict, list(ir_reasons)
+
+            rust_mod = get_rust_module()
+            assert rust_mod is not None
+            ir_json = json.dumps(ir_dict, separators=(",", ":"), ensure_ascii=False)
+            flat_w = numpy_weights_to_flat_dict(self.net.params) if self.net is not None else None
+            try:
+                self._cached_searcher = rust_mod.RustISMCTSSearcher(ir_json, flat_w)
+                self._cached_weights_sig = _net_weights_signature(self.net)
+            except Exception as exc:
+                self._cached_searcher = None
+                return None, ir_dict, [f"rust_ismcts_init_error:{type(exc).__name__}: {exc}"]
+            return self._cached_searcher, self._cached_ir_dict, []
+
+        if self._cached_ir_reasons:
+            return None, self._cached_ir_dict, list(self._cached_ir_reasons)
+
+        if self._cached_searcher is None:
+            rust_mod = get_rust_module()
+            assert rust_mod is not None
+            ir_json = json.dumps(self._cached_ir_dict, separators=(",", ":"), ensure_ascii=False)
+            flat_w = numpy_weights_to_flat_dict(self.net.params) if self.net is not None else None
+            try:
+                self._cached_searcher = rust_mod.RustISMCTSSearcher(ir_json, flat_w)
+                self._cached_weights_sig = _net_weights_signature(self.net)
+            except Exception as exc:
+                self._cached_searcher = None
+                return None, self._cached_ir_dict, [f"rust_ismcts_init_error:{type(exc).__name__}: {exc}"]
+            return self._cached_searcher, self._cached_ir_dict, []
+
+        cur_sig = _net_weights_signature(self.net)
+        if cur_sig != self._cached_weights_sig:
+            flat_w = numpy_weights_to_flat_dict(self.net.params) if self.net is not None else None
+            try:
+                self._cached_searcher.set_weights(flat_w)
+                self._cached_weights_sig = cur_sig
+            except Exception as exc:
+                return None, self._cached_ir_dict, [f"rust_ismcts_set_weights_error:{type(exc).__name__}: {exc}"]
+
+        return self._cached_searcher, self._cached_ir_dict, []
+
+    def _run_python_select(
+        self,
+        sim: HeadlessBattleSimulator,
+        rng: random.Random,
+        *,
+        allowed_root_actions: Optional[Set[int]] = None,
+        fallback_reasons: Optional[List[str]] = None,
+    ) -> Tuple[int, Dict[str, Any]]:
+        py_agent = self._sync_py_agent()
+        t0 = time.perf_counter()
+        best_a, stats = py_agent.select_action(sim, rng, allowed_root_actions=allowed_root_actions)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        reasons = list(fallback_reasons or ())
+        out_stats = dict(stats)
+        out_stats["backend"] = "python"
+        out_stats["elapsed_ms"] = float(elapsed_ms)
+        out_stats["fallback_reasons"] = reasons
+        self.last_backend = "python"
+        self.last_elapsed_ms = float(elapsed_ms)
+        self.last_fallback_reasons = reasons
+        return int(best_a), out_stats
+
+    def select_action(
+        self,
+        sim: HeadlessBattleSimulator,
+        rng: random.Random,
+        *,
+        allowed_root_actions: Optional[Set[int]] = None,
+    ) -> Tuple[int, Dict[str, Any]]:
+        """Run SO-ISMCTS from ``sim`` and return ``(best_action_id, search_stats)``."""
+        if self.backend == "python":
+            return self._run_python_select(sim, rng, allowed_root_actions=allowed_root_actions)
+
+        t0 = time.perf_counter()
+        searcher, ir_dict, reasons = self._ensure_rust_searcher(sim)
+        if searcher is None or ir_dict is None or reasons:
+            if self.backend == "rust":
+                raise RuntimeError(
+                    f"Rust ISMCTS backend required but unavailable/unsupported: {', '.join(reasons)}"
+                )
+            return self._run_python_select(
+                sim,
+                rng,
+                allowed_root_actions=allowed_root_actions,
+                fallback_reasons=reasons,
+            )
+
+        snap_dict, snap_reasons = serialize_sim_state_snapshot(
+            sim,
+            self.codec,
+            ir_dict,
+            allow_plans=self.allow_plans,
+        )
+        if snap_reasons:
+            if self.backend == "rust":
+                raise RuntimeError(
+                    f"Rust ISMCTS backend required but runtime state is unsupported: {', '.join(snap_reasons)}"
+                )
+            return self._run_python_select(
+                sim,
+                rng,
+                allowed_root_actions=allowed_root_actions,
+                fallback_reasons=snap_reasons,
+            )
+
+        snap_json = json.dumps(snap_dict, separators=(",", ":"), ensure_ascii=False)
+        cfg_json = json.dumps(serialize_ismcts_config(self.cfg), separators=(",", ":"), ensure_ascii=False)
+        seed = int(rng.randrange(1 << 63))
+        allowed_list = (
+            sorted(int(a) for a in allowed_root_actions)
+            if allowed_root_actions
+            else None
+        )
+        try:
+            best_a, raw_stats = searcher.select_action(snap_json, cfg_json, seed, allowed_list)
+        except Exception as exc:
+            if self.backend == "rust":
+                raise RuntimeError(f"Rust ISMCTS search failed: {type(exc).__name__}: {exc}") from exc
+            return self._run_python_select(
+                sim,
+                rng,
+                allowed_root_actions=allowed_root_actions,
+                fallback_reasons=[f"rust_ismcts_runtime_error:{type(exc).__name__}: {exc}"],
+            )
+
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        out_stats = dict(raw_stats)
+        out_stats["backend"] = "rust"
+        out_stats["elapsed_ms"] = float(elapsed_ms)
+        out_stats["fallback_reasons"] = []
+        self.last_backend = "rust"
+        self.last_elapsed_ms = float(elapsed_ms)
+        self.last_fallback_reasons = []
+        return int(best_a), out_stats
+
+    def _evaluate_leaf(
+        self,
+        d: HeadlessBattleSimulator,
+        rng: random.Random,
+        leaf_obs: Optional[np.ndarray] = None,
+        leaf_mask: Optional[np.ndarray] = None,
+    ) -> float:
+        py_agent = self._sync_py_agent()
+        return py_agent._evaluate_leaf(d, rng, leaf_obs=leaf_obs, leaf_mask=leaf_mask)
+
+    def _evaluate_unmapped_python(
+        self,
+        sim: HeadlessBattleSimulator,
+        rng: random.Random,
+        candidate_steps: Sequence[Tuple[str, int]],
+        baseline_step: Optional[Tuple[str, int]],
+        num_dets: int,
+    ) -> Tuple[List[float], List[float]]:
+        py_agent = self._sync_py_agent()
+        cand_means: List[float] = []
+        base_means: List[float] = []
+        n_dets = max(1, int(num_dets))
+        scale = float(self.cfg.score_scale)
+        for c_kind, c_idx in candidate_steps:
+            c_vals: List[float] = []
+            b_vals: List[float] = []
+            for _ in range(n_dets):
+                det_seed = rng.randrange(1 << 63)
+                d_u = sim.determinize(random.Random(det_seed), keep_logs=False)
+                d_u.step(str(c_kind), int(c_idx))
+                c_vals.append(float(py_agent._evaluate_leaf(d_u, d_u.rng) * scale))
+                if baseline_step is not None:
+                    d_b = sim.determinize(random.Random(det_seed), keep_logs=False)
+                    d_b.step(str(baseline_step[0]), int(baseline_step[1]))
+                    b_vals.append(float(py_agent._evaluate_leaf(d_b, d_b.rng) * scale))
+            cand_means.append(sum(c_vals) / len(c_vals))
+            if baseline_step is not None:
+                base_means.append(sum(b_vals) / len(b_vals))
+        return cand_means, base_means
+
+    def evaluate_unmapped_candidates(
+        self,
+        sim: HeadlessBattleSimulator,
+        rng: random.Random,
+        candidate_steps: Sequence[Tuple[str, int]],
+        baseline_step: Optional[Tuple[str, int]] = None,
+        *,
+        num_dets: int = 10,
+    ) -> Tuple[List[float], List[float]]:
+        """Paired common-random-numbers leaf evaluation for unmapped card candidates."""
+        steps_clean = [(str(k), int(i)) for k, i in candidate_steps]
+        if not steps_clean:
+            return [], []
+        base_clean = (str(baseline_step[0]), int(baseline_step[1])) if baseline_step is not None else None
+
+        if self.backend == "python":
+            return self._evaluate_unmapped_python(sim, rng, steps_clean, base_clean, num_dets)
+
+        searcher, ir_dict, reasons = self._ensure_rust_searcher(sim)
+        if searcher is None or ir_dict is None or reasons:
+            if self.backend == "rust":
+                raise RuntimeError(
+                    f"Rust ISMCTS backend required for CRN evaluation but unavailable/unsupported: {', '.join(reasons)}"
+                )
+            return self._evaluate_unmapped_python(sim, rng, steps_clean, base_clean, num_dets)
+
+        snap_dict, snap_reasons = serialize_sim_state_snapshot(
+            sim,
+            self.codec,
+            ir_dict,
+            allow_plans=self.allow_plans,
+        )
+        if snap_reasons:
+            if self.backend == "rust":
+                raise RuntimeError(
+                    f"Rust ISMCTS backend required for CRN evaluation but state unsupported: {', '.join(snap_reasons)}"
+                )
+            return self._evaluate_unmapped_python(sim, rng, steps_clean, base_clean, num_dets)
+
+        snap_json = json.dumps(snap_dict, separators=(",", ":"), ensure_ascii=False)
+        cfg_json = json.dumps(serialize_ismcts_config(self.cfg), separators=(",", ":"), ensure_ascii=False)
+        seed = int(rng.randrange(1 << 63))
+        try:
+            c_means, b_means = searcher.evaluate_action_pairs(
+                snap_json,
+                cfg_json,
+                steps_clean,
+                base_clean,
+                max(1, int(num_dets)),
+                seed,
+            )
+            return [float(x) for x in c_means], [float(x) for x in b_means]
+        except Exception as exc:
+            if self.backend == "rust":
+                raise RuntimeError(f"Rust ISMCTS evaluate_action_pairs failed: {type(exc).__name__}: {exc}") from exc
+            return self._evaluate_unmapped_python(sim, rng, steps_clean, base_clean, num_dets)
+
+    def inspect_root_and_priors(
+        self,
+        sim: HeadlessBattleSimulator,
+        *,
+        allowed_root_actions: Optional[Set[int]] = None,
+    ) -> Dict[str, Any]:
+        """Inspect Rust root legal set, fast-path, priors, value, and root action bonuses."""
+        searcher, ir_dict, reasons = self._ensure_rust_searcher(sim)
+        if searcher is None or ir_dict is None or reasons:
+            raise RuntimeError(
+                f"Rust ISMCTS inspect_root_and_priors unavailable/unsupported: {', '.join(reasons)}"
+            )
+        snap_dict, snap_reasons = serialize_sim_state_snapshot(
+            sim,
+            self.codec,
+            ir_dict,
+            allow_plans=self.allow_plans,
+        )
+        if snap_reasons:
+            raise RuntimeError(
+                f"Rust ISMCTS inspect_root_and_priors state unsupported: {', '.join(snap_reasons)}"
+            )
+        snap_json = json.dumps(snap_dict, separators=(",", ":"), ensure_ascii=False)
+        cfg_json = json.dumps(serialize_ismcts_config(self.cfg), separators=(",", ":"), ensure_ascii=False)
+        allowed_list = (
+            sorted(int(a) for a in allowed_root_actions)
+            if allowed_root_actions
+            else None
+        )
+        res = searcher.inspect_root_and_priors(snap_json, cfg_json, allowed_list)
+        return dict(res)
+
+    def play_episode(
+        self,
+        sim: HeadlessBattleSimulator,
+        rng: random.Random,
+        *,
+        max_steps: int = 200,
+    ) -> Tuple[BattleResult, Dict[str, Any]]:
+        """Play one complete battle using SO-ISMCTS action selection."""
+        t0 = time.perf_counter()
+        decisions = 0
+        search_decisions = 0
+        steps = 0
+
+        while sim.turns_remaining > 0 and steps < max_steps:
+            steps += 1
+            _, action_map = self.codec.legal_mask_and_map(sim)
+            if len(action_map) > 1:
+                search_decisions += 1
+            best_action, _ = self.select_action(sim, rng)
+            decisions += 1
+            kind, idx = self.codec.resolve_action(sim, best_action)
+            sim.step(kind, idx)
+
+        elapsed_sec = time.perf_counter() - t0
+        result = sim.build_result()
+        stats = {
+            "elapsed_sec": elapsed_sec,
+            "decisions": decisions,
+            "search_decisions": search_decisions,
+            "avg_ms_per_decision": (elapsed_sec * 1000.0 / max(1, decisions)),
+            "backend": self.last_backend,
+            "fallback_reasons": list(self.last_fallback_reasons),
+        }
+        return result, stats
+
+
 __all__ = [
     "IR_VERSION",
     "RustBattleEnvWrapper",
+    "RustISMCTSAgent",
     "RustMaskablePPOTrainer",
     "check_rust_support",
     "compile_env_to_ir_dict",
     "compile_env_to_ir_json",
+    "compile_sim_to_ir_dict",
     "expected_weight_shapes",
     "get_rust_import_error",
     "get_rust_module",
     "is_rust_available",
+    "is_rust_ismcts_available",
     "numpy_weights_to_flat_dict",
     "ppo_forward_backward_parity",
     "run_step_parity_trace",
+    "serialize_ismcts_config",
+    "serialize_sim_state_snapshot",
     "train_ppo_auto",
     "train_ppo_with_rust",
     "weights_dict_to_numpy",

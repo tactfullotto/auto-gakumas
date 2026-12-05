@@ -70,8 +70,10 @@ from demo.sim.battle_simulator import (
 from demo.sim.ismcts import ISMCTSAgent, ISMCTSConfig
 from demo.sim.maskable_ppo import MaskablePPOConfig, MaskablePPOTrainer, PolicyValueNet
 from demo.sim.rust_bridge import (
+    RustISMCTSAgent,
     get_rust_import_error,
     is_rust_available,
+    is_rust_ismcts_available,
     train_ppo_with_rust,
 )
 from demo.sim.p_item_dsl import (
@@ -900,10 +902,11 @@ def build_live_battle_config(
     )
 
 
-_POLICY_DISK_CACHE_VERSION = "v13"
+_POLICY_DISK_CACHE_VERSION = "v14"
 _MAX_POLICY_DISK_CACHE_FILES = 64
 
 VALID_PPO_BACKENDS: Tuple[str, ...] = ("auto", "rust", "python")
+VALID_ISMCTS_BACKENDS: Tuple[str, ...] = ("auto", "rust", "python")
 
 
 def normalize_ppo_backend(val: Any) -> str:
@@ -912,16 +915,27 @@ def normalize_ppo_backend(val: Any) -> str:
     return s if s in VALID_PPO_BACKENDS else "auto"
 
 
+def normalize_ismcts_backend(val: Any) -> str:
+    """Normalize an SO-ISMCTS search backend selector to one of ``('auto', 'rust', 'python')``."""
+    s = str(val or "").strip().lower()
+    return s if s in VALID_ISMCTS_BACKENDS else "auto"
+
+
 def get_default_ppo_backend_status(
     configured_backend: str = "auto",
     *,
     last_train_backend: Optional[str] = None,
     last_train_summary: Optional[Dict[str, Any]] = None,
     pretrain_status: Optional[Dict[str, Any]] = None,
+    ismcts_configured_backend: str = "auto",
+    last_ismcts_backend: Optional[str] = None,
+    last_ismcts_elapsed_ms: Optional[float] = None,
+    last_ismcts_fallback_reasons: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    """Build the standardized PPO engine status dictionary shared by planner and WebUI APIs."""
+    """Build the standardized PPO + SO-ISMCTS engine status dictionary shared by planner and WebUI APIs."""
     summ = last_train_summary or {}
     rust_ok = bool(is_rust_available())
+    rust_ismcts_ok = bool(is_rust_ismcts_available())
     rust_err = None if rust_ok else get_rust_import_error()
     raw_elapsed = summ.get("elapsed_s", summ.get("async_pretrain_elapsed_s"))
     raw_eps = summ.get("episodes_trained")
@@ -936,6 +950,11 @@ def get_default_ppo_backend_status(
         "last_train_best_val": float(raw_best) if raw_best is not None else None,
         "last_fallback_reasons": list(summ.get("fallback_reasons") or ()),
         "pretrain_status": dict(pretrain_status) if isinstance(pretrain_status, dict) else None,
+        "ismcts_configured_backend": normalize_ismcts_backend(ismcts_configured_backend),
+        "rust_ismcts_available": rust_ismcts_ok,
+        "last_ismcts_backend": str(last_ismcts_backend) if last_ismcts_backend else None,
+        "last_ismcts_elapsed_ms": float(last_ismcts_elapsed_ms) if last_ismcts_elapsed_ms is not None else None,
+        "last_ismcts_fallback_reasons": list(last_ismcts_fallback_reasons or ()),
     }
 
 
@@ -1217,6 +1236,7 @@ class LiveBattlePlannerConfig:
     ppo_episodes: int = 2000
     ppo_episodes_per_update: int = 32
     ppo_backend: str = "auto"  # 'auto' | 'rust' | 'python'
+    ismcts_backend: str = "auto"  # 'auto' | 'rust' | 'python'
     ismcts_simulations: int = 64
     seed: int = 2026
     finisher_hold_min_turns_remaining: int = 3
@@ -1232,6 +1252,7 @@ class LiveBattlePlannerConfig:
 
     def __post_init__(self) -> None:
         self.ppo_backend = normalize_ppo_backend(self.ppo_backend)
+        self.ismcts_backend = normalize_ismcts_backend(self.ismcts_backend)
 
 
 class LiveBattlePlanner:
@@ -1259,7 +1280,7 @@ class LiveBattlePlanner:
         self._codec: Optional[GakumasActionCodec] = None
         self._encoder: Optional[GakumasFeatureEncoder] = None
         self._net: Optional[PolicyValueNet] = None
-        self._ismcts: Optional[ISMCTSAgent] = None
+        self._ismcts: Optional[Any] = None
         self._sim: Optional[HeadlessBattleSimulator] = None
         self._card_memory_hooks: Dict[Any, Dict[str, Any]] = {}
         self._card_customizations: Dict[Any, Dict[str, Any]] = {}
@@ -1277,19 +1298,26 @@ class LiveBattlePlanner:
         self._last_train_cache_hit: Any = None
         self._last_train_backend: Optional[str] = None
         self._last_train_summary: Optional[Dict[str, Any]] = None
+        self._last_ismcts_backend: Optional[str] = None
+        self._last_ismcts_elapsed_ms: Optional[float] = None
+        self._last_ismcts_fallback_reasons: List[str] = []
         self._battle_is_first_exam: bool = False
         self._battle_reserve_drink25_count: int = 0
         self._reserved_drink25_weeks: set[int] = set()
         _LIVE_PLANNERS.add(self)
 
     def get_ppo_backend_status(self) -> Dict[str, Any]:
-        """Return live PPO backend configuration, Rust extension availability, and last training stats."""
+        """Return live PPO & SO-ISMCTS backend configuration, Rust availability, and last stats."""
         pre_st = self.get_pretrain_status() if self._pretrain_job is not None else None
         return get_default_ppo_backend_status(
             self.cfg.ppo_backend,
             last_train_backend=self._last_train_backend,
             last_train_summary=self._last_train_summary,
             pretrain_status=pre_st,
+            ismcts_configured_backend=self.cfg.ismcts_backend,
+            last_ismcts_backend=self._last_ismcts_backend,
+            last_ismcts_elapsed_ms=self._last_ismcts_elapsed_ms,
+            last_ismcts_fallback_reasons=self._last_ismcts_fallback_reasons,
         )
 
     def set_banned_drink_ids(self, drink_ids: Optional[Sequence[int]]) -> None:
@@ -1846,8 +1874,9 @@ class LiveBattlePlanner:
         if job.ppo_hidden_dim != int(self.cfg.ppo_hidden_dim) or job.finisher_window != int(finisher_window):
             return False, "hyperparam_mismatch"
         live_backend = normalize_ppo_backend(self.cfg.ppo_backend)
-        if normalize_ppo_backend(job.ppo_backend) != live_backend:
-            return False, f"backend_mismatch(pre={job.ppo_backend},live={live_backend})"
+        job_backend = normalize_ppo_backend(getattr(job, "ppo_backend", "auto"))
+        if job_backend != live_backend:
+            return False, f"backend_mismatch(pre={job_backend},live={live_backend})"
         if job.ppo_episodes < eff_ppo_episodes:
             return False, f"episodes_short(pre={job.ppo_episodes}<live={eff_ppo_episodes})"
         if job.hooks_sig != hooks_sig or job.custs_sig != custs_sig:
@@ -2394,11 +2423,12 @@ class LiveBattlePlanner:
         self._codec = codec
         self._encoder = encoder
         self._net = net
-        self._ismcts = ISMCTSAgent(
+        self._ismcts = RustISMCTSAgent(
             codec=self._codec,
             encoder=self._encoder,
             net=self._net,
             cfg=ISMCTSConfig(num_simulations=self.cfg.ismcts_simulations, value_weight=0.35),
+            backend=self.cfg.ismcts_backend,
         )
         self._sim = HeadlessBattleSimulator(self._battle_cfg, db=self.db, seed=self.cfg.seed, record_logs=False)
         self._active_signature = (obs.scenario_id, obs.week, total_turns, tuple(deck_ids))
@@ -3583,16 +3613,23 @@ class LiveBattlePlanner:
                                 and not has_ready_senobi_combo
                             ):
                                 return False
-                    hold_drinks_now = has_any_late_fin and (
-                        (
-                            is_sense_plan
-                            and fin_window > 0
-                            and (
-                                self._sim.double_card_effect_cards == 0
-                                or (has_unexhausted_zeroing and not has_unexhausted_813)
-                            )
+                    logic_fin_window = (
+                        int(getattr(self._codec, "finisher_play_max_turns_remaining", 0) or 0)
+                        if self._codec is not None
+                        else (1 if self.cfg.prefer_double_effect_before_finisher else 0)
+                    )
+                    hold_drinks_now = (
+                        has_any_late_fin
+                        and is_sense_plan
+                        and fin_window > 0
+                        and (
+                            self._sim.double_card_effect_cards == 0
+                            or (has_unexhausted_zeroing and not has_unexhausted_813)
                         )
-                        or (is_logic_plan and has_unexhausted_zeroing and self.cfg.prefer_double_effect_before_finisher)
+                    ) or (
+                        is_logic_plan
+                        and self.cfg.prefer_double_effect_before_finisher
+                        and logic_fin_window > 0
                     )
                     if hold_drinks_now:
                         if is_sense_plan and self._is_tutor_drink(did) and live_rem_turns >= self.cfg.finisher_hold_min_turns_remaining:
@@ -3747,10 +3784,50 @@ class LiveBattlePlanner:
                     }
                     if burst_root_aids:
                         active_root_aids = burst_root_aids
+                    def _find_hand_inst_for_aid(target_aid: int) -> Optional[CardInstance]:
+                        cid_t = int((aid_to_ui[target_aid].payload or {}).get("card_id") or 0)
+                        if cid_t > 0:
+                            inst_t = next((c for c in self._sim.hand if c.cfg.card_id == cid_t), None)
+                            if inst_t is not None:
+                                return inst_t
+                            inst_t = next((c for c in self._sim.hand if c.cfg.base_id == cid_t), None)
+                            if inst_t is not None:
+                                return inst_t
+                        return next(
+                            (c for c in self._sim.hand if self._codec.card_slot_index(c.cfg) == target_aid),
+                            None,
+                        )
+                    active_target_insts = [
+                        inst_t
+                        for aid_t in active_root_aids
+                        if (inst_t := _find_hand_inst_for_aid(aid_t)) is not None
+                    ]
+                    safe_mental_aids: set[int] = set()
+                    safe_mental_insts: Dict[int, CardInstance] = {}
+                    if active_target_insts and hasattr(self._sim.plan_rules, "can_play_free_mental_before_armed_active"):
+                        for aid_m in allowed_root:
+                            if aid_to_ui[aid_m].action_type != "play_card":
+                                continue
+                            inst_m = _find_hand_inst_for_aid(aid_m)
+                            if inst_m is not None and self._sim.plan_rules.can_play_free_mental_before_armed_active(
+                                self._sim, inst_m, active_target_insts
+                            ):
+                                safe_mental_aids.add(aid_m)
+                                safe_mental_insts[aid_m] = inst_m
+                    if safe_mental_aids:
+                        if self._sim.card_uses_remaining == 1 or any(
+                            self._sim.has_unused_memory_extra_use(safe_mental_insts[a])
+                            for a in safe_mental_aids
+                        ):
+                            chosen_root_cards = safe_mental_aids
+                        else:
+                            chosen_root_cards = active_root_aids | safe_mental_aids
+                    else:
+                        chosen_root_cards = active_root_aids
                     armed_pool = {
                         aid
                         for aid in allowed_root
-                        if aid in active_root_aids
+                        if aid in chosen_root_cards
                         or (
                             aid_to_ui[aid].action_type == "use_drink"
                             and not self._is_active_retrigger_drink(int((aid_to_ui[aid].payload or {}).get("drink_id") or 0))
@@ -3842,6 +3919,18 @@ class LiveBattlePlanner:
                             allowed_root = combo_root_pool
 
         best_aid, mcts_stats = self._ismcts.select_action(self._sim, self._rng, allowed_root_actions=allowed_root)
+        if isinstance(mcts_stats, dict):
+            be_used = mcts_stats.get("backend") or getattr(self._ismcts, "last_backend", None)
+            if be_used:
+                self._last_ismcts_backend = str(be_used)
+            el_ms = mcts_stats.get("elapsed_ms", getattr(self._ismcts, "last_elapsed_ms", None))
+            if el_ms is not None:
+                self._last_ismcts_elapsed_ms = float(el_ms)
+            fb_r = mcts_stats.get("fallback_reasons")
+            if fb_r is not None:
+                self._last_ismcts_fallback_reasons = list(fb_r)
+            elif hasattr(self._ismcts, "last_fallback_reasons"):
+                self._last_ismcts_fallback_reasons = list(getattr(self._ismcts, "last_fallback_reasons") or ())
         chosen_ui = aid_to_ui.get(best_aid)
 
         if chosen_ui is None and aid_to_ui:
@@ -3960,6 +4049,7 @@ class LiveBattlePlanner:
                 if c_idx_u is not None:
                     chosen_sim_step = ("card", c_idx_u)
 
+            unmapped_eval_cands: List[Tuple[LegalAction, int, CardInstance]] = []
             for u_act in unmapped_play_acts:
                 u_cid = int((u_act.payload or {}).get("card_id") or 0)
                 if u_cid == 23:
@@ -4003,28 +4093,51 @@ class LiveBattlePlanner:
                 u_idx, u_inst = matched_u
                 if chosen_is_dom_free and not self._sim.is_safe_dominating_free_card(u_inst):
                     continue
-                u_eval_vals: List[float] = []
-                c_eval_vals: List[float] = []
-                for _det in range(10):
-                    det_seed = self._rng.randrange(1 << 63)
-                    d_clone_u = self._sim.clone()
-                    d_clone_u.rng = random.Random(det_seed)
-                    d_clone_u.rng.shuffle(d_clone_u.draw_pile)
-                    d_clone_u.step("card", u_idx)
-                    u_leaf = self._ismcts._evaluate_leaf(d_clone_u, d_clone_u.rng) * self._ismcts.cfg.score_scale
-                    u_eval_vals.append(float(u_leaf))
-                    if chosen_sim_step is not None:
-                        d_clone_c = self._sim.clone()
-                        d_clone_c.rng = random.Random(det_seed)
-                        d_clone_c.rng.shuffle(d_clone_c.draw_pile)
-                        d_clone_c.step(chosen_sim_step[0], chosen_sim_step[1])
-                        c_leaf = self._ismcts._evaluate_leaf(d_clone_c, d_clone_c.rng) * self._ismcts.cfg.score_scale
-                        c_eval_vals.append(float(c_leaf))
-                if u_eval_vals:
-                    avg_u_q = sum(u_eval_vals) / len(u_eval_vals)
-                    avg_c_q = (sum(c_eval_vals) / len(c_eval_vals)) if c_eval_vals else best_q
-                    if best_u_eval is None or avg_u_q > best_u_eval[0]:
-                        best_u_eval = (avg_u_q, avg_c_q, u_act, u_inst)
+                unmapped_eval_cands.append((u_act, u_idx, u_inst))
+
+            if unmapped_eval_cands:
+                if hasattr(self._ismcts, "evaluate_unmapped_candidates"):
+                    cand_steps_u = [("card", u_idx) for _, u_idx, _ in unmapped_eval_cands]
+                    cand_means_u, base_means_u = self._ismcts.evaluate_unmapped_candidates(
+                        self._sim,
+                        self._rng,
+                        cand_steps_u,
+                        baseline_step=chosen_sim_step,
+                        num_dets=10,
+                    )
+                    for idx_u, (u_act, _u_idx, u_inst) in enumerate(unmapped_eval_cands):
+                        avg_u_q = float(cand_means_u[idx_u])
+                        avg_c_q = (
+                            float(base_means_u[idx_u])
+                            if (chosen_sim_step is not None and idx_u < len(base_means_u))
+                            else best_q
+                        )
+                        if best_u_eval is None or avg_u_q > best_u_eval[0]:
+                            best_u_eval = (avg_u_q, avg_c_q, u_act, u_inst)
+                else:
+                    for u_act, u_idx, u_inst in unmapped_eval_cands:
+                        u_eval_vals: List[float] = []
+                        c_eval_vals: List[float] = []
+                        for _det in range(10):
+                            det_seed = self._rng.randrange(1 << 63)
+                            d_clone_u = self._sim.clone()
+                            d_clone_u.rng = random.Random(det_seed)
+                            d_clone_u.rng.shuffle(d_clone_u.draw_pile)
+                            d_clone_u.step("card", u_idx)
+                            u_leaf = self._ismcts._evaluate_leaf(d_clone_u, d_clone_u.rng) * self._ismcts.cfg.score_scale
+                            u_eval_vals.append(float(u_leaf))
+                            if chosen_sim_step is not None:
+                                d_clone_c = self._sim.clone()
+                                d_clone_c.rng = random.Random(det_seed)
+                                d_clone_c.rng.shuffle(d_clone_c.draw_pile)
+                                d_clone_c.step(chosen_sim_step[0], chosen_sim_step[1])
+                                c_leaf = self._ismcts._evaluate_leaf(d_clone_c, d_clone_c.rng) * self._ismcts.cfg.score_scale
+                                c_eval_vals.append(float(c_leaf))
+                        if u_eval_vals:
+                            avg_u_q = sum(u_eval_vals) / len(u_eval_vals)
+                            avg_c_q = (sum(c_eval_vals) / len(c_eval_vals)) if c_eval_vals else best_q
+                            if best_u_eval is None or avg_u_q > best_u_eval[0]:
+                                best_u_eval = (avg_u_q, avg_c_q, u_act, u_inst)
             if best_u_eval is not None:
                 best_u_q, paired_c_q, best_u_act, best_u_inst = best_u_eval
                 u_cid_best = int((best_u_act.payload or {}).get("card_id") or 0)
@@ -4487,6 +4600,12 @@ class LiveBattlePlanner:
                 and not self._is_tutor_drink(int((a.payload or {}).get("drink_id") or 0))
                 and not (int((a.payload or {}).get("drink_id") or 0) == 18 and live_playable_non_free <= cur_uses_km)
                 and not (int((a.payload or {}).get("drink_id") or 0) == 21 and live_hand_size <= 0)
+                and not (
+                    self.cfg.prefer_double_effect_before_finisher
+                    and (sb_info_d25 := self._score_buff_drink_info(int((a.payload or {}).get("drink_id") or 0)))[0]
+                    and 0 < sb_info_d25[1] < 999
+                    and live_rem_turns > sb_info_d25[1]
+                )
                 and not _is_banned_drink(
                     (a.payload or {}).get("drink_id"),
                     str((a.payload or {}).get("name") or ""),
@@ -4543,8 +4662,34 @@ class LiveBattlePlanner:
                             or (senobi_in_window_now and self._is_senobi_delayed_burst_card_id(chosen_cid_g3))
                         )
                     )
+                    chosen_is_safe_pre_active_mental = False
+                    if (
+                        chosen_ui.action_type == "play_card"
+                        and not is_chosen_in_window_burst
+                        and chosen_cid_g3 > 0
+                        and hasattr(self._sim.plan_rules, "can_play_free_mental_before_armed_active")
+                    ):
+                        chosen_inst_g3 = next(
+                            (c for c in self._sim.hand if c.cfg.card_id == chosen_cid_g3 or c.cfg.base_id == chosen_cid_g3),
+                            None,
+                        )
+                        burst_cid_g3 = int((burst_act_guard.payload or {}).get("card_id") or 0)
+                        burst_inst_g3 = next(
+                            (c for c in self._sim.hand if c.cfg.card_id == burst_cid_g3 or c.cfg.base_id == burst_cid_g3),
+                            None,
+                        )
+                        if (
+                            chosen_inst_g3 is not None
+                            and burst_inst_g3 is not None
+                            and self._sim.plan_rules.can_play_free_mental_before_armed_active(
+                                self._sim, chosen_inst_g3, [burst_inst_g3]
+                            )
+                        ):
+                            chosen_is_safe_pre_active_mental = True
                     if chosen_ui.action_type == "end_turn" or (
-                        chosen_ui.action_type == "play_card" and not is_chosen_in_window_burst
+                        chosen_ui.action_type == "play_card"
+                        and not is_chosen_in_window_burst
+                        and not chosen_is_safe_pre_active_mental
                     ):
                         chosen_ui = burst_act_guard
                         override_note += " [Armed #25->Burst]"
@@ -4735,9 +4880,27 @@ class LiveBattlePlanner:
                     override_note += " [Prefer Customized Same-Name Card]"
 
         q_best = float(mcts_stats.get("best_q_score", 0.0))
+        ismcts_be = str(
+            mcts_stats.get("backend")
+            or self._last_ismcts_backend
+            or self.cfg.ismcts_backend
+        )
+        ismcts_ms = mcts_stats.get("elapsed_ms", self._last_ismcts_elapsed_ms)
+        ismcts_ms_str = f"{float(ismcts_ms):.1f}" if ismcts_ms is not None else "?"
         reason = (
             f"PPO+ISMCTS(T{self._sim.turn}/rem={self._sim.turns_remaining}, "
-            f"simQ={q_best:,.0f}, act={chosen_ui.description}){override_note}"
+            f"simQ={q_best:,.0f}, ismctsBackend={ismcts_be}, ismctsMs={ismcts_ms_str}, "
+            f"act={chosen_ui.description}){override_note}"
+        )
+        logger.info(
+            "[LiveBattlePlanner] T%d/rem=%d act=%s simQ=%.0f ismctsBackend=%s ismctsMs=%s%s",
+            self._sim.turn,
+            self._sim.turns_remaining,
+            chosen_ui.description,
+            q_best,
+            ismcts_be,
+            ismcts_ms_str,
+            override_note,
         )
         return chosen_ui.choice_id, reason, mcts_stats
 

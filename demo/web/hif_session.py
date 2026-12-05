@@ -38,6 +38,7 @@ from demo.core.idol_guides import (
     get_p_idol_guide,
 )
 from demo.core.scenarios import SCENARIO_REGISTRY
+from demo.env_bootstrap import get_configs_dir, get_logs_dir
 from demo.maa_bridge.adb_controller import AdbConfig, AdbController
 from demo.maa_bridge.mumu_ipc_controller import (
     MuMuIpcConfig,
@@ -45,10 +46,12 @@ from demo.maa_bridge.mumu_ipc_controller import (
     discover_mumu_instances,
 )
 from demo.maa_bridge.runner import StepResult
-from demo.run_hif_local import build_local_hif_runner
+from demo.run_hif_local import build_local_hif_runner, close_runner_outputs
 from demo.sim.live_battle_planner import (
+    VALID_ISMCTS_BACKENDS,
     VALID_PPO_BACKENDS,
     get_default_ppo_backend_status,
+    normalize_ismcts_backend,
     normalize_ppo_backend,
 )
 from demo.vision.loadout_scanner import KNOWN_P_ITEM_DEFS
@@ -302,10 +305,17 @@ class HifWorkbenchSession:
         self,
         db: GakumasDB,
         broadcast_fn: Callable[[str, Optional[Dict[str, Any]]], None],
+        *,
+        logs_dir: Optional[str | Path] = None,
+        configs_dir: Optional[str | Path] = None,
+        persist_settings: bool = False,
     ):
         self.db = db
         self._broadcast = broadcast_fn
         self.lock = threading.RLock()
+        self.logs_dir: Path = get_logs_dir(logs_dir, app_root=PROJECT_ROOT, create=False)
+        self.configs_dir: Path = get_configs_dir(configs_dir, app_root=PROJECT_ROOT, create=False)
+        self.persist_settings: bool = bool(persist_settings)
 
         self.selected_plan: str = "logic"
         self.selected_p_idol_id: Optional[int] = None
@@ -324,6 +334,7 @@ class HifWorkbenchSession:
             "delay": 0.5,
             "ppo_episodes": 2000,
             "ppo_backend": "auto",  # 'auto' | 'rust' | 'python'
+            "ismcts_backend": "auto",  # 'auto' | 'rust' | 'python'
             "ismcts_sims": 64,
             "stop_on_home_return": True,
             "async_pretrain_after_shop": True,
@@ -372,6 +383,53 @@ class HifWorkbenchSession:
         self.logs: List[Dict[str, Any]] = []
 
         self._catalog_cache: Optional[Dict[str, Any]] = None
+        if self.persist_settings:
+            self._load_autosave_locked()
+
+    def _autosave_path(self) -> Path:
+        return self.configs_dir / "hif_autosave.json"
+
+    def _persist_autosave_locked(self) -> None:
+        if not self.persist_settings:
+            return
+        try:
+            self.configs_dir.mkdir(parents=True, exist_ok=True)
+            payload = self.build_library_payload()
+            payload["loadout_mode"] = self.loadout_mode
+            payload["run_config"] = dict(self.run_config)
+            target = self._autosave_path()
+            tmp = target.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(target)
+        except Exception as exc:
+            logger.debug("H.I.F autosave skipped: %s", exc)
+
+    def _load_autosave_locked(self) -> None:
+        target = self._autosave_path()
+        if not target.is_file():
+            return
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8-sig"))
+            if not isinstance(raw, dict):
+                return
+            if raw.get("loadout_mode") in ("auto", "manual", "hybrid"):
+                self.loadout_mode = str(raw["loadout_mode"])
+            saved_rc = raw.get("run_config")
+            if isinstance(saved_rc, dict):
+                for key in list(self.run_config.keys()):
+                    if key in saved_rc and saved_rc[key] is not None:
+                        if key == "ppo_backend":
+                            self.run_config[key] = normalize_ppo_backend(saved_rc[key])
+                        elif key == "ismcts_backend":
+                            self.run_config[key] = normalize_ismcts_backend(saved_rc[key])
+                        elif key == "scenario_id":
+                            if saved_rc[key] in SCENARIO_REGISTRY:
+                                self.run_config[key] = str(saved_rc[key])
+                        else:
+                            self.run_config[key] = saved_rc[key]
+            self._apply_imported_library_locked(raw)
+        except Exception as exc:
+            logger.warning("Failed to restore hif_autosave.json: %s", exc)
 
     def add_log(self, level: str, message: str) -> None:
         with self.lock:
@@ -585,12 +643,35 @@ class HifWorkbenchSession:
                 ],
             }
 
-        libs = sorted(
-            [p.name for p in PROJECT_ROOT.glob("produce_library*.json") if p.is_file()],
+        internal_cfg_names = {"app_settings.json", "window.json", "hif_autosave.json"}
+        cfg_entries: List[Tuple[float, str]] = []
+        seen_names: set[str] = set()
+        if self.configs_dir.is_dir():
+            for p in self.configs_dir.glob("*.json"):
+                if not p.is_file() or p.name.lower() in internal_cfg_names:
+                    continue
+                try:
+                    mtime = p.stat().st_mtime
+                except OSError:
+                    mtime = 0.0
+                cfg_entries.append((mtime, p.name))
+                seen_names.add(p.name)
+        cfg_entries.sort(key=lambda pair: (pair[0], pair[1]), reverse=True)
+        libs = [name for _, name in cfg_entries]
+
+        legacy_libs = sorted(
+            [
+                p.name
+                for p in PROJECT_ROOT.glob("produce_library*.json")
+                if p.is_file() and p.name not in seen_names
+            ],
             reverse=True,
         )
+        libs.extend(legacy_libs)
         res = dict(self._catalog_cache)
         res["existing_libraries"] = libs
+        res["configs_dir"] = str(self.configs_dir)
+        res["logs_dir"] = str(self.logs_dir)
         return res
 
     def _enrich_card_summary(self, cid: int) -> Dict[str, Any]:
@@ -729,6 +810,7 @@ class HifWorkbenchSession:
 
             label = f"[{p_row['title']}] {p_row['idol_name']}" if p_row else self.selected_plan
             self.add_log("info", f"已切换培养角色 -> {label} ({self.selected_plan.upper()})")
+            self._persist_autosave_locked()
 
         self._broadcast("hif_state", {"ts": time.time()})
         return {"ok": True, "state": self.get_state()}
@@ -775,6 +857,11 @@ class HifWorkbenchSession:
                 if pb not in VALID_PPO_BACKENDS:
                     raise ValueError(f"Invalid ppo_backend: {pb!r} (expected one of {VALID_PPO_BACKENDS})")
                 self.run_config["ppo_backend"] = pb
+            if "ismcts_backend" in payload and payload["ismcts_backend"] is not None:
+                ib = str(payload["ismcts_backend"]).strip().lower()
+                if ib not in VALID_ISMCTS_BACKENDS:
+                    raise ValueError(f"Invalid ismcts_backend: {ib!r} (expected one of {VALID_ISMCTS_BACKENDS})")
+                self.run_config["ismcts_backend"] = ib
             if "ismcts_sims" in payload and payload["ismcts_sims"] is not None:
                 self.run_config["ismcts_sims"] = max(8, min(512, int(payload["ismcts_sims"])))
             if "stop_on_home_return" in payload and payload["stop_on_home_return"] is not None:
@@ -793,8 +880,10 @@ class HifWorkbenchSession:
             )
             self.add_log(
                 "info",
-                f"已更新 H.I.F 运行配置 (loadout={self.loadout_mode}, ppo={self.run_config['ppo_backend']}, input={ctrl_desc})",
+                f"已更新 H.I.F 运行配置 (loadout={self.loadout_mode}, ppo={self.run_config['ppo_backend']}, "
+                f"ismcts={self.run_config['ismcts_backend']}, input={ctrl_desc})",
             )
+            self._persist_autosave_locked()
         self._broadcast("hif_state", {"ts": time.time()})
         return {"ok": True, "state": self.get_state()}
 
@@ -914,6 +1003,7 @@ class HifWorkbenchSession:
                 "info",
                 f"已保存技能卡/道具录入 (卡组 {len(self.deck_ids)} 张, P道具 {len(self.p_items)} 件, 自定义强化 {len(self.card_customizations)} 张)",
             )
+            self._persist_autosave_locked()
         self._broadcast("hif_state", {"ts": time.time()})
         return {"ok": True, "state": self.get_state()}
 
@@ -1007,6 +1097,7 @@ class HifWorkbenchSession:
                 "info",
                 f"已保存手动回忆设置 ({len(self.card_memory_hooks)} 条技能回忆效果, {len(self.memory_passives)} 条数值词条)",
             )
+            self._persist_autosave_locked()
         self._broadcast("hif_state", {"ts": time.time()})
         return {"ok": True, "state": self.get_state()}
 
@@ -1025,6 +1116,7 @@ class HifWorkbenchSession:
                 f"已保存培育偏好 (高优卡 {len(prefs.priority_card_ids)} / 避坑卡 {len(prefs.avoid_card_ids)} / "
                 f"优先饮料 {len(prefs.preferred_drink_ids)} / 禁用饮料 {len(prefs.banned_drink_ids)})",
             )
+            self._persist_autosave_locked()
         self._broadcast("hif_state", {"ts": time.time()})
         return {"ok": True, "state": self.get_state()}
 
@@ -1052,26 +1144,133 @@ class HifWorkbenchSession:
                 "preferences": self.preferences.to_dict(),
             }
 
+    def _apply_imported_library_locked(self, raw_data: Dict[str, Any]) -> None:
+        imp_pid = raw_data.get("p_idol_id")
+        if imp_pid is not None:
+            p_row = self.db.get_p_idol_by_id(int(imp_pid))
+            if p_row is not None:
+                self.selected_p_idol_id = int(imp_pid)
+                self.selected_plan = str(p_row.get("plan") or raw_data.get("plan") or self.selected_plan).lower()
+        elif raw_data.get("plan") in PLAN_METADATA:
+            self.selected_plan = str(raw_data["plan"]).lower()
+
+        if raw_data.get("scenario_id") in SCENARIO_REGISTRY:
+            self.run_config["scenario_id"] = str(raw_data["scenario_id"])
+        if isinstance(raw_data.get("idol_stats"), dict):
+            for sk in ("vocal", "dance", "visual"):
+                if sk in raw_data["idol_stats"] and raw_data["idol_stats"][sk] is not None:
+                    self.idol_stats[sk] = max(0, min(5000, int(raw_data["idol_stats"][sk])))
+
+        deck_raw = raw_data.get("deck_ids") or [
+            c.get("card_id") for c in (raw_data.get("cards") or ()) if isinstance(c, dict)
+        ]
+        self.deck_ids = [
+            int(cid) for cid in (deck_raw or ())
+            if cid and self.db.get_card_by_id(int(cid)) is not None
+        ]
+        self.p_items = [
+            dict(it) for it in (raw_data.get("p_items") or ()) if isinstance(it, dict)
+        ]
+        hooks_raw = raw_data.get("card_memory_hooks") or {}
+        self.card_memory_hooks = {
+            int(k): self._normalize_hook_entry(v)
+            for k, v in hooks_raw.items()
+            if isinstance(v, dict) and self.db.get_card_by_id(int(k)) is not None
+        }
+        custs_raw = raw_data.get("card_customizations") or {}
+        cleaned_imp_custs: Dict[int, Dict[str, Any]] = {}
+        if isinstance(custs_raw, dict):
+            for raw_k, raw_v in custs_raw.items():
+                if not isinstance(raw_v, dict):
+                    continue
+                try:
+                    cid_k = int(raw_k)
+                except (TypeError, ValueError):
+                    continue
+                if self.db.get_card_by_id(cid_k) is None:
+                    continue
+                norm_c = self._normalize_card_customization_entry(raw_v)
+                if norm_c:
+                    cleaned_imp_custs[cid_k] = norm_c
+        self.card_customizations = cleaned_imp_custs
+        imp_slots = raw_data.get("memory_slots")
+        imp_passives = raw_data.get("memory_passives")
+        if isinstance(imp_slots, list):
+            self._apply_memories_locked({"memory_slots": imp_slots})
+        if isinstance(imp_passives, list):
+            if imp_passives or not self.memory_passives:
+                self._apply_memories_locked({"memory_passives": imp_passives})
+            if imp_passives and not any(s.get("passives") for s in self.memory_slots):
+                if not self.memory_slots:
+                    self.memory_slots = _empty_memory_slots()
+                self.memory_slots[0]["passives"] = [dict(p) for p in self.memory_passives]
+        if isinstance(raw_data.get("preferences"), dict):
+            self.preferences = ProducePreferences.from_dict(raw_data["preferences"])
+
+    @staticmethod
+    def _validate_config_filename(raw_name: str) -> str:
+        fname = str(raw_name or "").strip()
+        if (
+            not fname
+            or "\x00" in fname
+            or ".." in fname
+            or "/" in fname
+            or "\\" in fname
+            or not fname.lower().endswith(".json")
+        ):
+            raise PermissionError(f"Invalid library filename: {fname!r}")
+        return fname
+
+    def save_library_to_configs(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Save the current (or supplied) H.I.F config JSON directly into `<configs_dir>/`."""
+        data = payload.get("data")
+        if data is None:
+            data = self.build_library_payload()
+        if not isinstance(data, dict):
+            raise ValueError("Config payload 'data' must be a JSON object")
+
+        raw_name = str(payload.get("filename") or "").strip()
+        if not raw_name:
+            plan_name = str(data.get("plan") or self.selected_plan or "logic").strip() or "logic"
+            pid_part = data.get("p_idol_id") or self.selected_p_idol_id or "custom"
+            raw_name = f"hif_config_{plan_name}_{pid_part}.json"
+        if not raw_name.lower().endswith(".json"):
+            raw_name += ".json"
+
+        safe_name = self._validate_config_filename(raw_name)
+        self.configs_dir.mkdir(parents=True, exist_ok=True)
+        cfg_root = self.configs_dir.resolve()
+        target = (cfg_root / safe_name).resolve()
+        if target.parent != cfg_root:
+            raise PermissionError(f"Path outside configs directory denied: {safe_name!r}")
+
+        target.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        with self.lock:
+            self.add_log("info", f"已保存配置至 configs/{safe_name}")
+        self._broadcast("hif_state", {"ts": time.time()})
+        return {
+            "ok": True,
+            "filename": safe_name,
+            "path": str(target),
+            "configs_dir": str(cfg_root),
+        }
+
     def import_library(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         raw_data: Optional[Dict[str, Any]] = None
         if isinstance(payload.get("data"), dict):
             raw_data = payload["data"]
         elif payload.get("filename"):
-            fname = str(payload["filename"]).strip()
-            if (
-                not fname
-                or ".." in fname
-                or "/" in fname
-                or "\\" in fname
-                or not fname.lower().endswith(".json")
-            ):
-                raise PermissionError(f"Invalid library filename: {fname!r}")
-            target = (PROJECT_ROOT / fname).resolve()
-            if target.parent != PROJECT_ROOT.resolve():
-                raise PermissionError(f"Path outside project root denied: {fname!r}")
-            if not target.is_file():
-                raise KeyError(f"Library file not found: {fname}")
-            raw_data = json.loads(target.read_text(encoding="utf-8"))
+            fname = self._validate_config_filename(str(payload["filename"]))
+            cfg_root = self.configs_dir.resolve()
+            cfg_target = (cfg_root / fname).resolve()
+            root_target = (PROJECT_ROOT.resolve() / fname).resolve()
+            if cfg_target.parent == cfg_root and cfg_target.is_file():
+                target = cfg_target
+            elif root_target.parent == PROJECT_ROOT.resolve() and root_target.is_file():
+                target = root_target
+            else:
+                raise KeyError(f"Library file not found in configs/ or root: {fname}")
+            raw_data = json.loads(target.read_text(encoding="utf-8-sig"))
         else:
             raise ValueError("Provide either 'filename' or 'data' to import")
 
@@ -1079,74 +1278,14 @@ class HifWorkbenchSession:
             raise ValueError("Imported library payload must be a JSON object")
 
         with self.lock:
-            imp_pid = raw_data.get("p_idol_id")
-            if imp_pid is not None:
-                p_row = self.db.get_p_idol_by_id(int(imp_pid))
-                if p_row is not None:
-                    self.selected_p_idol_id = int(imp_pid)
-                    self.selected_plan = str(p_row.get("plan") or raw_data.get("plan") or self.selected_plan).lower()
-            elif raw_data.get("plan") in PLAN_METADATA:
-                self.selected_plan = str(raw_data["plan"]).lower()
-
-            if raw_data.get("scenario_id") in SCENARIO_REGISTRY:
-                self.run_config["scenario_id"] = str(raw_data["scenario_id"])
-            if isinstance(raw_data.get("idol_stats"), dict):
-                for sk in ("vocal", "dance", "visual"):
-                    if sk in raw_data["idol_stats"] and raw_data["idol_stats"][sk] is not None:
-                        self.idol_stats[sk] = max(0, min(5000, int(raw_data["idol_stats"][sk])))
-
-            deck_raw = raw_data.get("deck_ids") or [
-                c.get("card_id") for c in (raw_data.get("cards") or ()) if isinstance(c, dict)
-            ]
-            self.deck_ids = [
-                int(cid) for cid in (deck_raw or ())
-                if cid and self.db.get_card_by_id(int(cid)) is not None
-            ]
-            self.p_items = [
-                dict(it) for it in (raw_data.get("p_items") or ()) if isinstance(it, dict)
-            ]
-            hooks_raw = raw_data.get("card_memory_hooks") or {}
-            self.card_memory_hooks = {
-                int(k): self._normalize_hook_entry(v)
-                for k, v in hooks_raw.items()
-                if isinstance(v, dict) and self.db.get_card_by_id(int(k)) is not None
-            }
-            custs_raw = raw_data.get("card_customizations") or {}
-            cleaned_imp_custs: Dict[int, Dict[str, Any]] = {}
-            if isinstance(custs_raw, dict):
-                for raw_k, raw_v in custs_raw.items():
-                    if not isinstance(raw_v, dict):
-                        continue
-                    try:
-                        cid_k = int(raw_k)
-                    except (TypeError, ValueError):
-                        continue
-                    if self.db.get_card_by_id(cid_k) is None:
-                        continue
-                    norm_c = self._normalize_card_customization_entry(raw_v)
-                    if norm_c:
-                        cleaned_imp_custs[cid_k] = norm_c
-            self.card_customizations = cleaned_imp_custs
-            imp_slots = raw_data.get("memory_slots")
-            imp_passives = raw_data.get("memory_passives")
-            if isinstance(imp_slots, list):
-                self._apply_memories_locked({"memory_slots": imp_slots})
-            if isinstance(imp_passives, list):
-                if imp_passives or not self.memory_passives:
-                    self._apply_memories_locked({"memory_passives": imp_passives})
-                if imp_passives and not any(s.get("passives") for s in self.memory_slots):
-                    if not self.memory_slots:
-                        self.memory_slots = _empty_memory_slots()
-                    self.memory_slots[0]["passives"] = [dict(p) for p in self.memory_passives]
-            if isinstance(raw_data.get("preferences"), dict):
-                self.preferences = ProducePreferences.from_dict(raw_data["preferences"])
-
+            self._apply_imported_library_locked(raw_data)
             src_name = payload.get("filename") or "JSON"
             self.add_log(
                 "info",
                 f"已导入配置 ({src_name}): p_idol={self.selected_p_idol_id}, 卡组 {len(self.deck_ids)} 张, "
                 f"P道具 {len(self.p_items)} 件, 回忆 {len(self.card_memory_hooks)} 条",
             )
+            self._persist_autosave_locked()
         self._broadcast("hif_state", {"ts": time.time()})
         return {"ok": True, "state": self.get_state()}
 
@@ -1301,10 +1440,32 @@ class HifWorkbenchSession:
 
             ts_tag = time.strftime("%Y%m%d_%H%M%S")
             pid_tag = str(p_idol_id or "auto")
-            if not str(cfg.get("csv_out") or "").strip():
-                cfg["csv_out"] = str(PROJECT_ROOT / f"hif_run_{plan}_{pid_tag}_{ts_tag}.csv")
-            if not str(cfg.get("library_out") or "").strip():
-                cfg["library_out"] = str(PROJECT_ROOT / f"produce_library_{plan}_{pid_tag}_{ts_tag}.json")
+            self.logs_dir.mkdir(parents=True, exist_ok=True)
+            self.configs_dir.mkdir(parents=True, exist_ok=True)
+
+            raw_csv = str(cfg.get("csv_out") or "").strip()
+            if not raw_csv:
+                cfg["csv_out"] = str((self.logs_dir / f"hif_run_{plan}_{pid_tag}_{ts_tag}.csv").resolve())
+            else:
+                p_csv = Path(raw_csv)
+                if not p_csv.is_absolute() and p_csv.parent == Path("."):
+                    cfg["csv_out"] = str((self.logs_dir / p_csv.name).resolve())
+
+            raw_log = str(cfg.get("log_out") or "").strip()
+            if not raw_log:
+                cfg["log_out"] = str((self.logs_dir / f"hif_run_{plan}_{pid_tag}_{ts_tag}.log").resolve())
+            else:
+                p_log = Path(raw_log)
+                if not p_log.is_absolute() and p_log.parent == Path("."):
+                    cfg["log_out"] = str((self.logs_dir / p_log.name).resolve())
+
+            raw_lib = str(cfg.get("library_out") or "").strip()
+            if not raw_lib:
+                cfg["library_out"] = str((self.configs_dir / f"produce_library_{plan}_{pid_tag}_{ts_tag}.json").resolve())
+            else:
+                p_lib = Path(raw_lib)
+                if not p_lib.is_absolute() and p_lib.parent == Path("."):
+                    cfg["library_out"] = str((self.configs_dir / p_lib.name).resolve())
 
             self.running = True
             self._stop_event.clear()
@@ -1341,6 +1502,7 @@ class HifWorkbenchSession:
                     loadout_mode=loadout_mode,
                     ppo_episodes=int(cfg["ppo_episodes"]),
                     ppo_backend=normalize_ppo_backend(cfg.get("ppo_backend", "auto")),
+                    ismcts_backend=normalize_ismcts_backend(cfg.get("ismcts_backend", "auto")),
                     ismcts_sims=int(cfg["ismcts_sims"]),
                     async_pretrain_after_shop=bool(cfg.get("async_pretrain_after_shop", True)),
                     initial_loadout_dict=loadout_dict,
@@ -1348,6 +1510,7 @@ class HifWorkbenchSession:
                     library_out=cfg["library_out"] or None,
                     debug_dir=cfg["debug_dir"] or None,
                     csv_out=cfg["csv_out"] or None,
+                    log_out=cfg.get("log_out") or None,
                     on_step_callback=self._on_runner_step,
                     on_frame_callback=self._on_runner_frame,
                 )
@@ -1378,11 +1541,7 @@ class HifWorkbenchSession:
                         runner.stop()
                     except Exception:
                         pass
-                    if getattr(runner, "_csv_file_handle", None) is not None:
-                        try:
-                            runner._csv_file_handle.close()
-                        except Exception:
-                            pass
+                    close_runner_outputs(runner)
                     if hasattr(runner.agent, "close"):
                         try:
                             runner.agent.close()
@@ -1426,9 +1585,10 @@ class HifWorkbenchSession:
         return {"ok": True}
 
     def get_ppo_engine_status(self) -> Dict[str, Any]:
-        """Return live PPO engine availability, configured backend, and last training stats."""
+        """Return live PPO & SO-ISMCTS engine availability, configured backends, and last stats."""
         with self.lock:
             configured = normalize_ppo_backend(self.run_config.get("ppo_backend", "auto"))
+            ismcts_configured = normalize_ismcts_backend(self.run_config.get("ismcts_backend", "auto"))
             runner = self._active_runner
             last_snap = dict(self._last_ppo_engine_snapshot) if self._last_ppo_engine_snapshot else None
 
@@ -1438,11 +1598,15 @@ class HifWorkbenchSession:
                 try:
                     st = bp.get_ppo_backend_status()
                     st["configured_backend"] = configured
+                    st["ismcts_configured_backend"] = ismcts_configured
                     return st
                 except Exception:
                     pass
 
-        base = get_default_ppo_backend_status(configured)
+        base = get_default_ppo_backend_status(
+            configured,
+            ismcts_configured_backend=ismcts_configured,
+        )
         if last_snap:
             for k in (
                 "last_train_backend",
@@ -1450,9 +1614,16 @@ class HifWorkbenchSession:
                 "last_train_episodes",
                 "last_train_best_val",
                 "last_fallback_reasons",
+                "last_ismcts_backend",
+                "last_ismcts_elapsed_ms",
+                "last_ismcts_fallback_reasons",
             ):
                 if last_snap.get(k) is not None:
-                    base[k] = list(last_snap[k]) if k == "last_fallback_reasons" else last_snap[k]
+                    base[k] = (
+                        list(last_snap[k])
+                        if k in ("last_fallback_reasons", "last_ismcts_fallback_reasons")
+                        else last_snap[k]
+                    )
         return base
 
     def get_state(self) -> Dict[str, Any]:

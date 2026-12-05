@@ -43,6 +43,23 @@
     </div>
   </header>
 
+  <!-- Native Desktop Mode Status & Action Strip (only shown when ?desktop=1) -->
+  <section id="desktop-toolbar" class="desktop-toolbar" aria-label="桌面端引擎状态与快捷操作" hidden>
+    <div class="desktop-toolbar-pills" role="status" aria-live="polite">
+      <span class="desktop-mode-badge">DESKTOP</span>
+      <span id="desktop-pill-mumu" class="desktop-pill desktop-pill--muted" title="本机 MuMu IPC 探测状态">MuMu IPC · 检测中…</span>
+      <span id="desktop-pill-rust-ppo" class="desktop-pill desktop-pill--muted" title="Rust Maskable PPO 原生加速状态">Rust PPO · 检测中…</span>
+      <span id="desktop-pill-rust-ismcts" class="desktop-pill desktop-pill--muted" title="Rust SO-ISMCTS 树搜索加速状态">Rust SO-ISMCTS · 检测中…</span>
+    </div>
+    <div class="desktop-toolbar-actions">
+      <button id="btn-desktop-import-json" type="button" class="desktop-action-btn">导入配置 JSON</button>
+      <button id="btn-desktop-export-json" type="button" class="desktop-action-btn">导出配置 JSON</button>
+      <button id="btn-desktop-open-configs" type="button" class="desktop-action-btn">打开配置目录</button>
+      <button id="btn-desktop-open-logs" type="button" class="desktop-action-btn">打开日志目录</button>
+      <button id="btn-desktop-open-debug" type="button" class="desktop-action-btn">打开截图目录</button>
+    </div>
+  </section>
+
   <div class="app-shell">
     <!-- Left Navigation Rail (MFAAvalonia SideMenu) -->
     <nav class="nav-rail" aria-label="主导航">
@@ -95,8 +112,8 @@
               <p class="view-subtitle">先选择职业流派（感性 / 理性 / 异常）与培养角色，再配置自动/手动技能卡、固有道具、回忆效果及选卡/饮料偏好并一键启动</p>
             </div>
             <div class="hif-roster-quick-actions">
-              <select id="hif-import-select" class="hif-select-compact" aria-label="选择已有的培育档案 JSON">
-                <option value="">选择本地 produce_library*.json 导入...</option>
+              <select id="hif-import-select" class="hif-select-compact" aria-label="选择已有的配置文件 JSON">
+                <option value="">从 configs/ 配置库选择 JSON 导入...</option>
               </select>
               <button id="btn-hif-import-roster" type="button" class="btn-secondary">一键导入档案进入</button>
               <button id="btn-hif-skip-idol" type="button" class="btn-secondary">按当前职业直接配置 →</button>
@@ -180,6 +197,7 @@
             </div>
 
             <div class="hif-wb-actions">
+              <button id="btn-hif-save-to-configs" type="button" class="btn-secondary" title="直接保存到项目 configs/ 子文件夹">保存到配置库</button>
               <button id="btn-hif-export-json" type="button" class="btn-secondary">导出 JSON</button>
               <label class="btn-secondary hif-upload-label">
                 <span>导入文件</span>
@@ -340,6 +358,18 @@
                       <option value="auto">自动 (Rust 优先 / 自动回退)</option>
                       <option value="rust">Rust 多线程 (强制)</option>
                       <option value="python">Python (NumPy 纯CPU)</option>
+                    </select>
+                  </div>
+
+                  <div class="form-row">
+                    <div class="ppo-label-row">
+                      <label for="hif-ismcts-backend">SO-ISMCTS 搜索后端引擎</label>
+                      <span id="hif-ismcts-backend-status" class="ppo-status-pill ppo-status-pill--muted" role="status" aria-live="polite">检测中…</span>
+                    </div>
+                    <select id="hif-ismcts-backend" name="ismcts_backend" aria-describedby="hif-ismcts-backend-status">
+                      <option value="auto">自动 (Rust 优先 / 自动回退)</option>
+                      <option value="rust">Rust 搜索 (强制)</option>
+                      <option value="python">Python 纯CPU</option>
                     </select>
                   </div>
 
@@ -1132,7 +1162,7 @@
           <section class="glass-card settings-card">
             <h2>本地离线决策引擎与自检</h2>
             <div class="settings-grid settings-grid--engine">
-              <div class="form-row">
+              <div class="form-row settings-row--full">
                 <label for="set-engine-mode">本地决策引擎模式</label>
                 <select id="set-engine-mode">
                   <option value="heuristic">快速本地启发式规则引擎（毫秒级响应）</option>
@@ -1158,11 +1188,32 @@
                 <label for="set-ismcts-sims">混合引擎 ISMCTS 模拟次数</label>
                 <input id="set-ismcts-sims" type="number" min="4" max="512" step="8" value="32">
               </div>
+              <div class="form-row">
+                <div class="ppo-label-row">
+                  <label for="set-ismcts-backend">SO-ISMCTS 搜索后端引擎</label>
+                  <span id="set-ismcts-backend-status" class="ppo-status-pill ppo-status-pill--muted" role="status" aria-live="polite">检测中…</span>
+                </div>
+                <select id="set-ismcts-backend" name="ismcts_backend" aria-describedby="set-ismcts-backend-status">
+                  <option value="auto">自动 (Rust 优先 / 自动回退)</option>
+                  <option value="rust">Rust 搜索 (强制)</option>
+                  <option value="python">Python 纯CPU</option>
+                </select>
+              </div>
             </div>
             <div class="settings-footer-row">
               <button id="btn-save-engine" type="button" class="btn-secondary">保存引擎配置</button>
               <button id="btn-diag-engine" type="button" class="btn-secondary">运行本地决策引擎自检</button>
               <span id="diag-engine-result" class="muted-note" aria-live="polite"></span>
+            </div>
+          </section>
+
+          <section class="glass-card settings-card">
+            <h2>运行环境与目录状态</h2>
+            <div id="env-status-summary" class="about-text" role="status" aria-live="polite">正在检测 Python 解释器、依赖包、Rust 加速模块以及 logs/、configs/ 目录…</div>
+            <div class="settings-footer-row">
+              <button id="btn-refresh-env" type="button" class="btn-secondary">刷新环境状态</button>
+              <button id="btn-repair-env" type="button" class="btn-secondary">自动检测 / 修复运行环境</button>
+              <span id="env-repair-result" class="muted-note" role="status" aria-live="polite"></span>
             </div>
           </section>
 

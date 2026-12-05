@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
+import hmac
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
@@ -19,7 +20,11 @@ import logging
 import mimetypes
 import os
 from pathlib import Path
+import platform
 import queue
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -34,6 +39,12 @@ from demo.core.db import GakumasDB
 from demo.core.prompt import PromptBuilder
 from demo.core.scenarios import SCENARIO_REGISTRY, get_scenario_spec
 from demo.core.tracker import GameStateTracker
+from demo.env_bootstrap import (
+    check_environment,
+    ensure_environment,
+    get_configs_dir,
+    get_logs_dir,
+)
 from demo.maa_bridge.adb_controller import AdbConfig, AdbController
 from demo.maa_bridge.mock_controller import MockController
 from demo.maa_bridge.mumu_ipc_controller import (
@@ -51,10 +62,13 @@ from demo.schemas import (
 )
 from demo.sim.live_battle_planner import (
     LiveBattlePlannerConfig,
+    VALID_ISMCTS_BACKENDS,
     VALID_PPO_BACKENDS,
     get_default_ppo_backend_status,
+    normalize_ismcts_backend,
     normalize_ppo_backend,
 )
+from demo.sim.rust_bridge import is_rust_available, is_rust_ismcts_available
 from demo.vision.mock_generator import MockFrameGenerator
 from demo.vision.recognizer import recognize_screen
 from demo.web.hif_session import HifWorkbenchSession
@@ -69,6 +83,123 @@ ALLOWED_ASSET_ROOTS = (
     (PROJECT_ROOT / "drinks").resolve(),
     (PROJECT_ROOT / "p_items").resolve(),
 )
+_LOCALHOST_CLIENTS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"})
+_DIALOG_LOCK = threading.Lock()
+
+
+def get_default_desktop_logs_dir() -> Path:
+    """Return `<PROJECT_ROOT>/logs` (or AUTOGAKUMAS_LOGS_DIR / LocalAppData fallback)."""
+    return get_logs_dir(app_root=PROJECT_ROOT, create=False)
+
+
+def get_default_desktop_configs_dir() -> Path:
+    """Return `<PROJECT_ROOT>/configs` (or AUTOGAKUMAS_CONFIGS_DIR / LocalAppData fallback)."""
+    return get_configs_dir(app_root=PROJECT_ROOT, create=False)
+
+
+def _has_unsafe_path_syntax(raw_path: str) -> bool:
+    """Reject null bytes, UNC paths, or any explicit parent traversal segment."""
+    if "\x00" in raw_path:
+        return True
+    stripped = raw_path.strip()
+    if stripped.startswith("\\\\") or stripped.startswith("//"):
+        return True
+    parts = [p for p in stripped.replace("\\", "/").split("/") if p]
+    return any(part == ".." for part in parts)
+
+
+def _open_native_win32_json_dialog(
+    *,
+    save: bool,
+    title: str,
+    initial_dir: Optional[Path] = None,
+    default_name: str = "",
+) -> Tuple[bool, str]:
+    """
+    Show a native Windows file open/save dialog via ctypes comdlg32.dll
+    (GetOpenFileNameW / GetSaveFileNameW) without spawning a tkinter mainloop.
+    Returns (selected, selected_path).
+    """
+    if sys.platform != "win32":
+        raise RuntimeError("Native Win32 file dialogs are only supported on Windows")
+
+    import ctypes
+    from ctypes import wintypes
+
+    class OPENFILENAMEW(ctypes.Structure):
+        _fields_ = [
+            ("lStructSize", wintypes.DWORD),
+            ("hwndOwner", wintypes.HWND),
+            ("hInstance", wintypes.HINSTANCE),
+            ("lpstrFilter", wintypes.LPCWSTR),
+            ("lpstrCustomFilter", wintypes.LPWSTR),
+            ("nMaxCustFilter", wintypes.DWORD),
+            ("nFilterIndex", wintypes.DWORD),
+            ("lpstrFile", wintypes.LPWSTR),
+            ("nMaxFile", wintypes.DWORD),
+            ("lpstrFileTitle", wintypes.LPWSTR),
+            ("nMaxFileTitle", wintypes.DWORD),
+            ("lpstrInitialDir", wintypes.LPCWSTR),
+            ("lpstrTitle", wintypes.LPCWSTR),
+            ("Flags", wintypes.DWORD),
+            ("nFileOffset", wintypes.WORD),
+            ("nFileExtension", wintypes.WORD),
+            ("lpstrDefExt", wintypes.LPCWSTR),
+            ("lCustData", wintypes.LPARAM),
+            ("lpfnHook", ctypes.c_void_p),
+            ("lpTemplateName", wintypes.LPCWSTR),
+            ("pvReserved", ctypes.c_void_p),
+            ("dwReserved", wintypes.DWORD),
+            ("FlagsEx", wintypes.DWORD),
+        ]
+
+    OFN_OVERWRITEPROMPT = 0x00000002
+    OFN_NOCHANGEDIR = 0x00000008
+    OFN_PATHMUSTEXIST = 0x00000800
+    OFN_FILEMUSTEXIST = 0x00001000
+    OFN_EXPLORER = 0x00080000
+
+    comdlg32 = ctypes.WinDLL("comdlg32", use_last_error=True)
+    fn = comdlg32.GetSaveFileNameW if save else comdlg32.GetOpenFileNameW
+    fn.argtypes = [ctypes.POINTER(OPENFILENAMEW)]
+    fn.restype = wintypes.BOOL
+    comdlg32.CommDlgExtendedError.argtypes = []
+    comdlg32.CommDlgExtendedError.restype = wintypes.DWORD
+
+    filter_buf = ctypes.create_unicode_buffer(
+        "JSON 配置文件 (*.json)\0*.json\0所有文件 (*.*)\0*.*\0\0"
+    )
+    max_file = 32768
+    clean_default = os.path.basename(default_name.strip()) if default_name else ""
+    file_buf = ctypes.create_unicode_buffer(clean_default, max_file)
+    init_dir_str = str(initial_dir) if initial_dir and initial_dir.exists() else str(PROJECT_ROOT)
+    init_dir_buf = ctypes.create_unicode_buffer(init_dir_str)
+    title_buf = ctypes.create_unicode_buffer(title)
+    def_ext_buf = ctypes.create_unicode_buffer("json")
+
+    ofn = OPENFILENAMEW()
+    ofn.lStructSize = ctypes.sizeof(OPENFILENAMEW)
+    ofn.hwndOwner = None
+    ofn.lpstrFilter = ctypes.cast(filter_buf, wintypes.LPCWSTR)
+    ofn.nFilterIndex = 1
+    ofn.lpstrFile = ctypes.cast(file_buf, wintypes.LPWSTR)
+    ofn.nMaxFile = max_file
+    ofn.lpstrInitialDir = ctypes.cast(init_dir_buf, wintypes.LPCWSTR)
+    ofn.lpstrTitle = ctypes.cast(title_buf, wintypes.LPCWSTR)
+    ofn.lpstrDefExt = ctypes.cast(def_ext_buf, wintypes.LPCWSTR)
+    if save:
+        ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT
+    else:
+        ofn.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST
+
+    with _DIALOG_LOCK:
+        ok = bool(fn(ctypes.byref(ofn)))
+        if ok:
+            return True, file_buf.value
+        err_code = int(comdlg32.CommDlgExtendedError())
+        if err_code == 0:
+            return False, ""
+        raise RuntimeError(f"Win32 file dialog failed (CommDlgExtendedError=0x{err_code:04X})")
 
 
 def _now_hms() -> str:
@@ -128,6 +259,7 @@ class InstanceConfig:
     engine_mode: str = "heuristic"  # 'heuristic' | 'hybrid'
     ppo_episodes: int = 400
     ppo_backend: str = "auto"  # 'auto' | 'rust' | 'python'
+    ismcts_backend: str = "auto"  # 'auto' | 'rust' | 'python'
     ismcts_sims: int = 32
     tasks_enabled: Dict[str, bool] = field(
         default_factory=lambda: {
@@ -162,6 +294,7 @@ class InstanceConfig:
             "engine_mode": self.engine_mode,
             "ppo_episodes": self.ppo_episodes,
             "ppo_backend": normalize_ppo_backend(self.ppo_backend),
+            "ismcts_backend": normalize_ismcts_backend(self.ismcts_backend),
             "ismcts_sims": self.ismcts_sims,
             "offline_only": True,
             "tasks_enabled": dict(self.tasks_enabled),
@@ -227,29 +360,33 @@ class InstanceSession:
     def _build_local_agent(self) -> Tuple[Any, Tuple[Any, ...]]:
         if self.config.engine_mode == "hybrid":
             pb = normalize_ppo_backend(self.config.ppo_backend)
+            ib = normalize_ismcts_backend(self.config.ismcts_backend)
             agent = LocalHybridDecisionAgent(
                 db=self.db,
                 planner_cfg=LiveBattlePlannerConfig(
                     ppo_episodes=int(self.config.ppo_episodes),
                     ppo_backend=pb,
+                    ismcts_backend=ib,
                     ismcts_simulations=int(self.config.ismcts_sims),
                 ),
             )
-            sig = ("hybrid", int(self.config.ppo_episodes), int(self.config.ismcts_sims), pb)
+            sig = ("hybrid", int(self.config.ppo_episodes), int(self.config.ismcts_sims), ib, pb)
             return agent, sig
         return LocalDecisionAgent(), ("heuristic",)
 
     def get_ppo_engine_status(self) -> Dict[str, Any]:
         pb = normalize_ppo_backend(self.config.ppo_backend)
+        ib = normalize_ismcts_backend(self.config.ismcts_backend)
         bp = getattr(self._agent, "battle_planner", None) if self._agent is not None else None
         if bp is not None and hasattr(bp, "get_ppo_backend_status"):
             try:
                 st = bp.get_ppo_backend_status()
                 st["configured_backend"] = pb
+                st["ismcts_configured_backend"] = ib
                 return st
             except Exception:
                 pass
-        return get_default_ppo_backend_status(pb)
+        return get_default_ppo_backend_status(pb, ismcts_configured_backend=ib)
 
     def _checkpoint_file(self) -> Optional[Path]:
         # Web UI runs keep state in-memory so demo/state/ is never created on disk.
@@ -401,6 +538,7 @@ class InstanceSession:
                 "hybrid",
                 int(self.config.ppo_episodes),
                 int(self.config.ismcts_sims),
+                normalize_ismcts_backend(self.config.ismcts_backend),
                 normalize_ppo_backend(self.config.ppo_backend),
             )
             if self.config.engine_mode == "hybrid"
@@ -666,10 +804,25 @@ class InstanceSession:
 class WebSessionManager:
     """Manages multiple MFAAvalonia-style instances, SSE notifications, and DB library queries."""
 
-    def __init__(self, db_path: Optional[str] = None, auto_preview: bool = True):
+    def __init__(
+        self,
+        db_path: Optional[str] = None,
+        auto_preview: bool = True,
+        desktop_token: str = "",
+        desktop_mode: bool = False,
+        logs_dir: Optional[str | Path] = None,
+        configs_dir: Optional[str | Path] = None,
+        persist_runtime_settings: bool = False,
+    ):
         self.db = GakumasDB(db_path=db_path or str(PROJECT_ROOT / "gakumas_library.db"))
         self.lock = threading.RLock()
         self._subscribers: List[queue.Queue] = []
+        self.desktop_token: str = (desktop_token or "").strip()
+        self.desktop_mode: bool = bool(desktop_mode)
+        self.logs_dir: Path = get_logs_dir(logs_dir, app_root=PROJECT_ROOT, create=False)
+        self.configs_dir: Path = get_configs_dir(configs_dir, app_root=PROJECT_ROOT, create=False)
+        self.persist_runtime_settings: bool = bool(persist_runtime_settings)
+        self._mumu_health_cache: Optional[Tuple[float, Dict[str, Any]]] = None
 
         self.instances: Dict[str, InstanceSession] = {
             "default": InstanceSession(
@@ -693,7 +846,15 @@ class WebSessionManager:
         }
         self.active_id: str = "default"
         self._next_custom_idx: int = 1
-        self.hif = HifWorkbenchSession(self.db, broadcast_fn=self.broadcast)
+        self.hif = HifWorkbenchSession(
+            self.db,
+            broadcast_fn=self.broadcast,
+            logs_dir=self.logs_dir,
+            configs_dir=self.configs_dir,
+            persist_settings=self.persist_runtime_settings,
+        )
+        if self.persist_runtime_settings:
+            self._load_app_settings()
 
         if auto_preview:
             for inst in self.instances.values():
@@ -701,6 +862,76 @@ class WebSessionManager:
                     inst.capture_preview()
                 except Exception as exc:
                     logger.warning("Initial preview capture failed for %s: %s", inst.id, exc)
+
+    def _app_settings_path(self) -> Path:
+        return self.configs_dir / "app_settings.json"
+
+    def _save_app_settings(self) -> None:
+        if not self.persist_runtime_settings:
+            return
+        try:
+            self.configs_dir.mkdir(parents=True, exist_ok=True)
+            active = self.get_active()
+            with active.lock:
+                cfg = active.config
+                data = {
+                    "mumu_path": cfg.mumu_path,
+                    "mumu_instance_index": cfg.mumu_instance_index,
+                    "mumu_display_id": cfg.mumu_display_id,
+                    "adb_host": cfg.adb_host,
+                    "adb_port": cfg.adb_port,
+                    "adb_root_pwd": cfg.adb_root_pwd,
+                    "win32_title": cfg.win32_title,
+                    "engine_mode": cfg.engine_mode,
+                    "ppo_episodes": cfg.ppo_episodes,
+                    "ppo_backend": normalize_ppo_backend(cfg.ppo_backend),
+                    "ismcts_backend": normalize_ismcts_backend(cfg.ismcts_backend),
+                    "ismcts_sims": cfg.ismcts_sims,
+                }
+            target = self._app_settings_path()
+            tmp = target.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(target)
+        except Exception as exc:
+            logger.debug("App settings autosave skipped: %s", exc)
+
+    def _load_app_settings(self) -> None:
+        target = self._app_settings_path()
+        if not target.is_file():
+            return
+        try:
+            data = json.loads(target.read_text(encoding="utf-8-sig"))
+            if not isinstance(data, dict):
+                return
+            for inst in self.instances.values():
+                with inst.lock:
+                    cfg = inst.config
+                    if isinstance(data.get("mumu_path"), str):
+                        cfg.mumu_path = data["mumu_path"].strip()
+                    if data.get("mumu_instance_index") is not None:
+                        cfg.mumu_instance_index = max(0, min(64, int(data["mumu_instance_index"])))
+                    if data.get("mumu_display_id") is not None:
+                        cfg.mumu_display_id = max(0, min(16, int(data["mumu_display_id"])))
+                    if isinstance(data.get("adb_host"), str) and data["adb_host"].strip():
+                        cfg.adb_host = data["adb_host"].strip()
+                    if data.get("adb_port") is not None:
+                        cfg.adb_port = max(1, min(65535, int(data["adb_port"])))
+                    if isinstance(data.get("adb_root_pwd"), str):
+                        cfg.adb_root_pwd = data["adb_root_pwd"].strip()
+                    if isinstance(data.get("win32_title"), str):
+                        cfg.win32_title = data["win32_title"]
+                    if data.get("engine_mode") in ("heuristic", "hybrid"):
+                        cfg.engine_mode = str(data["engine_mode"])
+                    if data.get("ppo_episodes") is not None:
+                        cfg.ppo_episodes = max(16, min(10000, int(data["ppo_episodes"])))
+                    if data.get("ppo_backend") in VALID_PPO_BACKENDS:
+                        cfg.ppo_backend = normalize_ppo_backend(data["ppo_backend"])
+                    if data.get("ismcts_backend") in VALID_ISMCTS_BACKENDS:
+                        cfg.ismcts_backend = normalize_ismcts_backend(data["ismcts_backend"])
+                    if data.get("ismcts_sims") is not None:
+                        cfg.ismcts_sims = max(4, min(512, int(data["ismcts_sims"])))
+        except Exception as exc:
+            logger.warning("Failed to restore app_settings.json: %s", exc)
 
     def get_active(self) -> InstanceSession:
         with self.lock:
@@ -821,10 +1052,15 @@ class WebSessionManager:
             "scenario_preset": ("hajime_regular", "sequence", "battle_turn", "produce_schedule", "card_reward", "shop", "popup"),
             "engine_mode": ("heuristic", "hybrid"),
             "ppo_backend": VALID_PPO_BACKENDS,
+            "ismcts_backend": VALID_ISMCTS_BACKENDS,
         }
         for ek, allowed in valid_enums.items():
             if ek in payload and payload[ek] is not None:
-                val = str(payload[ek]).strip().lower() if ek == "ppo_backend" else str(payload[ek]).strip()
+                val = (
+                    str(payload[ek]).strip().lower()
+                    if ek in ("ppo_backend", "ismcts_backend")
+                    else str(payload[ek]).strip()
+                )
                 if val not in allowed:
                     raise ValueError(f"Invalid {ek}: {val!r} (expected one of {allowed})")
 
@@ -857,11 +1093,11 @@ class WebSessionManager:
         rebuild_needed = False
         with inst.lock:
             cfg = inst.config
-            for key in ("mode", "plan", "scenario_id", "scenario_preset", "adb_host", "adb_root_pwd", "mumu_path", "win32_title", "engine_mode", "ppo_backend"):
+            for key in ("mode", "plan", "scenario_id", "scenario_preset", "adb_host", "adb_root_pwd", "mumu_path", "win32_title", "engine_mode", "ppo_backend", "ismcts_backend"):
                 if key in payload and payload[key] is not None:
                     if key == "win32_title":
                         val = str(payload[key])
-                    elif key == "ppo_backend":
+                    elif key in ("ppo_backend", "ismcts_backend"):
                         val = str(payload[key]).strip().lower()
                     else:
                         val = str(payload[key]).strip()
@@ -869,7 +1105,7 @@ class WebSessionManager:
                         setattr(cfg, key, val)
                         if key in ("mode", "plan", "scenario_id", "scenario_preset", "adb_host", "adb_root_pwd", "mumu_path", "win32_title"):
                             rebuild_needed = True
-                        elif key in ("engine_mode", "ppo_backend"):
+                        elif key in ("engine_mode", "ppo_backend", "ismcts_backend"):
                             if inst._agent is not None and hasattr(inst._agent, "close"):
                                 try:
                                     inst._agent.close()
@@ -942,6 +1178,7 @@ class WebSessionManager:
         with inst.lock:
             out_cfg = inst.config.to_public_dict()
             out_engine = inst.get_ppo_engine_status()
+        self._save_app_settings()
         self.broadcast("state")
         return {"ok": True, "config": out_cfg, "ppo_engine": out_engine}
 
@@ -1046,6 +1283,7 @@ class WebSessionManager:
         with inst.lock:
             out_cfg = inst.config.to_public_dict()
             out_engine = inst.get_ppo_engine_status()
+        self._save_app_settings()
         self.broadcast("state")
         return {"ok": True, "config": out_cfg, "ppo_engine": out_engine}
 
@@ -1057,16 +1295,288 @@ class WebSessionManager:
         with inst.lock:
             out_cfg = inst.config.to_public_dict()
             out_engine = inst.get_ppo_engine_status()
+        self._save_app_settings()
         self.broadcast("state")
         return {"ok": True, "config": out_cfg, "ppo_engine": out_engine}
 
-    def stop_all(self) -> None:
+    def stop_all(self) -> Dict[str, Any]:
+        with self.hif.lock:
+            stopped_hif = bool(self.hif.running)
         self.hif.stop()
+        stopped_instances = 0
         with self.lock:
             for inst in self.instances.values():
-                inst.stop_event.set()
-                inst.running = False
-                inst.reset_controller()
+                with inst.lock:
+                    if inst.running:
+                        stopped_instances += 1
+                    inst.stop_event.set()
+                    inst.running = False
+                    inst.reset_controller()
+        self.broadcast("state")
+        return {
+            "ok": True,
+            "stopped_hif": stopped_hif,
+            "stopped_instances": stopped_instances,
+        }
+
+    def close(self) -> None:
+        """Stop all active sessions and cleanly close the read-only SQLite DB."""
+        try:
+            self.stop_all()
+        except Exception:
+            pass
+        try:
+            self.db.close()
+        except Exception:
+            pass
+
+    def _get_cached_mumu_instances(self, force_refresh: bool = False) -> Dict[str, Any]:
+        now = time.monotonic()
+        if not force_refresh and self._mumu_health_cache is not None:
+            ts, cached = self._mumu_health_cache
+            if (now - ts) < 5.0:
+                return cached
+        try:
+            # Keep timeout well under AutoGakumas.exe's 800ms health-poll read timeout.
+            info = discover_mumu_instances(timeout=0.4)
+        except Exception as exc:
+            info = {"ok": False, "mumu_root": "", "dll_path": "", "manager_path": "", "instances": [], "error": str(exc)}
+        self._mumu_health_cache = (now, info)
+        return info
+
+    def get_desktop_health(self, force_refresh: bool = False) -> Dict[str, Any]:
+        db_ok = False
+        try:
+            cur = self.db.connection.cursor()
+            cur.execute("SELECT 1")
+            row = cur.fetchone()
+            db_ok = bool(row is not None and row[0] == 1)
+        except Exception:
+            db_ok = False
+
+        try:
+            rust_ppo = bool(is_rust_available())
+        except Exception:
+            rust_ppo = False
+
+        try:
+            rust_ismcts = bool(is_rust_ismcts_available())
+        except Exception:
+            rust_ismcts = False
+
+        mumu_info = self._get_cached_mumu_instances(force_refresh=force_refresh)
+        return {
+            "ok": True,
+            "pid": os.getpid(),
+            "python_version": platform.python_version(),
+            "db_ok": db_ok,
+            "rust_ppo_available": rust_ppo,
+            "rust_ismcts_available": rust_ismcts,
+            "mumu_instances": mumu_info,
+            "desktop_mode": self.desktop_mode,
+            "logs_dir": str(self.logs_dir),
+            "configs_dir": str(self.configs_dir),
+        }
+
+    def get_env_status(self) -> Dict[str, Any]:
+        status = check_environment(
+            PROJECT_ROOT,
+            log_dir=self.logs_dir,
+            configs_dir=self.configs_dir,
+        )
+        status["mumu_instances"] = self._get_cached_mumu_instances(force_refresh=False)
+        return status
+
+    def run_env_setup(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        _ = payload
+        return ensure_environment(
+            PROJECT_ROOT,
+            log_dir=self.logs_dir,
+            configs_dir=self.configs_dir,
+            force_reinstall_wheel=False,
+        )
+
+    def open_desktop_path(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        target = str(payload.get("target") or "").strip().lower()
+        raw_path = str(payload.get("path") or "").strip()
+        dry_run = bool(payload.get("dry_run", False))
+
+        if target not in ("project_root", "logs", "configs", "cache", "debug_dir"):
+            raise ValueError(f"Unsupported open-path target: {target!r}")
+
+        if raw_path and _has_unsafe_path_syntax(raw_path):
+            raise PermissionError("Path traversal or unsafe path syntax is forbidden")
+
+        project_root = PROJECT_ROOT.resolve()
+        forbidden_state_dir = (project_root / "demo" / "state").resolve()
+        fallback_used = False
+
+        if target == "project_root":
+            base = project_root
+            if raw_path:
+                cand_in = Path(raw_path)
+                candidate = (cand_in if cand_in.is_absolute() else base / cand_in).resolve()
+                if not candidate.is_relative_to(base):
+                    raise PermissionError("Path is outside allowed project_root directory")
+                if candidate == forbidden_state_dir or candidate.is_relative_to(forbidden_state_dir):
+                    raise PermissionError("Access to demo/state is forbidden")
+                if not candidate.exists():
+                    raise ValueError(f"Target path does not exist: {raw_path}")
+                resolved = candidate
+            else:
+                resolved = base
+        elif target == "logs":
+            base = self.logs_dir.resolve()
+            if not dry_run:
+                base.mkdir(parents=True, exist_ok=True)
+            if raw_path:
+                cand_in = Path(raw_path)
+                candidate = (cand_in if cand_in.is_absolute() else base / cand_in).resolve()
+                if not candidate.is_relative_to(base):
+                    raise PermissionError("Path is outside allowed logs directory")
+                resolved = candidate
+            else:
+                resolved = base
+        elif target == "configs":
+            base = self.configs_dir.resolve()
+            if not dry_run:
+                base.mkdir(parents=True, exist_ok=True)
+            if raw_path:
+                cand_in = Path(raw_path)
+                candidate = (cand_in if cand_in.is_absolute() else base / cand_in).resolve()
+                if not candidate.is_relative_to(base):
+                    raise PermissionError("Path is outside allowed configs directory")
+                resolved = candidate
+            else:
+                resolved = base
+        elif target == "cache":
+            base = (project_root / "demo" / "cache").resolve()
+            if not dry_run:
+                base.mkdir(parents=True, exist_ok=True)
+            if raw_path:
+                cand_in = Path(raw_path)
+                candidate = (cand_in if cand_in.is_absolute() else base / cand_in).resolve()
+                if not candidate.is_relative_to(base):
+                    raise PermissionError("Path is outside allowed cache directory")
+                resolved = candidate
+            else:
+                resolved = base
+        else:  # target == "debug_dir"
+            if raw_path:
+                cand_in = Path(raw_path)
+                candidate = (cand_in if cand_in.is_absolute() else project_root / cand_in).resolve()
+                if candidate.parent != project_root or not candidate.name.startswith("debug_live_"):
+                    raise PermissionError(
+                        "debug_dir must be a debug_live_* directory directly inside PROJECT_ROOT"
+                    )
+                if not candidate.is_dir():
+                    raise ValueError(f"debug_dir does not exist: {candidate.name}")
+                resolved = candidate
+            else:
+                resolved_debug: Optional[Path] = None
+                cfg_debug = str(self.hif.run_config.get("debug_dir") or "").strip()
+                if cfg_debug and not _has_unsafe_path_syntax(cfg_debug):
+                    c_in = Path(cfg_debug)
+                    c_res = (c_in if c_in.is_absolute() else project_root / c_in).resolve()
+                    if (
+                        c_res.parent == project_root
+                        and c_res.name.startswith("debug_live_")
+                        and c_res.is_dir()
+                    ):
+                        resolved_debug = c_res
+                if resolved_debug is None:
+                    debug_dirs = [
+                        p
+                        for p in project_root.iterdir()
+                        if p.is_dir() and p.name.startswith("debug_live_")
+                    ]
+                    if debug_dirs:
+                        resolved_debug = max(debug_dirs, key=lambda p: p.stat().st_mtime).resolve()
+                if resolved_debug is not None:
+                    resolved = resolved_debug
+                else:
+                    resolved = project_root
+                    fallback_used = True
+
+        if not dry_run:
+            if sys.platform == "win32":
+                creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                subprocess.Popen(
+                    ["explorer.exe", str(resolved)],
+                    creationflags=creationflags,
+                )
+            else:
+                raise RuntimeError("Opening directories in Explorer is only supported on Windows")
+
+        return {
+            "ok": True,
+            "target": target,
+            "path": str(resolved),
+            "dry_run": dry_run,
+            "opened": not dry_run,
+            "fallback_to_project_root": fallback_used,
+        }
+
+    def pick_desktop_json(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        title = str(payload.get("title") or "导入 H.I.F 配置 JSON").strip() or "导入 H.I.F 配置 JSON"
+        self.configs_dir.mkdir(parents=True, exist_ok=True)
+        selected, selected_path = _open_native_win32_json_dialog(
+            save=False,
+            title=title,
+            initial_dir=self.configs_dir,
+        )
+        if not selected or not selected_path:
+            return {"ok": True, "cancelled": True, "path": "", "data": None}
+
+        try:
+            text = Path(selected_path).read_text(encoding="utf-8-sig")
+            parsed = json.loads(text)
+            if not isinstance(parsed, dict):
+                raise ValueError("JSON root must be an object")
+        except Exception as exc:
+            raise ValueError(f"无法解析 JSON 文件 ({selected_path}): {exc}") from exc
+
+        return {
+            "ok": True,
+            "cancelled": False,
+            "path": selected_path,
+            "data": parsed,
+        }
+
+    def save_desktop_json(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        data = payload.get("data")
+        if data is None:
+            data = self.hif.build_library_payload()
+        if not isinstance(data, dict):
+            raise ValueError("save-json 'data' must be a JSON object")
+
+        plan_name = str(data.get("plan") or self.hif.selected_plan or "logic").strip() or "logic"
+        pid_part = data.get("p_idol_id") or self.hif.selected_p_idol_id or "custom"
+        default_name = str(
+            payload.get("default_name") or f"hif_config_{plan_name}_{pid_part}.json"
+        ).strip()
+        if not default_name.lower().endswith(".json"):
+            default_name += ".json"
+        title = str(payload.get("title") or "导出 H.I.F 配置 JSON").strip() or "导出 H.I.F 配置 JSON"
+
+        self.configs_dir.mkdir(parents=True, exist_ok=True)
+        selected, selected_path = _open_native_win32_json_dialog(
+            save=True,
+            title=title,
+            initial_dir=self.configs_dir,
+            default_name=default_name,
+        )
+        if not selected or not selected_path:
+            return {"ok": True, "cancelled": True, "path": ""}
+
+        out_path = Path(selected_path)
+        serialized = json.dumps(data, ensure_ascii=False, indent=2)
+        out_path.write_text(serialized, encoding="utf-8")
+        return {
+            "ok": True,
+            "cancelled": False,
+            "path": str(out_path),
+        }
 
     def test_mumu_ipc_connection(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         mumu_path = str(payload.get("mumu_path") or "").strip() or None
@@ -1320,10 +1830,43 @@ class GakumasWebHandler(BaseHTTPRequestHandler):
         ctype, _ = mimetypes.guess_type(str(candidate))
         self._send_bytes(candidate.read_bytes(), ctype or "application/octet-stream", cache_control=cache_control)
 
+    def _verify_desktop_access(self, qs: Dict[str, List[str]]) -> bool:
+        """Enforce localhost-only access + X-Desktop-Token (or ?token=) when configured."""
+        client_host = str(self.client_address[0] if self.client_address else "")
+        if client_host not in _LOCALHOST_CLIENTS:
+            self._send_json(
+                {"ok": False, "error": "Desktop API is restricted to localhost"},
+                status=HTTPStatus.FORBIDDEN,
+            )
+            return False
+
+        expected = self.manager.desktop_token
+        if expected:
+            provided = (self.headers.get("X-Desktop-Token") or "").strip()
+            if not provided:
+                provided = (qs.get("token", [""])[0] or "").strip()
+            if not provided or not hmac.compare_digest(provided, expected):
+                self._send_json(
+                    {"ok": False, "error": "Invalid or missing desktop token"},
+                    status=HTTPStatus.FORBIDDEN,
+                )
+                return False
+        return True
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
+
+        if path.startswith("/api/desktop/"):
+            if not self._verify_desktop_access(qs):
+                return
+            if path == "/api/desktop/health":
+                force_refresh = (qs.get("refresh", ["0"])[0] or "0").lower() in ("1", "true", "yes")
+                self._send_json(self.manager.get_desktop_health(force_refresh=force_refresh))
+                return
+            self._send_json({"ok": False, "error": f"Endpoint not found: {path}"}, status=HTTPStatus.NOT_FOUND)
+            return
 
         if path == "/" or path == "/index.html":
             index_file = STATIC_DIR / "index.html"
@@ -1451,6 +1994,10 @@ class GakumasWebHandler(BaseHTTPRequestHandler):
             self._send_json(self.manager.hif.build_library_payload())
             return
 
+        if path == "/api/env/status":
+            self._send_json(self.manager.get_env_status())
+            return
+
         if path in ("/api/hif/mumu-instances", "/api/mumu-instances"):
             m_path = qs.get("mumu_path", [None])[0]
             self._send_json(self.manager.hif.discover_mumu(mumu_path=m_path))
@@ -1464,6 +2011,10 @@ class GakumasWebHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
+        qs = parse_qs(parsed.query)
+        if path.startswith("/api/desktop/"):
+            if not self._verify_desktop_access(qs):
+                return
         try:
             body = self._read_json_body()
         except Exception as exc:
@@ -1471,6 +2022,18 @@ class GakumasWebHandler(BaseHTTPRequestHandler):
             return
 
         try:
+            if path == "/api/desktop/open-path":
+                self._send_json(self.manager.open_desktop_path(body))
+                return
+            if path == "/api/desktop/pick-json":
+                self._send_json(self.manager.pick_desktop_json(body))
+                return
+            if path == "/api/desktop/save-json":
+                self._send_json(self.manager.save_desktop_json(body))
+                return
+            if path == "/api/desktop/stop-all":
+                self._send_json(self.manager.stop_all())
+                return
             if path == "/api/instance/select":
                 self._send_json(self.manager.select_instance(str(body.get("instance_id") or "")))
                 return
@@ -1562,6 +2125,12 @@ class GakumasWebHandler(BaseHTTPRequestHandler):
             if path == "/api/hif/import-library":
                 self._send_json(self.manager.hif.import_library(body))
                 return
+            if path == "/api/hif/save-config-file":
+                self._send_json(self.manager.hif.save_library_to_configs(body))
+                return
+            if path == "/api/env/setup":
+                self._send_json(self.manager.run_env_setup(body))
+                return
             if path == "/api/hif/preview":
                 self._send_json(self.manager.hif.capture_preview())
                 return
@@ -1623,8 +2192,21 @@ def create_web_server(
     port: int = 8765,
     db_path: Optional[str] = None,
     auto_preview: bool = True,
+    desktop_token: str = "",
+    desktop_mode: bool = False,
+    logs_dir: Optional[str | Path] = None,
+    configs_dir: Optional[str | Path] = None,
+    persist_runtime_settings: bool = False,
 ) -> Tuple[ThreadingHTTPServer, WebSessionManager]:
-    manager = WebSessionManager(db_path=db_path, auto_preview=auto_preview)
+    manager = WebSessionManager(
+        db_path=db_path,
+        auto_preview=auto_preview,
+        desktop_token=desktop_token,
+        desktop_mode=desktop_mode,
+        logs_dir=logs_dir,
+        configs_dir=configs_dir,
+        persist_runtime_settings=persist_runtime_settings,
+    )
     handler_cls = partial(GakumasWebHandler, session_manager=manager)
     httpd = ThreadingHTTPServer((host, port), handler_cls)
     httpd.daemon_threads = True
@@ -1637,7 +2219,13 @@ def run_web_server(
     db_path: Optional[str] = None,
     open_browser: bool = False,
 ) -> None:
-    httpd, manager = create_web_server(host=host, port=port, db_path=db_path, auto_preview=True)
+    httpd, manager = create_web_server(
+        host=host,
+        port=port,
+        db_path=db_path,
+        auto_preview=True,
+        persist_runtime_settings=True,
+    )
     actual_port = httpd.server_address[1]
     url = f"http://{host}:{actual_port}/"
     print(f"[Gakumas Web UI] Running MFAAvalonia-style workbench at {url}")

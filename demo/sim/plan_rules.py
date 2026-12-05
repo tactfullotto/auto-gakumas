@@ -805,7 +805,6 @@ class LogicBattleRules(BasePlanBattleRules):
                 return True
             if eff_rem <= 1:
                 return True
-        has_zfin = has_zeroing if has_zeroing is not None else sim.has_unexhausted_zeroing_finisher()
         if drink_cfg is not None:
             if self.is_active_retrigger_drink(drink_cfg):
                 has_km = has_kimegao if has_kimegao is not None else self.has_unexhausted_kimegao_card(sim)
@@ -830,9 +829,55 @@ class LogicBattleRules(BasePlanBattleRules):
                         and not self.can_drink25_combo_senobi_now(sim, drink_cfg)
                     ):
                         return True
-            if fin_window > 0 and has_zfin and self.is_score_buff_drink(drink_cfg):
+            if fin_window > 0 and self.is_score_buff_drink(drink_cfg):
                 dur = self.score_buff_drink_duration(drink_cfg)
                 if dur > 0 and eff_rem > dur:
+                    return True
+        return False
+
+    def can_play_free_mental_before_armed_active(
+        self,
+        sim: "HeadlessBattleSimulator",
+        mental_inst: "CardInstance",
+        active_target_insts: Any,
+    ) -> bool:
+        """Return True if a safe free Mental card can be played now without starving all armed Active targets."""
+        if mental_inst.cfg.card_type != "mental":
+            return False
+        if not sim.is_safe_dominating_free_card(mental_inst):
+            return False
+        if not active_target_insts:
+            return False
+        m_var, m_amt = sim._effective_cost(mental_inst.cfg, owner=mental_inst)
+        post_buff_delta: Dict[str, int] = {}
+        if m_var == "cost":
+            spend_g = min(sim.genki, m_amt)
+            post_genki = sim.genki - spend_g
+            post_stamina = sim.stamina - (m_amt - spend_g)
+        elif m_var == "stamina":
+            post_genki = sim.genki
+            post_stamina = sim.stamina - m_amt
+        elif m_var == "none":
+            post_genki = sim.genki
+            post_stamina = sim.stamina
+        else:
+            post_genki = sim.genki
+            post_stamina = sim.stamina
+            post_buff_delta[m_var] = m_amt
+        if post_stamina < 0:
+            return False
+        for t_inst in active_target_insts:
+            t_var, t_amt = sim._effective_cost(t_inst.cfg, owner=t_inst)
+            if t_var == "cost":
+                if (post_genki + post_stamina) >= t_amt:
+                    return True
+            elif t_var == "stamina":
+                if post_stamina >= t_amt:
+                    return True
+            elif t_var == "none":
+                return True
+            else:
+                if (int(sim.buffs.get(t_var, 0) or 0) - post_buff_delta.get(t_var, 0)) >= t_amt:
                     return True
         return False
 
@@ -859,11 +904,30 @@ class LogicBattleRules(BasePlanBattleRules):
                     active_aids,
                     lambda a: sim.hand[action_map[a][1]].cfg,
                 )
+                active_target_insts = [sim.hand[action_map[a][1]] for a in active_aids]
+                safe_mental = {
+                    aid
+                    for aid, (kind, idx) in action_map.items()
+                    if kind == "card"
+                    and self.can_play_free_mental_before_armed_active(
+                        sim, sim.hand[idx], active_target_insts
+                    )
+                }
+                if safe_mental:
+                    if sim.card_uses_remaining == 1 or any(
+                        sim.has_unused_memory_extra_use(sim.hand[action_map[a][1]])
+                        for a in safe_mental
+                    ):
+                        chosen_cards = safe_mental
+                    else:
+                        chosen_cards = active_aids | safe_mental
+                else:
+                    chosen_cards = active_aids
                 return (
                     {
                         aid: v
                         for aid, v in action_map.items()
-                        if aid in active_aids
+                        if aid in chosen_cards
                         or (v[0] == "drink" and not self.is_active_retrigger_drink(sim.available_drinks[v[1]]))
                     },
                     True,
@@ -945,10 +1009,29 @@ class LogicBattleRules(BasePlanBattleRules):
                     active_root,
                     lambda a: sim.hand[root_map[a][1]].cfg,
                 )
+                active_target_insts = [sim.hand[root_map[a][1]] for a in active_root]
+                safe_mental = {
+                    a
+                    for a in root_legal
+                    if root_map.get(a, ("", -1))[0] == "card"
+                    and self.can_play_free_mental_before_armed_active(
+                        sim, sim.hand[root_map[a][1]], active_target_insts
+                    )
+                }
+                if safe_mental:
+                    if sim.card_uses_remaining == 1 or any(
+                        sim.has_unused_memory_extra_use(sim.hand[root_map[a][1]])
+                        for a in safe_mental
+                    ):
+                        chosen_cards = safe_mental
+                    else:
+                        chosen_cards = active_root | safe_mental
+                else:
+                    chosen_cards = active_root
                 pruned = [
                     a
                     for a in root_legal
-                    if a in active_root
+                    if a in chosen_cards
                     or (
                         root_map.get(a, ("", -1))[0] == "drink"
                         and not self.is_active_retrigger_drink(sim.available_drinks[root_map[a][1]])

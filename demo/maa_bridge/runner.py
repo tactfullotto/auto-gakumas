@@ -570,7 +570,7 @@ class GakumasRunner:
             obs: Optional[ScreenObservation] = None
             precaptured_frame: Optional[np.ndarray] = None
             precaptured_ts: float = 0.0
-            max_loading_waits = 6 if (self.mode != "mock" and not isinstance(self.controller, MockController)) else 1
+            max_loading_waits = 8 if (self.mode != "mock" and not isinstance(self.controller, MockController)) else 1
             schedule_entry_settled = False
             for load_try in range(max_loading_waits):
                 frame = None
@@ -604,7 +604,11 @@ class GakumasRunner:
                     and max_loading_waits > 1
                     and (
                         (not obs.cards and load_try == 0)
-                        or (self._is_live_controller() and (not obs.options or not obs.cards) and load_try < 4)
+                        or (
+                            self._is_live_controller()
+                            and (not obs.options or not obs.cards)
+                            and load_try < min(max_loading_waits - 1, 7)
+                        )
                     )
                 ):
                     logger.info(

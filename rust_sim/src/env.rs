@@ -4,11 +4,74 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::ir::{BuffKey, CardIR, CardType, CompiledIR, Phase, Plan, Rarity, TurnSpecIR};
+use crate::ir::{
+    BuffKey, CardIR, CardType, CompiledIR, Phase, Plan, Rarity, SimStateSnapshotIR, TurnSpecIR,
+};
 use crate::ppo::{PpoEnv, StepOutcome};
 use crate::sim::{BattleSim, Metamorphosis, MotivationEconomy, SimAction, MAX_HAND_SIZE};
 
 pub const SCALAR_DIMS: usize = 162;
+
+pub fn card_slot_index_for_ir(ir: &CompiledIR, cfg: &CardIR) -> i32 {
+    if cfg.slot_id >= 0 {
+        return cfg.slot_id;
+    }
+    let dyn_slots = &ir.codec.dynamic_card_slots;
+    if dyn_slots.len() >= 5 {
+        if cfg.tags.has_unconditional_card_uses_gain
+            || !cfg.tags.cond_card_uses_blocks.is_empty()
+            || cfg.free_extra_use_first_play
+        {
+            return dyn_slots[0] as i32;
+        }
+        if cfg.card_type == CardType::Mental {
+            return dyn_slots[1] as i32;
+        }
+        if cfg.card_type == CardType::Active {
+            return if cfg.limit_count == Some(1) {
+                dyn_slots[3] as i32
+            } else {
+                dyn_slots[2] as i32
+            };
+        }
+        return dyn_slots[4] as i32;
+    }
+    -1
+}
+
+pub fn legal_mask_and_map_for_sim(
+    sim: &mut BattleSim,
+    prune_dominated: bool,
+    mask_out: &mut [bool],
+    map_out: &mut [Option<SimAction>],
+) {
+    let mut hp_buf = [false; MAX_HAND_SIZE];
+    let hlen = sim.hand.len();
+    if hlen <= MAX_HAND_SIZE {
+        for (i, &u) in sim.hand.iter().enumerate() {
+            hp_buf[i] = sim.can_play_card(u);
+        }
+        compute_legal_mask_and_map_for_sim(sim, &hp_buf[..hlen], prune_dominated, mask_out, map_out);
+    } else {
+        let hp: Vec<bool> = sim.hand.iter().map(|&u| sim.can_play_card(u)).collect();
+        compute_legal_mask_and_map_for_sim(sim, &hp, prune_dominated, mask_out, map_out);
+    }
+}
+
+pub fn encode_sim_obs(sim: &BattleSim, obs: &mut [f64]) {
+    let econ = sim.active_motivation_economy();
+    let mut hp_buf = [false; MAX_HAND_SIZE];
+    let hlen = sim.hand.len();
+    if hlen <= MAX_HAND_SIZE {
+        for (i, &u) in sim.hand.iter().enumerate() {
+            hp_buf[i] = sim.can_play_card(u);
+        }
+        encode_obs_for_sim(sim, &hp_buf[..hlen], econ, obs);
+    } else {
+        let hp: Vec<bool> = sim.hand.iter().map(|&u| sim.can_play_card(u)).collect();
+        encode_obs_for_sim(sim, &hp, econ, obs);
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct EnvStepInfo {
@@ -75,31 +138,17 @@ impl RustBattleEnvCore {
         self.sim.set_forced_random_card_def_ids(def_ids);
     }
 
-    fn card_slot_index(&self, cfg: &CardIR) -> i32 {
-        if cfg.slot_id >= 0 {
-            return cfg.slot_id;
-        }
-        let dyn_slots = &self.ir.codec.dynamic_card_slots;
-        if dyn_slots.len() >= 5 {
-            if cfg.tags.has_unconditional_card_uses_gain
-                || !cfg.tags.cond_card_uses_blocks.is_empty()
-                || cfg.free_extra_use_first_play
-            {
-                return dyn_slots[0] as i32;
-            }
-            if cfg.card_type == CardType::Mental {
-                return dyn_slots[1] as i32;
-            }
-            if cfg.card_type == CardType::Active {
-                return if cfg.limit_count == Some(1) {
-                    dyn_slots[3] as i32
-                } else {
-                    dyn_slots[2] as i32
-                };
-            }
-            return dyn_slots[4] as i32;
-        }
-        -1
+    pub fn load_state_snapshot(&mut self, snap: &SimStateSnapshotIR) -> Result<(), String> {
+        let sim = BattleSim::from_state_snapshot(Arc::clone(&self.ir), snap)?;
+        self.ir = Arc::clone(&sim.ir);
+        self.sim = sim;
+        self.refresh_obs_and_mask(true);
+        Ok(())
+    }
+
+    pub fn determinize_in_place(&mut self, seed: i64) {
+        self.sim = self.sim.determinize_with_seed(seed as u64);
+        self.refresh_obs_and_mask(true);
     }
 
     fn motivation_potential(&self, econ: MotivationEconomy) -> f64 {
@@ -130,364 +179,520 @@ impl RustBattleEnvCore {
         mask_out: &mut [bool],
         map_out: &mut [Option<SimAction>],
     ) {
-        mask_out.fill(false);
-        map_out.fill(None);
-        if self.sim.turns_remaining <= 0 {
-            return;
+        compute_legal_mask_and_map_for_sim(
+            &mut self.sim,
+            hand_playable,
+            prune_dominated,
+            mask_out,
+            map_out,
+        );
+    }
+
+    pub fn encode_obs(
+        &self,
+        hand_playable: &[bool],
+        econ: MotivationEconomy,
+        obs: &mut [f64],
+    ) {
+        encode_obs_for_sim(&self.sim, hand_playable, econ, obs);
+    }
+}
+
+pub fn compute_legal_mask_and_map_for_sim(
+    sim: &mut BattleSim,
+    hand_playable: &[bool],
+    prune_dominated: bool,
+    mask_out: &mut [bool],
+    map_out: &mut [Option<SimAction>],
+) {
+    mask_out.fill(false);
+    map_out.fill(None);
+    if sim.turns_remaining <= 0 {
+        return;
+    }
+
+    let num_card_slots = sim.ir.codec.num_card_slots;
+    let end_turn_id = sim.ir.codec.end_turn_action_id;
+    let fin_window = sim.ir.battle.finisher_play_max_turns_remaining;
+
+    // 1. Hand cards
+    for (h_idx, &uid) in sim.hand.iter().enumerate() {
+        if !hand_playable[h_idx] {
+            continue;
         }
-
-        let num_card_slots = self.ir.codec.num_card_slots;
-        let end_turn_id = self.ir.codec.end_turn_action_id;
-        let fin_window = self.ir.battle.finisher_play_max_turns_remaining;
-
-        // 1. Hand cards
-        for (h_idx, &uid) in self.sim.hand.iter().enumerate() {
-            if !hand_playable[h_idx] {
-                continue;
-            }
-            let cfg = self.sim.card_def_by_uid(uid);
-            let mut aid_i = self.card_slot_index(cfg);
-            if aid_i >= 0 && (aid_i as usize) < num_card_slots {
-                let mut aid = aid_i as usize;
-                if let Some(SimAction::Card(existing_h)) = map_out[aid] {
-                    if self.ir.codec.dynamic_card_slots.contains(&aid)
-                        && self.sim.card_def_by_uid(self.sim.hand[existing_h]).card_id
-                            != cfg.card_id
-                    {
-                        let dyn_s = &self.ir.codec.dynamic_card_slots;
-                        if dyn_s.len() >= 5 {
-                            for &cand in &[dyn_s[4], dyn_s[0], dyn_s[1], dyn_s[2], dyn_s[3]] {
-                                if map_out[cand].is_none() {
-                                    aid = cand;
-                                    break;
-                                }
+        let cfg = sim.card_def_by_uid(uid);
+        let mut aid_i = card_slot_index_for_ir(&sim.ir, cfg);
+        if aid_i >= 0 && (aid_i as usize) < num_card_slots {
+            let mut aid = aid_i as usize;
+            if let Some(SimAction::Card(existing_h)) = map_out[aid] {
+                if sim.ir.codec.dynamic_card_slots.contains(&aid)
+                    && sim.card_def_by_uid(sim.hand[existing_h]).card_id != cfg.card_id
+                {
+                    let dyn_s = &sim.ir.codec.dynamic_card_slots;
+                    if dyn_s.len() >= 5 {
+                        for &cand in &[dyn_s[4], dyn_s[0], dyn_s[1], dyn_s[2], dyn_s[3]] {
+                            if map_out[cand].is_none() {
+                                aid = cand;
+                                break;
                             }
                         }
                     }
                 }
-                aid_i = aid as i32;
             }
-            if aid_i >= 0 && (aid_i as usize) < num_card_slots {
-                let aid = aid_i as usize;
-                if map_out[aid].is_none() {
-                    mask_out[aid] = true;
-                    map_out[aid] = Some(SimAction::Card(h_idx));
-                }
+            aid_i = aid as i32;
+        }
+        if aid_i >= 0 && (aid_i as usize) < num_card_slots {
+            let aid = aid_i as usize;
+            if map_out[aid].is_none() {
+                mask_out[aid] = true;
+                map_out[aid] = Some(SimAction::Card(h_idx));
             }
         }
+    }
 
-        // 2. Drinks
-        let mut has_813_for_drink: Option<bool> = None;
-        let avail_drinks = self.sim.available_drinks.clone();
-        for (d_idx, drink_def_id) in avail_drinks.into_iter().enumerate() {
-            if !self.sim.can_use_drink(drink_def_id) {
+    // 2. Drinks
+    let mut has_813_for_drink: Option<bool> = None;
+    let avail_drinks = sim.available_drinks.clone();
+    for (d_idx, drink_def_id) in avail_drinks.into_iter().enumerate() {
+        if !sim.can_use_drink(drink_def_id) {
+            continue;
+        }
+        if prune_dominated {
+            if has_813_for_drink.is_none() {
+                has_813_for_drink = Some(
+                    fin_window > 0
+                        && sim.double_card_effect_cards == 0
+                        && sim.has_unexhausted_card_family(813),
+                );
+            }
+            if !sim.can_use_active_retrigger_drink_now(drink_def_id)
+                || sim.should_defer_drink_now(drink_def_id, fin_window, has_813_for_drink)
+            {
                 continue;
             }
-            if prune_dominated {
-                if has_813_for_drink.is_none() {
-                    has_813_for_drink = Some(
-                        fin_window > 0
-                            && self.sim.double_card_effect_cards == 0
-                            && self.sim.has_unexhausted_card_family(813),
-                    );
-                }
-                if !self.sim.can_use_active_retrigger_drink_now(drink_def_id)
-                    || self
-                        .sim
-                        .should_defer_drink_now(drink_def_id, fin_window, has_813_for_drink)
-                {
-                    continue;
-                }
-            }
-            let aid = self.ir.battle.drink_defs[drink_def_id].action_id;
-            if aid < mask_out.len() && map_out[aid].is_none() {
-                mask_out[aid] = true;
-                map_out[aid] = Some(SimAction::Drink(d_idx));
+        }
+        let aid = sim.ir.battle.drink_defs[drink_def_id].action_id;
+        if aid < mask_out.len() && map_out[aid].is_none() {
+            mask_out[aid] = true;
+            map_out[aid] = Some(SimAction::Drink(d_idx));
+        }
+    }
+
+    // 3. End Turn (forbid blank skip when playable trouble exile is mandatory)
+    let has_playable_trouble = map_out.iter().any(|opt| {
+        matches!(opt, Some(SimAction::Card(h_idx)) if sim.card_def_by_uid(sim.hand[*h_idx]).tags.is_trouble)
+    });
+    if !(has_playable_trouble && sim.is_trouble_exile_mandatory()) {
+        mask_out[end_turn_id] = true;
+        map_out[end_turn_id] = Some(SimAction::EndTurn);
+    }
+
+    if !prune_dominated {
+        return;
+    }
+
+    // 4. Dominated pruning rules
+    let eff_rem = sim.effective_turns_remaining();
+    let plan = sim.ir.battle.plan;
+
+    // 4a. Early auto-play permanent passive drinks (#20/#23/#24)
+    let mut min_early_drink: Option<usize> = None;
+    for (aid, opt) in map_out.iter().enumerate() {
+        if let Some(SimAction::Drink(d_idx)) = *opt {
+            let ddef = &sim.ir.battle.drink_defs[sim.available_drinks[d_idx]];
+            if ddef.tags.is_early_auto_play && eff_rem >= ddef.tags.early_auto_play_min_rem {
+                min_early_drink = Some(match min_early_drink {
+                    None => aid,
+                    Some(cur) => cur.min(aid),
+                });
             }
         }
+    }
+    if let Some(only_aid) = min_early_drink {
+        let kept = map_out[only_aid];
+        mask_out.fill(false);
+        map_out.fill(None);
+        mask_out[only_aid] = true;
+        map_out[only_aid] = kept;
+        return;
+    }
 
-        // 3. End Turn (forbid blank skip when playable trouble exile is mandatory)
-        let has_playable_trouble = map_out.iter().any(|opt| {
-            matches!(opt, Some(SimAction::Card(h_idx)) if self.sim.card_def_by_uid(self.sim.hand[*h_idx]).tags.is_trouble)
+    // 4b. Finisher / burst hold pruning
+    let has_813 = plan == Plan::Sense && sim.has_unexhausted_card_family(813);
+    let has_zeroing = sim.has_unexhausted_zeroing_finisher();
+    let has_kimegao = sim.has_unexhausted_kimegao_card();
+    let has_senobi = sim.has_unexhausted_senobi_card();
+    let mut held_aids: Vec<usize> = Vec::new();
+    let mut total_legal = 0usize;
+    for (aid, opt) in map_out.iter().enumerate() {
+        let Some(act) = *opt else { continue };
+        total_legal += 1;
+        let hold = match act {
+            SimAction::Card(h_idx) => {
+                let cdid = sim.instances[(sim.hand[h_idx] - 1) as usize].def_id;
+                sim.should_hold_action(
+                    Some(cdid),
+                    None,
+                    fin_window,
+                    Some(has_813),
+                    Some(has_zeroing),
+                    Some(has_kimegao),
+                    Some(has_senobi),
+                )
+            }
+            SimAction::Drink(d_idx) => {
+                let ddid = sim.available_drinks[d_idx];
+                sim.should_hold_action(
+                    None,
+                    Some(ddid),
+                    fin_window,
+                    Some(has_813),
+                    Some(has_zeroing),
+                    Some(has_kimegao),
+                    Some(has_senobi),
+                )
+            }
+            SimAction::EndTurn => false,
+        };
+        if hold {
+            held_aids.push(aid);
+        }
+    }
+    if !held_aids.is_empty() && held_aids.len() < total_legal {
+        for aid in held_aids {
+            mask_out[aid] = false;
+            map_out[aid] = None;
+        }
+    }
+
+    // 4c. Forbid wasting armed 2x on resource-zeroing finisher / dead senobi
+    if sim.double_card_effect_cards > 0 || sim.has_armed_active_retrigger(true) {
+        let other_2x_targets = map_out.iter().any(|opt| {
+            if let Some(SimAction::Card(h_idx)) = *opt {
+                let c = sim.card_def_by_uid(sim.hand[h_idx]);
+                !c.tags.is_trouble
+                    && !c.tags.is_resource_zeroing_finisher
+                    && c.rarity != Rarity::L
+                    && (sim.double_card_effect_cards > 0 || c.card_type == CardType::Active)
+            } else {
+                false
+            }
         });
-        if !(has_playable_trouble && self.sim.is_trouble_exile_mandatory()) {
-            mask_out[end_turn_id] = true;
-            map_out[end_turn_id] = Some(SimAction::EndTurn);
-        }
-
-        if !prune_dominated {
-            return;
-        }
-
-        // 4. Dominated pruning rules
-        let eff_rem = self.sim.effective_turns_remaining();
-        let plan = self.ir.battle.plan;
-
-        // 4a. Early auto-play permanent passive drinks (#20/#23/#24)
-        let mut min_early_drink: Option<usize> = None;
-        for (aid, opt) in map_out.iter().enumerate() {
-            if let Some(SimAction::Drink(d_idx)) = *opt {
-                let ddef = &self.ir.battle.drink_defs[self.sim.available_drinks[d_idx]];
-                if ddef.tags.is_early_auto_play && eff_rem >= ddef.tags.early_auto_play_min_rem {
-                    min_early_drink = Some(match min_early_drink {
-                        None => aid,
-                        Some(cur) => cur.min(aid),
-                    });
-                }
-            }
-        }
-        if let Some(only_aid) = min_early_drink {
-            let kept = map_out[only_aid];
-            mask_out.fill(false);
-            map_out.fill(None);
-            mask_out[only_aid] = true;
-            map_out[only_aid] = kept;
-            return;
-        }
-
-        // 4b. Finisher / burst hold pruning
-        let has_813 = plan == Plan::Sense && self.sim.has_unexhausted_card_family(813);
-        let has_zeroing = self.sim.has_unexhausted_zeroing_finisher();
-        let has_kimegao = self.sim.has_unexhausted_kimegao_card();
-        let has_senobi = self.sim.has_unexhausted_senobi_card();
-        let mut held_aids: Vec<usize> = Vec::new();
-        let mut total_legal = 0usize;
+        let mut forbid_aids: Vec<usize> = Vec::new();
+        let mut cur_legal = 0usize;
         for (aid, opt) in map_out.iter().enumerate() {
             let Some(act) = *opt else { continue };
-            total_legal += 1;
-            let hold = match act {
-                SimAction::Card(h_idx) => {
-                    let cdid = self.sim.instances[(self.sim.hand[h_idx] - 1) as usize].def_id;
-                    self.sim.should_hold_action(
-                        Some(cdid),
-                        None,
-                        fin_window,
-                        Some(has_813),
-                        Some(has_zeroing),
-                        Some(has_kimegao),
-                        Some(has_senobi),
-                    )
+            cur_legal += 1;
+            if let SimAction::Card(h_idx) = act {
+                let cfg = sim.card_def_by_uid(sim.hand[h_idx]);
+                if sim.should_forbid_double_on_card(cfg, other_2x_targets) {
+                    forbid_aids.push(aid);
                 }
-                SimAction::Drink(d_idx) => {
-                    let ddid = self.sim.available_drinks[d_idx];
-                    self.sim.should_hold_action(
-                        None,
-                        Some(ddid),
-                        fin_window,
-                        Some(has_813),
-                        Some(has_zeroing),
-                        Some(has_kimegao),
-                        Some(has_senobi),
-                    )
-                }
-                SimAction::EndTurn => false,
-            };
-            if hold {
-                held_aids.push(aid);
             }
         }
-        if !held_aids.is_empty() && held_aids.len() < total_legal {
-            for aid in held_aids {
+        if !forbid_aids.is_empty() && forbid_aids.len() < cur_legal {
+            for aid in forbid_aids {
                 mask_out[aid] = false;
                 map_out[aid] = None;
             }
         }
+    }
 
-        // 4c. Forbid wasting armed 2x on resource-zeroing finisher / dead senobi
-        if self.sim.double_card_effect_cards > 0 || self.sim.has_armed_active_retrigger(true) {
-            let other_2x_targets = map_out.iter().any(|opt| {
-                if let Some(SimAction::Card(h_idx)) = *opt {
-                    let c = self.sim.card_def_by_uid(self.sim.hand[h_idx]);
-                    !c.tags.is_trouble
-                        && !c.tags.is_resource_zeroing_finisher
-                        && c.rarity != Rarity::L
-                        && (self.sim.double_card_effect_cards > 0 || c.card_type == CardType::Active)
-                } else {
-                    false
-                }
-            });
-            let mut forbid_aids: Vec<usize> = Vec::new();
-            let mut cur_legal = 0usize;
-            for (aid, opt) in map_out.iter().enumerate() {
-                let Some(act) = *opt else { continue };
-                cur_legal += 1;
-                if let SimAction::Card(h_idx) = act {
-                    let cfg = self.sim.card_def_by_uid(self.sim.hand[h_idx]);
-                    if self.sim.should_forbid_double_on_card(cfg, other_2x_targets) {
-                        forbid_aids.push(aid);
-                    }
+    // 4d. Plan-specific armed/combo narrowing
+    let early_ret = narrow_armed_or_combo_for_sim(sim, mask_out, map_out, fin_window, end_turn_id);
+    if early_ret {
+        return;
+    }
+
+    // 4e. Dominating free card on final card use
+    if sim.card_uses_remaining == 1 {
+        let mut dom_aids: Vec<usize> = Vec::new();
+        for (aid, opt) in map_out.iter().enumerate() {
+            if let Some(SimAction::Card(h_idx)) = *opt {
+                if sim.is_safe_dominating_free_card(sim.hand[h_idx], Some(true)) {
+                    dom_aids.push(aid);
                 }
             }
-            if !forbid_aids.is_empty() && forbid_aids.len() < cur_legal {
-                for aid in forbid_aids {
+        }
+        if !dom_aids.is_empty() {
+            for aid in 0..mask_out.len() {
+                let keep = match map_out[aid] {
+                    Some(SimAction::Drink(_)) => true,
+                    Some(SimAction::Card(_)) => dom_aids.contains(&aid),
+                    _ => false,
+                };
+                if !keep {
                     mask_out[aid] = false;
                     map_out[aid] = None;
                 }
             }
         }
+    }
 
-        // 4d. Plan-specific armed/combo narrowing
-        let early_ret = self.narrow_armed_or_combo(mask_out, map_out, fin_window, end_turn_id);
-        if early_ret {
-            return;
-        }
-
-        // 4e. Dominating free card on final card use
-        if self.sim.card_uses_remaining == 1 {
-            let mut dom_aids: Vec<usize> = Vec::new();
-            for (aid, opt) in map_out.iter().enumerate() {
-                if let Some(SimAction::Card(h_idx)) = *opt {
-                    if self
-                        .sim
-                        .is_safe_dominating_free_card(self.sim.hand[h_idx], Some(true))
-                    {
-                        dom_aids.push(aid);
-                    }
+    // 4f. Blank END_TURN pruning
+    let legal_cnt = mask_out.iter().filter(|&&b| b).count();
+    if mask_out[end_turn_id] && legal_cnt > 1 {
+        let mut has_non_trouble = false;
+        let mut has_trouble = false;
+        for opt in map_out.iter() {
+            if let Some(SimAction::Card(h_idx)) = *opt {
+                if sim.card_def_by_uid(sim.hand[h_idx]).tags.is_trouble {
+                    has_trouble = true;
+                } else {
+                    has_non_trouble = true;
                 }
             }
-            if !dom_aids.is_empty() {
+        }
+        if sim.should_prune_blank_end_turn(has_non_trouble, has_trouble) {
+            mask_out[end_turn_id] = false;
+            map_out[end_turn_id] = None;
+        }
+    }
+}
+
+fn narrow_armed_or_combo_for_sim(
+    sim: &mut BattleSim,
+    mask_out: &mut [bool],
+    map_out: &mut [Option<SimAction>],
+    fin_window: i32,
+    end_turn_id: usize,
+) -> bool {
+    match sim.ir.battle.plan {
+        Plan::Sense => {
+            if sim.double_card_effect_cards <= 0 {
+                return false;
+            }
+            let fin_aids: Vec<usize> = map_out
+                .iter()
+                .enumerate()
+                .filter_map(|(aid, opt)| match *opt {
+                    Some(SimAction::Card(h_idx))
+                        if sim
+                            .card_def_by_uid(sim.hand[h_idx])
+                            .tags
+                            .is_late_scaling_finisher =>
+                    {
+                        Some(aid)
+                    }
+                    _ => None,
+                })
+                .collect();
+            if !fin_aids.is_empty() {
                 for aid in 0..mask_out.len() {
-                    let keep = match map_out[aid] {
-                        Some(SimAction::Drink(_)) => true,
-                        Some(SimAction::Card(_)) => dom_aids.contains(&aid),
-                        _ => false,
-                    };
+                    let keep =
+                        fin_aids.contains(&aid) || matches!(map_out[aid], Some(SimAction::Drink(_)));
                     if !keep {
                         mask_out[aid] = false;
                         map_out[aid] = None;
                     }
                 }
+                return true;
             }
-        }
-
-        // 4f. Blank END_TURN pruning
-        let legal_cnt = mask_out.iter().filter(|&&b| b).count();
-        if mask_out[end_turn_id] && legal_cnt > 1 {
-            let mut has_non_trouble = false;
-            let mut has_trouble = false;
-            for opt in map_out.iter() {
-                if let Some(SimAction::Card(h_idx)) = *opt {
-                    if self.sim.card_def_by_uid(self.sim.hand[h_idx]).tags.is_trouble {
-                        has_trouble = true;
-                    } else {
-                        has_non_trouble = true;
+            let tutor_aids: Vec<usize> = map_out
+                .iter()
+                .enumerate()
+                .filter_map(|(aid, opt)| match *opt {
+                    Some(SimAction::Drink(d_idx))
+                        if sim.drink_def(sim.available_drinks[d_idx]).tags.is_tutor =>
+                    {
+                        Some(aid)
                     }
-                }
-            }
-            if self
-                .sim
-                .should_prune_blank_end_turn(has_non_trouble, has_trouble)
+                    _ => None,
+                })
+                .collect();
+            if !tutor_aids.is_empty()
+                && sim.hand.len() < MAX_HAND_SIZE
+                && sim
+                    .draw_pile
+                    .iter()
+                    .chain(sim.discard_pile.iter())
+                    .any(|&u| sim.card_def_by_uid(u).base_id == 813)
             {
-                mask_out[end_turn_id] = false;
-                map_out[end_turn_id] = None;
+                for aid in 0..mask_out.len() {
+                    let keep = tutor_aids.contains(&aid)
+                        || matches!(map_out[aid], Some(SimAction::Drink(d_idx)) if sim.drink_def(sim.available_drinks[d_idx]).tags.is_score_buff);
+                    if !keep {
+                        mask_out[aid] = false;
+                        map_out[aid] = None;
+                    }
+                }
+                return true;
             }
+            let eff_rem = sim.effective_turns_remaining();
+            if eff_rem > 1
+                && eff_rem <= fin_window.max(2)
+                && sim.draw_pile.len() <= 3
+                && sim
+                    .draw_pile
+                    .iter()
+                    .any(|&u| sim.card_def_by_uid(u).base_id == 813)
+                && mask_out[end_turn_id]
+            {
+                for aid in 0..mask_out.len() {
+                    let keep =
+                        aid == end_turn_id || matches!(map_out[aid], Some(SimAction::Drink(_)));
+                    if !keep {
+                        mask_out[aid] = false;
+                        map_out[aid] = None;
+                    }
+                }
+                return true;
+            }
+            false
         }
-    }
-
-    fn narrow_armed_or_combo(
-        &mut self,
-        mask_out: &mut [bool],
-        map_out: &mut [Option<SimAction>],
-        fin_window: i32,
-        end_turn_id: usize,
-    ) -> bool {
-        match self.ir.battle.plan {
-            Plan::Sense => {
-                if self.sim.double_card_effect_cards <= 0 {
-                    return false;
-                }
-                let fin_aids: Vec<usize> = map_out
+        Plan::Logic => {
+            if sim.has_armed_active_retrigger(true) {
+                let mut active_aids: Vec<usize> = map_out
                     .iter()
                     .enumerate()
                     .filter_map(|(aid, opt)| match *opt {
-                        Some(SimAction::Card(h_idx))
-                            if self
-                                .sim
-                                .card_def_by_uid(self.sim.hand[h_idx])
-                                .tags
-                                .is_late_scaling_finisher =>
-                        {
-                            Some(aid)
+                        Some(SimAction::Card(h_idx)) => {
+                            let c = sim.card_def_by_uid(sim.hand[h_idx]);
+                            if c.card_type == CardType::Active
+                                && c.rarity != Rarity::L
+                                && !c.tags.is_resource_zeroing_finisher
+                            {
+                                Some(aid)
+                            } else {
+                                None
+                            }
                         }
                         _ => None,
                     })
                     .collect();
-                if !fin_aids.is_empty() {
-                    for aid in 0..mask_out.len() {
-                        let keep =
-                            fin_aids.contains(&aid) || matches!(map_out[aid], Some(SimAction::Drink(_)));
-                        if !keep {
-                            mask_out[aid] = false;
-                            map_out[aid] = None;
+                if !active_aids.is_empty() {
+                    let rem = sim.effective_turns_remaining();
+                    let sn_min = sim.ir.battle.senobi_play_min_turns_remaining;
+                    let km_max = sim.ir.battle.kimegao_play_max_turns_remaining;
+                    if rem < sn_min {
+                        let non_dead: Vec<usize> = active_aids
+                            .iter()
+                            .copied()
+                            .filter(|&aid| match map_out[aid] {
+                                Some(SimAction::Card(h_idx)) => {
+                                    !sim.card_def_by_uid(sim.hand[h_idx])
+                                        .tags
+                                        .is_senobi_delayed_burst
+                                }
+                                _ => false,
+                            })
+                            .collect();
+                        if !non_dead.is_empty() {
+                            active_aids = non_dead;
                         }
                     }
-                    return true;
-                }
-                let tutor_aids: Vec<usize> = map_out
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(aid, opt)| match *opt {
-                        Some(SimAction::Drink(d_idx))
-                            if self.sim.drink_def(self.sim.available_drinks[d_idx]).tags.is_tutor =>
-                        {
-                            Some(aid)
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                if !tutor_aids.is_empty()
-                    && self.sim.hand.len() < MAX_HAND_SIZE
-                    && self
-                        .sim
-                        .draw_pile
+                    let senobi_live = rem >= sn_min && !sim.should_hold_senobi_now();
+                    let burst_hits: Vec<usize> = active_aids
                         .iter()
-                        .chain(self.sim.discard_pile.iter())
-                        .any(|&u| self.sim.card_def_by_uid(u).base_id == 813)
-                {
-                    for aid in 0..mask_out.len() {
-                        let keep = tutor_aids.contains(&aid)
-                            || matches!(map_out[aid], Some(SimAction::Drink(d_idx)) if self.sim.drink_def(self.sim.available_drinks[d_idx]).tags.is_score_buff);
-                        if !keep {
-                            mask_out[aid] = false;
-                            map_out[aid] = None;
-                        }
-                    }
-                    return true;
-                }
-                let eff_rem = self.sim.effective_turns_remaining();
-                if eff_rem > 1
-                    && eff_rem <= fin_window.max(2)
-                    && self.sim.draw_pile.len() <= 3
-                    && self
-                        .sim
-                        .draw_pile
+                        .copied()
+                        .filter(|&aid| match map_out[aid] {
+                            Some(SimAction::Card(h_idx)) => {
+                                let c = sim.card_def_by_uid(sim.hand[h_idx]);
+                                (rem <= km_max && c.tags.is_kimegao_burst)
+                                    || (senobi_live && c.tags.is_senobi_delayed_burst)
+                            }
+                            _ => false,
+                        })
+                        .collect();
+                    let chosen_active = if burst_hits.is_empty() {
+                        active_aids
+                    } else {
+                        burst_hits
+                    };
+                    let active_target_uids: Vec<i64> = chosen_active
                         .iter()
-                        .any(|&u| self.sim.card_def_by_uid(u).base_id == 813)
-                    && mask_out[end_turn_id]
-                {
-                    for aid in 0..mask_out.len() {
-                        let keep =
-                            aid == end_turn_id || matches!(map_out[aid], Some(SimAction::Drink(_)));
-                        if !keep {
-                            mask_out[aid] = false;
-                            map_out[aid] = None;
-                        }
-                    }
-                    return true;
-                }
-                false
-            }
-            Plan::Logic => {
-                if self.sim.has_armed_active_retrigger(true) {
-                    let mut active_aids: Vec<usize> = map_out
+                        .filter_map(|&aid| match map_out[aid] {
+                            Some(SimAction::Card(h_idx)) => Some(sim.hand[h_idx]),
+                            _ => None,
+                        })
+                        .collect();
+                    let safe_mental: Vec<usize> = map_out
                         .iter()
                         .enumerate()
                         .filter_map(|(aid, opt)| match *opt {
                             Some(SimAction::Card(h_idx)) => {
-                                let c = self.sim.card_def_by_uid(self.sim.hand[h_idx]);
-                                if c.card_type == CardType::Active
-                                    && c.rarity != Rarity::L
-                                    && !c.tags.is_resource_zeroing_finisher
+                                let uid = sim.hand[h_idx];
+                                if sim.can_play_free_mental_before_armed_active(
+                                    uid,
+                                    &active_target_uids,
+                                ) {
+                                    Some(aid)
+                                } else {
+                                    None
+                                }
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    let chosen_cards: Vec<usize> = if !safe_mental.is_empty() {
+                        let force_mental = sim.card_uses_remaining == 1
+                            || safe_mental.iter().any(|&aid| match map_out[aid] {
+                                Some(SimAction::Card(h_idx)) => {
+                                    sim.has_unused_memory_extra_use(sim.hand[h_idx])
+                                }
+                                _ => false,
+                            });
+                        if force_mental {
+                            safe_mental
+                        } else {
+                            let mut combined = chosen_active;
+                            for aid in safe_mental {
+                                if !combined.contains(&aid) {
+                                    combined.push(aid);
+                                }
+                            }
+                            combined
+                        }
+                    } else {
+                        chosen_active
+                    };
+                    for aid in 0..mask_out.len() {
+                        let keep = chosen_cards.contains(&aid)
+                            || matches!(map_out[aid], Some(SimAction::Drink(d_idx)) if !sim.drink_def(sim.available_drinks[d_idx]).tags.is_active_retrigger);
+                        if !keep {
+                            mask_out[aid] = false;
+                            map_out[aid] = None;
+                        }
+                    }
+                    return true;
+                }
+            }
+
+            let eff_rem = sim.effective_turns_remaining();
+            let max_win = sim
+                .ir
+                .battle
+                .kimegao_play_max_turns_remaining
+                .max(sim.ir.battle.senobi_play_max_turns_remaining);
+            if (eff_rem <= max_win || !sim.should_hold_senobi_now())
+                && sim.double_card_effect_cards == 0
+                && !sim.has_armed_active_retrigger(true)
+            {
+                let mut d25_combo_aids: Vec<usize> = Vec::new();
+                let mut km_ready = false;
+                let mut sn_ready = false;
+                for (aid, opt) in map_out.iter().enumerate() {
+                    if let Some(SimAction::Drink(d_idx)) = *opt {
+                        let ddid = sim.available_drinks[d_idx];
+                        let km = sim.can_drink25_combo_kimegao_now(ddid);
+                        let sn = sim.can_drink25_combo_senobi_now(ddid);
+                        if km || sn {
+                            d25_combo_aids.push(aid);
+                            km_ready |= km;
+                            sn_ready |= sn;
+                        }
+                    }
+                }
+                if !d25_combo_aids.is_empty() {
+                    let cur_legal = mask_out.iter().filter(|&&b| b).count();
+                    let naked_burst: Vec<usize> = map_out
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(aid, opt)| match *opt {
+                            Some(SimAction::Card(h_idx)) => {
+                                let c = sim.card_def_by_uid(sim.hand[h_idx]);
+                                if (km_ready && c.tags.is_kimegao_burst)
+                                    || (sn_ready && c.tags.is_senobi_delayed_burst)
                                 {
                                     Some(aid)
                                 } else {
@@ -497,157 +702,57 @@ impl RustBattleEnvCore {
                             _ => None,
                         })
                         .collect();
-                    if !active_aids.is_empty() {
-                        // _in_window_active_retrigger_targets
-                        let rem = self.sim.effective_turns_remaining();
-                        let sn_min = self.ir.battle.senobi_play_min_turns_remaining;
-                        let km_max = self.ir.battle.kimegao_play_max_turns_remaining;
-                        if rem < sn_min {
-                            let non_dead: Vec<usize> = active_aids
-                                .iter()
-                                .copied()
-                                .filter(|&aid| match map_out[aid] {
-                                    Some(SimAction::Card(h_idx)) => {
-                                        !self
-                                            .sim
-                                            .card_def_by_uid(self.sim.hand[h_idx])
-                                            .tags
-                                            .is_senobi_delayed_burst
-                                    }
-                                    _ => false,
-                                })
-                                .collect();
-                            if !non_dead.is_empty() {
-                                active_aids = non_dead;
-                            }
+                    if !naked_burst.is_empty() && naked_burst.len() < cur_legal {
+                        for aid in naked_burst {
+                            mask_out[aid] = false;
+                            map_out[aid] = None;
                         }
-                        let senobi_live = rem >= sn_min && !self.sim.should_hold_senobi_now();
-                        let burst_hits: Vec<usize> = active_aids
-                            .iter()
-                            .copied()
-                            .filter(|&aid| match map_out[aid] {
-                                Some(SimAction::Card(h_idx)) => {
-                                    let c = self.sim.card_def_by_uid(self.sim.hand[h_idx]);
-                                    (rem <= km_max && c.tags.is_kimegao_burst)
-                                        || (senobi_live && c.tags.is_senobi_delayed_burst)
-                                }
-                                _ => false,
-                            })
-                            .collect();
-                        let chosen_active = if burst_hits.is_empty() {
-                            active_aids
-                        } else {
-                            burst_hits
-                        };
+                    }
+                    if eff_rem >= 2 {
+                        let mut any_kept = false;
+                        let mut keep_flags = vec![false; mask_out.len()];
                         for aid in 0..mask_out.len() {
-                            let keep = chosen_active.contains(&aid)
-                                || matches!(map_out[aid], Some(SimAction::Drink(d_idx)) if !self.sim.drink_def(self.sim.available_drinks[d_idx]).tags.is_active_retrigger);
-                            if !keep {
-                                mask_out[aid] = false;
-                                map_out[aid] = None;
-                            }
-                        }
-                        return true;
-                    }
-                }
-
-                let eff_rem = self.sim.effective_turns_remaining();
-                let max_win = self
-                    .ir
-                    .battle
-                    .kimegao_play_max_turns_remaining
-                    .max(self.ir.battle.senobi_play_max_turns_remaining);
-                if (eff_rem <= max_win || !self.sim.should_hold_senobi_now())
-                    && self.sim.double_card_effect_cards == 0
-                    && !self.sim.has_armed_active_retrigger(true)
-                {
-                    let mut d25_combo_aids: Vec<usize> = Vec::new();
-                    let mut km_ready = false;
-                    let mut sn_ready = false;
-                    for (aid, opt) in map_out.iter().enumerate() {
-                        if let Some(SimAction::Drink(d_idx)) = *opt {
-                            let ddid = self.sim.available_drinks[d_idx];
-                            let km = self.sim.can_drink25_combo_kimegao_now(ddid);
-                            let sn = self.sim.can_drink25_combo_senobi_now(ddid);
-                            if km || sn {
-                                d25_combo_aids.push(aid);
-                                km_ready |= km;
-                                sn_ready |= sn;
-                            }
-                        }
-                    }
-                    if !d25_combo_aids.is_empty() {
-                        let cur_legal = mask_out.iter().filter(|&&b| b).count();
-                        let naked_burst: Vec<usize> = map_out
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(aid, opt)| match *opt {
+                            let keep = match map_out[aid] {
+                                Some(_) if d25_combo_aids.contains(&aid) => true,
                                 Some(SimAction::Card(h_idx)) => {
-                                    let c = self.sim.card_def_by_uid(self.sim.hand[h_idx]);
-                                    if (km_ready && c.tags.is_kimegao_burst)
-                                        || (sn_ready && c.tags.is_senobi_delayed_burst)
-                                    {
-                                        Some(aid)
-                                    } else {
-                                        None
-                                    }
+                                    sim.is_safe_dominating_free_card(sim.hand[h_idx], Some(true))
                                 }
-                                _ => None,
-                            })
-                            .collect();
-                        if !naked_burst.is_empty() && naked_burst.len() < cur_legal {
-                            for aid in naked_burst {
-                                mask_out[aid] = false;
-                                map_out[aid] = None;
-                            }
+                                Some(SimAction::Drink(d_idx)) => !sim
+                                    .drink_def(sim.available_drinks[d_idx])
+                                    .tags
+                                    .is_active_retrigger,
+                                _ => false,
+                            };
+                            keep_flags[aid] = keep;
+                            any_kept |= keep;
                         }
-                        if eff_rem >= 2 {
-                            let mut any_kept = false;
-                            let mut keep_flags = vec![false; mask_out.len()];
+                        if any_kept {
                             for aid in 0..mask_out.len() {
-                                let keep = match map_out[aid] {
-                                    Some(_) if d25_combo_aids.contains(&aid) => true,
-                                    Some(SimAction::Card(h_idx)) => self
-                                        .sim
-                                        .is_safe_dominating_free_card(self.sim.hand[h_idx], Some(true)),
-                                    Some(SimAction::Drink(d_idx)) => !self
-                                        .sim
-                                        .drink_def(self.sim.available_drinks[d_idx])
-                                        .tags
-                                        .is_active_retrigger,
-                                    _ => false,
-                                };
-                                keep_flags[aid] = keep;
-                                any_kept |= keep;
-                            }
-                            if any_kept {
-                                for aid in 0..mask_out.len() {
-                                    if !keep_flags[aid] {
-                                        mask_out[aid] = false;
-                                        map_out[aid] = None;
-                                    }
+                                if !keep_flags[aid] {
+                                    mask_out[aid] = false;
+                                    map_out[aid] = None;
                                 }
-                                return true;
                             }
+                            return true;
                         }
                     }
                 }
-                false
             }
-            _ => false,
+            false
         }
+        _ => false,
     }
+}
 
-    pub fn encode_obs(
-        &self,
-        hand_playable: &[bool],
-        econ: MotivationEconomy,
-        obs: &mut [f64],
-    ) {
-        obs.fill(0.0);
-        let sim = &self.sim;
-        let probes = &self.ir.features.p_item_probes;
-        let mut idx = 0usize;
+pub fn encode_obs_for_sim(
+    sim: &BattleSim,
+    hand_playable: &[bool],
+    econ: MotivationEconomy,
+    obs: &mut [f64],
+) {
+    obs.fill(0.0);
+    let probes = &sim.ir.features.p_item_probes;
+    let mut idx = 0usize;
 
         // 1. Turn & schedule lookahead (17 dims)
         let (cur_attr, cur_mult) = sim.current_turn_spec();
@@ -1353,7 +1458,7 @@ impl RustBattleEnvCore {
         let mut ume127_item_cnt = 0i64;
         let mut has_lilja134_item = false;
         let mut has_china124_item = false;
-        for it in &self.ir.battle.p_items {
+        for it in &sim.ir.battle.p_items {
             if it.mode != "stage" {
                 continue;
             }
@@ -1488,9 +1593,9 @@ impl RustBattleEnvCore {
         debug_assert_eq!(idx, SCALAR_DIMS);
 
         // 4. Drink counts
-        let num_drinks = self.ir.features.num_drink_slots;
+        let num_drinks = sim.ir.features.num_drink_slots;
         for &d_def in &sim.available_drinks {
-            let d_pos = self.ir.battle.drink_defs[d_def].obs_idx;
+            let d_pos = sim.ir.battle.drink_defs[d_def].obs_idx;
             if d_pos < num_drinks {
                 obs[idx + d_pos] += 1.0 / 3.0;
             }
@@ -1498,7 +1603,7 @@ impl RustBattleEnvCore {
         idx += num_drinks;
 
         // 5. Card zone multisets (hand_playable, hand_unplayable, draw, discard, exhaust)
-        let nc = self.ir.features.num_card_slots;
+        let nc = sim.ir.features.num_card_slots;
         let hp_off = idx;
         let hu_off = idx + nc;
         let dr_off = idx + 2 * nc;
@@ -1506,7 +1611,7 @@ impl RustBattleEnvCore {
         let ex_off = idx + 4 * nc;
 
         for (i, &u) in sim.hand.iter().enumerate() {
-            let slot = self.card_slot_index(sim.card_def_by_uid(u));
+            let slot = card_slot_index_for_ir(&sim.ir, sim.card_def_by_uid(u));
             if slot >= 0 && (slot as usize) < nc {
                 if hand_playable[i] {
                     obs[hp_off + (slot as usize)] += 1.0;
@@ -1516,25 +1621,26 @@ impl RustBattleEnvCore {
             }
         }
         for &u in &sim.draw_pile {
-            let slot = self.card_slot_index(sim.card_def_by_uid(u));
+            let slot = card_slot_index_for_ir(&sim.ir, sim.card_def_by_uid(u));
             if slot >= 0 && (slot as usize) < nc {
                 obs[dr_off + (slot as usize)] += 1.0;
             }
         }
         for &u in &sim.discard_pile {
-            let slot = self.card_slot_index(sim.card_def_by_uid(u));
+            let slot = card_slot_index_for_ir(&sim.ir, sim.card_def_by_uid(u));
             if slot >= 0 && (slot as usize) < nc {
                 obs[di_off + (slot as usize)] += 1.0;
             }
         }
         for &u in &sim.exhaust_pile {
-            let slot = self.card_slot_index(sim.card_def_by_uid(u));
+            let slot = card_slot_index_for_ir(&sim.ir, sim.card_def_by_uid(u));
             if slot >= 0 && (slot as usize) < nc {
                 obs[ex_off + (slot as usize)] += 1.0;
             }
         }
-    }
+}
 
+impl RustBattleEnvCore {
     fn refresh_obs_and_mask(&mut self, is_reset: bool) -> (f64, MotivationEconomy) {
         let hp: Vec<bool> = self
             .sim
@@ -1689,6 +1795,8 @@ mod tests {
             cost_expr: None,
             effect_names: vec!["goodImpressionTurns".into()],
             tags: CardTagsIR::default(),
+            has_next_turn_draw_trigger: false,
+            is_daydream_genki_tick: false,
             play_conditions: vec![],
             action_blocks: vec![BlockIR {
                 actions: vec![
@@ -1840,6 +1948,8 @@ mod tests {
             cost_expr: None,
             effect_names: vec![],
             tags: CardTagsIR::default(),
+            has_next_turn_draw_trigger: false,
+            is_daydream_genki_tick: false,
             play_conditions: vec![],
             action_blocks: vec![],
             passive_triggers: vec![],

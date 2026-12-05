@@ -1646,6 +1646,428 @@ def test_webui_frontend_ppo_backend_dom_js_css_and_api_contract(web_server):
     assert not Path("demo/state").exists()
 
 
+def _assert_ismcts_engine_contract(
+    eng: dict,
+    expected_ismcts_backend: str,
+    *,
+    expected_ppo_backend: str = "auto",
+    require_rust_ismcts: bool = True,
+) -> None:
+    _assert_ppo_engine_contract(eng, expected_ppo_backend)
+    expected_ismcts_keys = {
+        "ismcts_configured_backend",
+        "rust_ismcts_available",
+        "last_ismcts_backend",
+        "last_ismcts_elapsed_ms",
+        "last_ismcts_fallback_reasons",
+    }
+    assert expected_ismcts_keys.issubset(set(eng.keys())), (
+        f"Missing ISMCTS ppo_engine keys: {expected_ismcts_keys - set(eng.keys())}"
+    )
+    assert eng["ismcts_configured_backend"] == expected_ismcts_backend
+    assert isinstance(eng["rust_ismcts_available"], bool)
+    if require_rust_ismcts:
+        assert eng["rust_ismcts_available"] is True
+    assert isinstance(eng["last_ismcts_fallback_reasons"], list)
+
+
+def test_hif_workbench_ismcts_backend_api_status_and_start_forwarding(web_server, monkeypatch):
+    """Verify H.I.F Workbench /api/hif/state, /api/hif/config, HTTP 400 validation, and start() ismcts_backend forwarding."""
+    from demo.web import hif_session
+
+    base_url, manager = web_server
+    orig_backend = manager.hif.run_config.get("ismcts_backend", "auto")
+    orig_ppo_backend = manager.hif.run_config.get("ppo_backend", "auto")
+
+    try:
+        # 1) Default state exposes run_config.ismcts_backend == "auto" and live ISMCTS status fields
+        st, _, raw = _get_bytes(f"{base_url}/api/hif/state")
+        assert st == 200
+        state0 = json.loads(raw.decode("utf-8"))
+        assert state0["run_config"]["ismcts_backend"] == "auto"
+        _assert_ismcts_engine_contract(state0["ppo_engine"], "auto", expected_ppo_backend=orig_ppo_backend)
+
+        # 2) Round-trip valid values via POST /api/hif/config
+        for req_val, norm_val in (("python", "python"), ("rust", "rust"), (" RUST ", "rust"), ("auto", "auto")):
+            c_st, c_res = _post_json(f"{base_url}/api/hif/config", {"ismcts_backend": req_val})
+            assert c_st == 200 and c_res["ok"] is True
+            assert c_res["state"]["run_config"]["ismcts_backend"] == norm_val
+            _assert_ismcts_engine_contract(c_res["state"]["ppo_engine"], norm_val, expected_ppo_backend=orig_ppo_backend)
+
+            g_st, _, g_raw = _get_bytes(f"{base_url}/api/hif/state")
+            assert g_st == 200
+            g_state = json.loads(g_raw.decode("utf-8"))
+            assert g_state["run_config"]["ismcts_backend"] == norm_val
+            assert g_state["ppo_engine"]["ismcts_configured_backend"] == norm_val
+
+        # 3) Invalid ismcts_backend returns HTTP 400 and does not overwrite valid config
+        for bad_val in ("cuda", "", "wasm"):
+            with pytest.raises(urllib.error.HTTPError) as exc_info:
+                _post_json(f"{base_url}/api/hif/config", {"ismcts_backend": bad_val})
+            assert exc_info.value.code == 400
+            err_body = json.loads(exc_info.value.read().decode("utf-8"))
+            assert err_body.get("ok") is False
+            assert "ismcts_backend" in str(err_body.get("error") or "")
+
+        _, _, after_bad_raw = _get_bytes(f"{base_url}/api/hif/state")
+        assert json.loads(after_bad_raw.decode("utf-8"))["run_config"]["ismcts_backend"] == "auto"
+
+        # 4) HifWorkbenchSession.start() forwards ismcts_backend & captures post-run ISMCTS snapshot
+        captured_start_kwargs = {}
+
+        class _FakePlanner:
+            def get_ppo_backend_status(self):
+                return {
+                    "configured_backend": orig_ppo_backend,
+                    "rust_available": True,
+                    "rust_import_error": None,
+                    "last_train_backend": "rust",
+                    "last_train_elapsed_s": 0.42,
+                    "last_train_episodes": 256,
+                    "last_train_best_val": 1234567.0,
+                    "last_fallback_reasons": [],
+                    "pretrain_status": None,
+                    "ismcts_configured_backend": "rust",
+                    "rust_ismcts_available": True,
+                    "last_ismcts_backend": "rust",
+                    "last_ismcts_elapsed_ms": 2.35,
+                    "last_ismcts_fallback_reasons": [],
+                }
+
+        class _FakeAgent:
+            def __init__(self):
+                self.battle_planner = _FakePlanner()
+
+        class _FakeDB:
+            def close(self):
+                pass
+
+        class _FakeRunner:
+            _csv_file_handle = None
+            loadout_scanner = None
+
+            def __init__(self):
+                self.agent = _FakeAgent()
+                self.db = _FakeDB()
+                self.stopped = False
+
+            def run_loop(self, **kwargs):
+                return []
+
+            def stop(self):
+                self.stopped = True
+
+        def _fake_build_local_hif_runner(**kwargs):
+            captured_start_kwargs.update(kwargs)
+            return _FakeRunner()
+
+        monkeypatch.setattr(hif_session, "build_local_hif_runner", _fake_build_local_hif_runner)
+
+        c_st, _ = _post_json(f"{base_url}/api/hif/config", {"ismcts_backend": "rust"})
+        assert c_st == 200
+
+        s_st, s_res = _post_json(f"{base_url}/api/hif/start", {})
+        assert s_st == 200 and s_res["ok"] is True
+
+        deadline = time.perf_counter() + 5.0
+        while time.perf_counter() < deadline:
+            _, _, poll_raw = _get_bytes(f"{base_url}/api/hif/state")
+            poll_st = json.loads(poll_raw.decode("utf-8"))
+            if not poll_st.get("running"):
+                break
+            time.sleep(0.05)
+
+        assert captured_start_kwargs.get("ismcts_backend") == "rust"
+        _, _, final_raw = _get_bytes(f"{base_url}/api/hif/state")
+        final_st = json.loads(final_raw.decode("utf-8"))
+        assert final_st["running"] is False
+        eng = final_st["ppo_engine"]
+        _assert_ismcts_engine_contract(eng, "rust", expected_ppo_backend=orig_ppo_backend)
+        assert eng["last_ismcts_backend"] == "rust"
+        assert eng["last_ismcts_elapsed_ms"] == 2.35
+        assert eng["last_ismcts_fallback_reasons"] == []
+    finally:
+        with manager.hif.lock:
+            manager.hif.run_config["ismcts_backend"] = orig_backend
+            manager.hif._last_ppo_engine_snapshot = None
+
+
+def test_server_config_and_state_ismcts_backend_api_and_planner_rebuild(web_server):
+    """Verify /api/config, /api/state ismcts_backend round-trip, HTTP 400 validation, and LiveBattlePlanner rebuild."""
+    base_url, manager = web_server
+    prev_active_id = manager.active_id
+
+    c_st, c_res = _post_json(f"{base_url}/api/instance/create", {"name": "ISMCTS Backend Verify", "plan": "logic"})
+    assert c_st == 200 and c_res["ok"] is True
+    inst_id = c_res["id"]
+
+    try:
+        # 1) GET /api/config & GET /api/state expose default ismcts_backend="auto" & ISMCTS status
+        g_st, _, g_raw = _get_bytes(f"{base_url}/api/config?instance_id={inst_id}")
+        assert g_st == 200
+        g_data = json.loads(g_raw.decode("utf-8"))
+        assert g_data["config"]["ismcts_backend"] == "auto"
+        _assert_ismcts_engine_contract(g_data["ppo_engine"], "auto")
+
+        s_st, _, s_raw = _get_bytes(f"{base_url}/api/state")
+        assert s_st == 200
+        s_data = json.loads(s_raw.decode("utf-8"))
+        assert s_data["active_id"] == inst_id
+        assert s_data["active"]["config"]["ismcts_backend"] == "auto"
+        _assert_ismcts_engine_contract(s_data["active"]["ppo_engine"], "auto")
+        assert s_data["ppo_engine"] == s_data["active"]["ppo_engine"]
+
+        # 2) Switch to hybrid + ismcts_backend="rust", build runner, verify planner config & sig
+        p_st, p_res = _post_json(
+            f"{base_url}/api/config",
+            {
+                "instance_id": inst_id,
+                "engine_mode": "hybrid",
+                "ppo_episodes": 128,
+                "ismcts_sims": 8,
+                "ismcts_backend": "rust",
+            },
+        )
+        assert p_st == 200 and p_res["ok"] is True
+        assert p_res["config"]["engine_mode"] == "hybrid"
+        assert p_res["config"]["ismcts_backend"] == "rust"
+        _assert_ismcts_engine_contract(p_res["ppo_engine"], "rust")
+
+        inst = manager.get_instance(inst_id)
+        with inst.lock:
+            inst.ensure_runner()
+            planner_rust = inst._agent.battle_planner
+            assert planner_rust.cfg.ismcts_backend == "rust"
+            assert inst._agent_sig[3] == "rust"
+
+        # 3) Switching ismcts_backend -> "python" invalidates old agent & rebuilds LiveBattlePlanner
+        p2_st, p2_res = _post_json(f"{base_url}/api/config", {"instance_id": inst_id, "ismcts_backend": "python"})
+        assert p2_st == 200 and p2_res["ok"] is True
+        assert p2_res["config"]["ismcts_backend"] == "python"
+        _assert_ismcts_engine_contract(p2_res["ppo_engine"], "python")
+
+        with inst.lock:
+            assert inst._agent is None, "Changing ismcts_backend must invalidate cached hybrid agent immediately"
+            inst.ensure_runner()
+            planner_py = inst._agent.battle_planner
+            assert planner_py is not planner_rust
+            assert planner_py.cfg.ismcts_backend == "python"
+            assert inst._agent_sig[3] == "python"
+
+        _, _, s2_raw = _get_bytes(f"{base_url}/api/state")
+        s2_data = json.loads(s2_raw.decode("utf-8"))
+        assert s2_data["active"]["config"]["ismcts_backend"] == "python"
+        assert s2_data["ppo_engine"]["ismcts_configured_backend"] == "python"
+
+        # 4) Switching back to "auto" rebuilds planner again
+        p3_st, p3_res = _post_json(f"{base_url}/api/config", {"instance_id": inst_id, "ismcts_backend": "auto"})
+        assert p3_st == 200 and p3_res["config"]["ismcts_backend"] == "auto"
+        with inst.lock:
+            inst.ensure_runner()
+            planner_auto = inst._agent.battle_planner
+            assert planner_auto is not planner_py
+            assert planner_auto.cfg.ismcts_backend == "auto"
+            assert inst._agent_sig[3] == "auto"
+
+        # 5) Invalid ismcts_backend rejected with HTTP 400
+        with pytest.raises(urllib.error.HTTPError) as bad_exc:
+            _post_json(f"{base_url}/api/config", {"instance_id": inst_id, "ismcts_backend": "invalid_mode"})
+        assert bad_exc.value.code == 400
+        err_json = json.loads(bad_exc.value.read().decode("utf-8"))
+        assert err_json.get("ok") is False
+        assert "ismcts_backend" in str(err_json.get("error") or "")
+    finally:
+        inst = manager.get_instance(inst_id)
+        with inst.lock:
+            if inst._agent is not None and hasattr(inst._agent, "close"):
+                inst._agent.close()
+        _post_json(f"{base_url}/api/instance/select", {"instance_id": prev_active_id})
+
+
+def test_webui_frontend_ismcts_backend_dom_js_css_and_api_contract(web_server):
+    """Verify index.html ISMCTS DOM IDs/options, hif_workbench.js & app.js API parity, and styles.css."""
+    base_url, _ = web_server
+
+    h_st, _, h_raw = _get_bytes(f"{base_url}/")
+    assert h_st == 200
+    html_text = h_raw.decode("utf-8")
+
+    class _SelectAndBadgeParser(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self._cur_select_id = None
+            self.select_attrs = {}
+            self.select_options = {}
+            self.elements_by_id = {}
+
+        def handle_starttag(self, tag, attrs):
+            attr_map = dict(attrs)
+            el_id = attr_map.get("id")
+            if el_id:
+                self.elements_by_id[el_id] = (tag, attr_map)
+            if tag == "select" and el_id:
+                self._cur_select_id = el_id
+                self.select_attrs[el_id] = attr_map
+                self.select_options[el_id] = []
+            elif tag == "option" and self._cur_select_id:
+                self.select_options[self._cur_select_id].append(attr_map.get("value"))
+
+        def handle_endtag(self, tag):
+            if tag == "select":
+                self._cur_select_id = None
+
+    parser = _SelectAndBadgeParser()
+    parser.feed(html_text)
+
+    for sel_id, badge_id in (
+        ("hif-ismcts-backend", "hif-ismcts-backend-status"),
+        ("set-ismcts-backend", "set-ismcts-backend-status"),
+    ):
+        assert sel_id in parser.select_options, f"Missing <select id={sel_id!r}> in index.html"
+        assert parser.select_attrs[sel_id].get("name") == "ismcts_backend"
+        assert parser.select_options[sel_id] == ["auto", "rust", "python"], (
+            f"Unexpected options for #{sel_id}: {parser.select_options[sel_id]}"
+        )
+        assert badge_id in parser.elements_by_id, f"Missing status badge #{badge_id} in index.html"
+        b_tag, b_attrs = parser.elements_by_id[badge_id]
+        assert b_tag == "span"
+        assert "ppo-status-pill" in (b_attrs.get("class") or "")
+
+    w_st, _, w_raw = _get_bytes(f"{base_url}/static/hif_workbench.js")
+    a_st, _, a_raw = _get_bytes(f"{base_url}/static/app.js")
+    c_st, _, c_raw = _get_bytes(f"{base_url}/static/styles.css")
+    assert w_st == 200 and a_st == 200 and c_st == 200
+
+    wb_js = w_raw.decode("utf-8")
+    app_js = a_raw.decode("utf-8")
+    css_text = c_raw.decode("utf-8")
+
+    for contract_field in (
+        "ismcts_configured_backend",
+        "rust_ismcts_available",
+        "last_ismcts_backend",
+        "last_ismcts_elapsed_ms",
+        "last_ismcts_fallback_reasons",
+    ):
+        assert contract_field in wb_js, f"Missing ISMCTS contract field {contract_field!r} in hif_workbench.js"
+
+    for token in (
+        "export const ISMCTS_BACKEND_LABELS",
+        "export function renderIsmctsEngineStatus",
+        "hif-ismcts-backend",
+        "hif-ismcts-backend-status",
+        "rc.ismcts_backend",
+        "ismcts_backend:",
+        "上次搜索:",
+    ):
+        assert token in wb_js, f"Missing expected ISMCTS wiring token {token!r} in hif_workbench.js"
+
+    for token in (
+        "ISMCTS_BACKEND_LABELS",
+        "renderIsmctsEngineStatus",
+        "set-ismcts-backend",
+        "set-ismcts-backend-status",
+        "cfg.ismcts_backend",
+        "ismcts_backend:",
+    ):
+        assert token in app_js, f"Missing expected ISMCTS wiring token {token!r} in app.js"
+
+    assert ".settings-row--full" in css_text
+    assert not Path("demo/state").exists()
+
+
+def test_hif_configs_subfolder_save_catalog_import_and_persistence(tmp_path):
+    """Verify configs/ saving, catalog listing, filename import, and runtime settings persistence."""
+    logs_dir = tmp_path / "logs"
+    configs_dir = tmp_path / "configs"
+    httpd, manager = create_web_server(
+        host="127.0.0.1",
+        port=0,
+        auto_preview=False,
+        logs_dir=logs_dir,
+        configs_dir=configs_dir,
+        persist_runtime_settings=True,
+    )
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        # Select idol and update settings -> persisted to configs/hif_autosave.json & configs/app_settings.json
+        st_sel, _ = _post_json(
+            f"{base_url}/api/hif/select-idol",
+            {"plan": "logic", "p_idol_id": 163, "auto_seed_signature": True},
+        )
+        assert st_sel == 200
+        assert (configs_dir / "hif_autosave.json").is_file()
+
+        st_cfg, _ = _post_json(
+            f"{base_url}/api/config",
+            {"ppo_backend": "rust", "ismcts_backend": "rust", "ppo_episodes": 1200},
+        )
+        assert st_cfg == 200
+        assert (configs_dir / "app_settings.json").is_file()
+
+        # Save explicit config into configs/ subfolder via /api/hif/save-config-file
+        st_save, save_res = _post_json(
+            f"{base_url}/api/hif/save-config-file",
+            {"filename": "my_misuzu_test.json"},
+        )
+        assert st_save == 200 and save_res["ok"] is True
+        assert save_res["filename"] == "my_misuzu_test.json"
+        saved_file = configs_dir / "my_misuzu_test.json"
+        assert saved_file.is_file()
+
+        # Catalog lists saved config in configs/ (excluding internal autosave/settings files)
+        st_cat, _, raw_cat = _get_bytes(f"{base_url}/api/hif/catalog")
+        assert st_cat == 200
+        cat = json.loads(raw_cat.decode("utf-8"))
+        assert "my_misuzu_test.json" in cat["existing_libraries"]
+        assert "hif_autosave.json" not in cat["existing_libraries"]
+        assert "app_settings.json" not in cat["existing_libraries"]
+
+        # Re-import from configs/ by bare filename
+        st_imp, imp_res = _post_json(
+            f"{base_url}/api/hif/import-library",
+            {"filename": "my_misuzu_test.json"},
+        )
+        assert st_imp == 200 and imp_res["ok"] is True
+        assert imp_res["state"]["selected_p_idol_id"] == 163
+
+        # Security: traversal in save-config-file must be rejected
+        with pytest.raises(urllib.error.HTTPError) as exc_bad:
+            _post_json(f"{base_url}/api/hif/save-config-file", {"filename": "../escape.json"})
+        assert exc_bad.value.code in (400, 403)
+    finally:
+        manager.stop_all()
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=3.0)
+        manager.close()
+
+    # Restart a fresh server pointed at the same configs_dir -> restores persisted settings
+    httpd2, manager2 = create_web_server(
+        host="127.0.0.1",
+        port=0,
+        auto_preview=False,
+        logs_dir=logs_dir,
+        configs_dir=configs_dir,
+        persist_runtime_settings=True,
+    )
+    try:
+        assert manager2.hif.selected_p_idol_id == 163
+        assert manager2.get_active().config.ppo_backend == "rust"
+        assert manager2.get_active().config.ismcts_backend == "rust"
+        assert manager2.get_active().config.ppo_episodes == 1200
+    finally:
+        manager2.close()
+        httpd2.server_close()
+
+    assert not Path("demo/state").exists()
+
+
+
+
 
 
 

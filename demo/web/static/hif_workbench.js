@@ -187,7 +187,13 @@ function renderRosterStage() {
     if (!sel) continue;
     const prevVal = sel.value;
     sel.replaceChildren();
-    const defOpt = makeEl("option", "", selId === "hif-import-select" ? "选择本地 produce_library*.json 导入..." : "从已有 produce_library*.json 载入...");
+    const defOpt = makeEl(
+      "option",
+      "",
+      selId === "hif-import-select"
+        ? "从 configs/ 配置库选择 JSON 导入..."
+        : "从 configs/ 配置库载入..."
+    );
     defOpt.value = "";
     sel.appendChild(defOpt);
     for (const fn of cat.existing_libraries || []) {
@@ -354,10 +360,21 @@ export const PPO_BACKEND_LABELS = {
   python: "Python (NumPy 纯CPU)",
 };
 
+export const ISMCTS_BACKEND_LABELS = {
+  auto: "自动 (Rust 优先 / 自动回退)",
+  rust: "Rust 搜索 (强制)",
+  python: "Python 纯CPU",
+};
+
 const TRAIN_BACKEND_SHORT = {
   rust: "Rust",
   python: "Python",
   disk_cache: "磁盘缓存",
+};
+
+const ISMCTS_BACKEND_SHORT = {
+  rust: "Rust",
+  python: "Python",
 };
 
 export function renderPpoEngineStatus(el, engineStatus, fallbackConfigured = "auto") {
@@ -475,6 +492,69 @@ export function renderPpoEngineStatus(el, engineStatus, fallbackConfigured = "au
   el.dataset.configuredBackend = configured;
 }
 
+export function renderIsmctsEngineStatus(el, engineStatus, fallbackConfigured = "auto") {
+  if (!el) return;
+  if (!engineStatus || typeof engineStatus !== "object") {
+    el.textContent = "检测中…";
+    el.className = "ppo-status-pill ppo-status-pill--muted";
+    el.title = "正在获取 SO-ISMCTS 搜索后端状态";
+    delete el.dataset.rustIsmctsAvailable;
+    delete el.dataset.configuredBackend;
+    return;
+  }
+
+  const configured = String(engineStatus.ismcts_configured_backend || fallbackConfigured || "auto");
+  const rustAvailable = Boolean(engineStatus.rust_ismcts_available);
+  const rustImportError = engineStatus.rust_import_error ? String(engineStatus.rust_import_error) : "";
+  const lastBackend = engineStatus.last_ismcts_backend ? String(engineStatus.last_ismcts_backend) : null;
+  const lastElapsedMs = engineStatus.last_ismcts_elapsed_ms;
+  const fallbackReasons = Array.isArray(engineStatus.last_ismcts_fallback_reasons)
+    ? engineStatus.last_ismcts_fallback_reasons.filter(Boolean).map(String)
+    : [];
+
+  const formatElapsedMs = (ms) => {
+    if (typeof ms !== "number" || !Number.isFinite(ms)) return "";
+    return ` ${ms >= 100 ? Math.round(ms) : ms.toFixed(1)}ms`;
+  };
+
+  let text = rustAvailable ? "Rust 就绪" : "Rust 未安装";
+  const fellBack = lastBackend === "python" && fallbackReasons.length > 0;
+
+  if (lastBackend) {
+    const bLabel = ISMCTS_BACKEND_SHORT[lastBackend] || lastBackend;
+    const elapsedStr = formatElapsedMs(lastElapsedMs);
+    text += ` · 上次搜索: ${bLabel}${elapsedStr}${fellBack ? " (回退)" : ""}`;
+  }
+
+  let variant = "ppo-status-pill--ok";
+  if (configured === "rust" && !rustAvailable) {
+    variant = "ppo-status-pill--danger";
+  } else if (!rustAvailable || fellBack) {
+    variant = "ppo-status-pill--warn";
+  }
+
+  const tooltipLines = [
+    `已选搜索后端: ${ISMCTS_BACKEND_LABELS[configured] || configured}`,
+    `Rust SO-ISMCTS (RustISMCTSSearcher): ${rustAvailable ? "已安装就绪" : "未安装 / 不可用"}`,
+  ];
+  if (!rustAvailable && rustImportError) {
+    tooltipLines.push(`不可用原因: ${rustImportError}`);
+  }
+  if (lastBackend) {
+    const bLabel = ISMCTS_BACKEND_SHORT[lastBackend] || lastBackend;
+    tooltipLines.push(`上次搜索后端: ${bLabel}${formatElapsedMs(lastElapsedMs)}`);
+  }
+  if (fallbackReasons.length > 0) {
+    tooltipLines.push(`回退 Python 原因: ${fallbackReasons.join("; ")}`);
+  }
+
+  el.textContent = text;
+  el.className = `ppo-status-pill ${variant}`;
+  el.title = tooltipLines.join("\n");
+  el.dataset.rustIsmctsAvailable = String(rustAvailable);
+  el.dataset.configuredBackend = configured;
+}
+
 function syncControllerModePanels(mode) {
   const cm = mode === "adb" ? "adb" : "mumu_ipc";
   const mumuBox = byId("hif-mumu-ipc-fields");
@@ -522,7 +602,9 @@ function renderRunTab() {
   setVal("hif-ppo-episodes", rc.ppo_episodes || 2000);
   setVal("hif-ppo-backend", rc.ppo_backend || "auto");
   setVal("hif-ismcts-sims", rc.ismcts_sims || 64);
+  setVal("hif-ismcts-backend", rc.ismcts_backend || "auto");
   renderPpoEngineStatus(byId("hif-ppo-backend-status"), st.ppo_engine, rc.ppo_backend || "auto");
+  renderIsmctsEngineStatus(byId("hif-ismcts-backend-status"), st.ppo_engine, rc.ismcts_backend || "auto");
   setVal("hif-library-out", rc.library_out || "");
   setVal("hif-csv-out", rc.csv_out || "");
   setVal("hif-debug-dir", rc.debug_dir || "");
@@ -1816,6 +1898,7 @@ async function saveRunConfig() {
     ppo_episodes: Number(byId("hif-ppo-episodes")?.value || 2000),
     ppo_backend: byId("hif-ppo-backend")?.value || "auto",
     ismcts_sims: Number(byId("hif-ismcts-sims")?.value || 64),
+    ismcts_backend: byId("hif-ismcts-backend")?.value || "auto",
     stop_on_home_return: Boolean(byId("hif-stop-home")?.checked ?? true),
     async_pretrain_after_shop: Boolean(byId("hif-async-pretrain")?.checked ?? true),
     library_out: byId("hif-library-out")?.value?.trim() || "",
@@ -1824,6 +1907,62 @@ async function saveRunConfig() {
   };
   await hifState.ctx.apiPost("/api/hif/config", payload);
   await refreshHifState();
+}
+
+function buildMergedHooksWithForm() {
+  const nextHooks = { ...(hifState.state?.card_memory_hooks || {}) };
+  const cid = byId("hif-hook-card-select")?.value;
+  if (!cid) return { nextHooks, formChanged: false };
+  const extraOn = Boolean(byId("hif-hook-extra-use")?.checked);
+  const drawOn = Boolean(byId("hif-hook-draw")?.checked);
+  const hookEntry = {
+    force_initial_hand: Boolean(byId("hif-hook-force-init")?.checked),
+    exiles_trouble_on_play: Boolean(byId("hif-hook-exile")?.checked),
+    free_extra_use_first_play: extraOn,
+    extra_use_limit: extraOn ? Number(byId("hif-hook-extra-limit")?.value || 1) : 0,
+    draw_on_play: extraOn && drawOn ? 1 : 0,
+  };
+  const anyChecked =
+    hookEntry.force_initial_hand ||
+    hookEntry.exiles_trouble_on_play ||
+    hookEntry.free_extra_use_first_play ||
+    hookEntry.draw_on_play > 0;
+  const prev = nextHooks[String(cid)] || null;
+  if (anyChecked) {
+    nextHooks[String(cid)] = hookEntry;
+    const changed = JSON.stringify(prev) !== JSON.stringify(hookEntry);
+    return { nextHooks, formChanged: changed };
+  }
+  return { nextHooks, formChanged: false };
+}
+
+export async function exportHifConfigPayload() {
+  if (!hifState.ctx) {
+    throw new Error("H.I.F 工作台尚未初始化");
+  }
+  const { nextHooks, formChanged } = buildMergedHooksWithForm();
+  const { nextSlots, hasUnsavedChanges } = collectMemorySlotsFromDom({ commitDirtyDrafts: true });
+  if (formChanged || hasUnsavedChanges) {
+    await hifState.ctx.apiPost("/api/hif/memories", {
+      ...(formChanged ? { card_memory_hooks: nextHooks } : {}),
+      ...(hasUnsavedChanges ? { memory_slots: nextSlots } : {}),
+    });
+    await refreshHifState({ forceSlotsRender: true });
+  }
+  const data = await hifState.ctx.apiGet("/api/hif/export-library");
+  const defaultName = `hif_config_${data.plan || "logic"}_${data.p_idol_id || "custom"}.json`;
+  return { data, defaultName };
+}
+
+export async function importHifConfigData(data, sourceLabel = "") {
+  if (!hifState.ctx) {
+    throw new Error("H.I.F 工作台尚未初始化");
+  }
+  await hifState.ctx.apiPost("/api/hif/import-library", { data });
+  await refreshHifState({ forceSlotsRender: true });
+  setStage("workbench");
+  const label = sourceLabel ? sourceLabel.split(/[\\/]/).pop() : "JSON";
+  hifState.ctx.showToast(`已从 ${label} 导入 H.I.F 配置`);
 }
 
 /* ==================== Event Bindings & Public Entry ==================== */
@@ -1870,52 +2009,43 @@ function bindHifEvents() {
   byId("btn-hif-import-roster")?.addEventListener("click", () => handleImportByFilename("hif-import-select"));
   byId("btn-hif-loadout-import")?.addEventListener("click", () => handleImportByFilename("hif-loadout-import-select"));
 
-  // Helper: read currently checked memory-hook form into a merged card_memory_hooks dict
-  const buildMergedHooksWithForm = () => {
-    const nextHooks = { ...(hifState.state?.card_memory_hooks || {}) };
-    const cid = byId("hif-hook-card-select")?.value;
-    if (!cid) return { nextHooks, formChanged: false };
-    const extraOn = Boolean(byId("hif-hook-extra-use")?.checked);
-    const drawOn = Boolean(byId("hif-hook-draw")?.checked);
-    const hookEntry = {
-      force_initial_hand: Boolean(byId("hif-hook-force-init")?.checked),
-      exiles_trouble_on_play: Boolean(byId("hif-hook-exile")?.checked),
-      free_extra_use_first_play: extraOn,
-      extra_use_limit: extraOn ? Number(byId("hif-hook-extra-limit")?.value || 1) : 0,
-      draw_on_play: extraOn && drawOn ? 1 : 0,
-    };
-    const anyChecked =
-      hookEntry.force_initial_hand ||
-      hookEntry.exiles_trouble_on_play ||
-      hookEntry.free_extra_use_first_play ||
-      hookEntry.draw_on_play > 0;
-    const prev = nextHooks[String(cid)] || null;
-    if (anyChecked) {
-      nextHooks[String(cid)] = hookEntry;
-      const changed = JSON.stringify(prev) !== JSON.stringify(hookEntry);
-      return { nextHooks, formChanged: changed };
+  // Save directly into dedicated configs/ subfolder (works in both Browser & Desktop modes)
+  byId("btn-hif-save-to-configs")?.addEventListener("click", async () => {
+    try {
+      const { data, defaultName } = await exportHifConfigPayload();
+      const res = await hifState.ctx.apiPost("/api/hif/save-config-file", {
+        data,
+        filename: defaultName,
+      });
+      await refreshHifCatalog();
+      await refreshHifState();
+      hifState.ctx.showToast(`已保存配置至 configs/${res.filename || defaultName}`);
+    } catch (err) {
+      hifState.ctx.showToast(`保存配置失败: ${err.message}`);
     }
-    return { nextHooks, formChanged: false };
-  };
+  });
 
   // File upload JSON import & export
   byId("btn-hif-export-json")?.addEventListener("click", async () => {
     try {
-      const { nextHooks, formChanged } = buildMergedHooksWithForm();
-      const { nextSlots, hasUnsavedChanges } = collectMemorySlotsFromDom({ commitDirtyDrafts: true });
-      if (formChanged || hasUnsavedChanges) {
-        await hifState.ctx.apiPost("/api/hif/memories", {
-          ...(formChanged ? { card_memory_hooks: nextHooks } : {}),
-          ...(hasUnsavedChanges ? { memory_slots: nextSlots } : {}),
+      const { data, defaultName } = await exportHifConfigPayload();
+      if (hifState.ctx?.desktop?.enabled) {
+        const saved = await hifState.ctx.desktop.apiPost("/api/desktop/save-json", {
+          data,
+          default_name: defaultName,
         });
-        await refreshHifState({ forceSlotsRender: true });
+        if (!saved.cancelled) {
+          const fname = (saved.path || defaultName).split(/[\\/]/).pop();
+          await refreshHifCatalog();
+          hifState.ctx.showToast(`已导出 H.I.F 配置：${fname}`);
+        }
+        return;
       }
-      const data = await hifState.ctx.apiGet("/api/hif/export-library");
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `hif_config_${data.plan || "logic"}_${data.p_idol_id || "custom"}.json`;
+      a.download = defaultName;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -1932,10 +2062,7 @@ function bindHifEvents() {
     try {
       const text = await file.text();
       const data = JSON.parse(text);
-      await hifState.ctx.apiPost("/api/hif/import-library", { data });
-      await refreshHifState({ forceSlotsRender: true });
-      setStage("workbench");
-      hifState.ctx.showToast(`已从 ${file.name} 导入配置`);
+      await importHifConfigData(data, file.name);
     } catch (err) {
       hifState.ctx.showToast(`文件解析失败: ${err.message}`);
     } finally {
@@ -2045,6 +2172,17 @@ function bindHifEvents() {
       hifState.ctx.showToast(`PPO 训练后端已切换为 ${PPO_BACKEND_LABELS[val] || val}`);
     } catch (err) {
       hifState.ctx.showToast(`切换 PPO 后端失败: ${err.message}`);
+      await refreshHifState();
+    }
+  });
+
+  byId("hif-ismcts-backend")?.addEventListener("change", async (e) => {
+    const val = e.target.value || "auto";
+    try {
+      await saveRunConfig();
+      hifState.ctx.showToast(`SO-ISMCTS 搜索后端已切换为 ${ISMCTS_BACKEND_LABELS[val] || val}`);
+    } catch (err) {
+      hifState.ctx.showToast(`切换 SO-ISMCTS 后端失败: ${err.message}`);
       await refreshHifState();
     }
   });
@@ -2300,6 +2438,16 @@ function bindHifEvents() {
     await refreshHifState();
     hifState.ctx.showToast("已恢复默认培育偏好（默认禁用并丢弃 #19 青汁）");
   });
+}
+
+export async function refreshHifCatalog() {
+  if (!hifState.ctx) return;
+  try {
+    hifState.catalog = await hifState.ctx.apiGet("/api/hif/catalog");
+    renderRosterStage();
+  } catch (_) {
+    // Non-fatal
+  }
 }
 
 export async function refreshHifState(options = {}) {

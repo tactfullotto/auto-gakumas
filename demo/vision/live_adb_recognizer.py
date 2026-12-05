@@ -45,6 +45,9 @@ def _normalize_katakana_ocr(text: str) -> str:
         .replace("カスタマイス", "カスタマイズ")
         .replace("くたさい", "ください")
         .replace("くださぃ", "ください")
+        .replace("ミッソョン", "ミッション")
+        .replace("ッソョン", "ッション")
+        .replace("ディリー", "デイリー")
     )
 
 
@@ -110,6 +113,7 @@ class LiveScreenRecognizer:
         self._last_turns_remaining: int = 8
         self._turn_drop_candidate: Optional[Tuple[int, int]] = None
         self._in_battle_scene: bool = False
+        self._seen_produce_hud: bool = False
         self._non_battle_streak: int = 0
         self._shop_visited_slots: Set[str] = set()
         self._shop_last_clicked_slot: Optional[str] = None
@@ -167,6 +171,7 @@ class LiveScreenRecognizer:
             "last_p_points": int(self._last_p_points),
             "last_turns_remaining": int(self._last_turns_remaining),
             "in_battle_scene": bool(self._in_battle_scene),
+            "seen_produce_hud": bool(self._seen_produce_hud),
             "shop_visited_slots": sorted(self._shop_visited_slots),
             "shop_last_clicked_slot": self._shop_last_clicked_slot,
             "reward_visited_slots": sorted(self._reward_visited_slots),
@@ -195,6 +200,8 @@ class LiveScreenRecognizer:
             self._last_turns_remaining = max(0, min(15, int(data["last_turns_remaining"])))
         if "in_battle_scene" in data:
             self._in_battle_scene = bool(data["in_battle_scene"])
+        if "seen_produce_hud" in data:
+            self._seen_produce_hud = bool(data["seen_produce_hud"])
         if isinstance(data.get("shop_visited_slots"), (list, tuple)):
             self._shop_visited_slots = {str(x) for x in data["shop_visited_slots"]}
         if "shop_last_clicked_slot" in data:
@@ -1047,6 +1054,7 @@ class LiveScreenRecognizer:
             self._last_week = 1
             self._last_week_label = ""
             self._in_battle_scene = False
+            self._seen_produce_hud = False
             self._non_battle_streak = 0
 
         # 0. Loading / Data download / Connecting / Support-card flash transition screen
@@ -1128,6 +1136,10 @@ class LiveScreenRecognizer:
                 "再挑戦確",
                 "再挑戦が可能ですが",
                 "プロデュース終了を選択した場合は失敗",
+                "AP回復",
+                "APが不足",
+                "APを回復",
+                "APドリンク",
                 "交換確認",
                 "交換しますか",
                 "強化しますか",
@@ -1158,36 +1170,127 @@ class LiveScreenRecognizer:
             self._in_battle_scene and dim_top_backdrop and any(k in joined for k in ("使う", "使用する"))
         )
         has_inline_tip = any(k in joined for k in ("タップすると確認", "こちらをタップ", "確認できます"))
+        norm_joined_early = _normalize_katakana_ocr(joined)
+        _explicit_lobby_headers = (
+            "ミッション",
+            "アチーブメント",
+            "プレゼント",
+            "ガシャ",
+            "コンテスト",
+        )
+        _lobby_submenu_headers = _explicit_lobby_headers + (
+            "ッション",
+            "ミッソョン",
+            "ッソョン",
+            "お仕事",
+            "コミュ",
+            "アイドル強化",
+            "サポート強化",
+            "アイテム",
+        )
+        _has_explicit_lobby_top_left_header = any(
+            ln["bbox"][1] < int(h * 0.10)
+            and ln["bbox"][0] < int(w * 0.50)
+            and any(hk in _normalize_katakana_ocr(ln["text"]) for hk in _explicit_lobby_headers)
+            for ln in lines
+        )
+        _has_lobby_top_left_header = _has_explicit_lobby_top_left_header or any(
+            ln["bbox"][1] < int(h * 0.10)
+            and ln["bbox"][0] < int(w * 0.50)
+            and any(
+                hk in _normalize_katakana_ocr(ln["text"])
+                and not (hk == "アイテム" and "Pアイテム" in ln["text"])
+                for hk in _lobby_submenu_headers
+            )
+            for ln in lines
+        )
+        _has_lobby_tab_marker = (
+            (("デイリー" in norm_joined_early or "ディリー" in joined) and "ウィークリー" in norm_joined_early)
+            or ("ミッションパス" in norm_joined_early)
+            or ("一括受取" in norm_joined_early)
+        )
+        _in_produce_non_lobby = (
+            self._in_battle_scene
+            or is_loadout_detail_modal
+            or ("PLV" in joined_upper)
+            or any(
+                pk in norm_joined_early
+                for pk in (
+                    "残りターン",
+                    "残り行動",
+                    "行動を選択",
+                    "最終試験まで",
+                    "中間試験まで",
+                    "本戦まで",
+                    "Pポイント",
+                    "インターバル",
+                    "おでかけ",
+                    "追い込み",
+                    "スキルカードを選",
+                    "チェンジで獲得",
+                    "ドリンクを選",
+                    "受け取らない",
+                    "再抽選",
+                    "カスタマイズを選",
+                    "特別指導",
+                    "アイドル選択",
+                    "サポート選択",
+                    "サポートカード選択",
+                    "開始確認",
+                    "プロデュース開始",
+                    "選抜試験メモリー",
+                    "Pアイドル設定",
+                )
+            )
+        )
+        _seen_produce_context = bool(
+            getattr(self, "_seen_produce_hud", False)
+            or self._last_week >= 2
+            or bool(self._last_week_label)
+            or bool(meta.get("week_label"))
+        )
+        is_lobby_submenu = (
+            (
+                _has_explicit_lobby_top_left_header
+                if _seen_produce_context
+                else (_has_lobby_top_left_header or _has_lobby_tab_marker)
+            )
+            and (not _in_produce_non_lobby)
+        )
         is_hif_scenario_select = (
             ("選抜試験" in joined and "本戦" in joined)
             or ("Hatsuboshi" in joined and "本戦" in joined)
         )
-        is_produce_setup = is_hif_scenario_select or (
+        is_produce_setup = (
             (
-                any(
-                    k in joined
-                    for k in (
-                        "定期公演",
-                        "レギュラー",
-                        "アイドル選択",
-                        "サポート選択",
-                        "サポートカード",
-                        "開始確認",
-                        "最終確認",
-                        "プロデュース開始",
-                        "ース開始",
-                        "開始する",
-                        "編成名変更",
-                        "育成情報",
-                        "選抜試験メモリー",
-                        "Pアイドル設定",
-                        "獲得量上昇",
-                        "プランALL",
-                        "プラン ALL",
+                is_hif_scenario_select
+                or (
+                    any(
+                        k in joined
+                        for k in (
+                            "定期公演",
+                            "レギュラー",
+                            "アイドル選択",
+                            "サポート選択",
+                            "サポートカード選択",
+                            "開始確認",
+                            "最終確認",
+                            "プロデュース開始",
+                            "ース開始",
+                            "開始する",
+                            "編成名変更",
+                            "育成情報",
+                            "選抜試験メモリー",
+                            "Pアイドル設定",
+                            "獲得量上昇",
+                            "プランALL",
+                            "プラン ALL",
+                        )
                     )
+                    and not any(end_k in joined for end_k in ("最終評価", "総合評価", "メモリー生成"))
                 )
             )
-            and not any(end_k in joined for end_k in ("最終評価", "総合評価", "メモリー生成"))
+            and (not is_lobby_submenu)
         )
         home_token_groups = (
             ("ショップ", "ショソ"),
@@ -1218,6 +1321,7 @@ class LiveScreenRecognizer:
             and (not has_bottom_center_close)
             and (not has_sys_modal)
             and (not is_produce_setup)
+            and (not is_lobby_submenu)
         )
         has_achievement_modal = ("アチーブメント達成" in joined) and ("TAPで次へ" not in joined)
         fg_discard_btn = self._detect_drink_discard_button(frame, lines, w, h)
@@ -1226,7 +1330,6 @@ class LiveScreenRecognizer:
             and fg_discard_btn is None
             and not any(k in joined for k in ("詳細", "破棄", "捨てる", "捨てますか", "進みますか", "よろしいですか", "確認"))
         )
-        norm_joined_early = _normalize_katakana_ocr(joined)
         has_move_to_hand_top_pill_early = (
             any(
                 ln["text"].strip().lstrip("◆◇✦✓✔ノ・") in ("移動", "移動する", "手札に移動")
@@ -1285,12 +1388,60 @@ class LiveScreenRecognizer:
             self._shop_last_clicked_slot = None
             self._shop_slot_cache.clear()
             self._reward_visited_slots.clear()
+            self._seen_produce_hud = False
             return self._parse_home_screen(frame, lines, active_plan, meta)
+        if (
+            is_lobby_submenu
+            and (not has_sys_modal)
+            and (not has_modal_dialog)
+            and (not (has_close_btn and dim_top_backdrop))
+            and (not has_bottom_center_close)
+        ):
+            home_bbox = self._detect_bottom_left_home_button(frame, w, h, allow_fallback=True)
+            if home_bbox is not None:
+                self._shop_visited_slots.clear()
+                self._shop_last_clicked_slot = None
+                self._shop_slot_cache.clear()
+                self._reward_visited_slots.clear()
+                self._in_battle_scene = False
+                self._seen_produce_hud = False
+                self._non_battle_streak = 0
+                ctx = compute_week_stats_and_stage_bonus(
+                    scenario_id=self.scenario_id,
+                    week=meta["week"],
+                    plan=active_plan,
+                    override_stats=meta["stats"],
+                )
+                return ScreenObservation(
+                    scene_type="popup",
+                    plan=active_plan,
+                    scenario_id=self.scenario_id,
+                    week=meta["week"],
+                    total_weeks=meta["total_weeks"],
+                    week_activity="メニュー画面 (返回主页)",
+                    stamina=meta["stamina"],
+                    max_stamina=meta["max_stamina"],
+                    p_points=meta["p_points"],
+                    idol_stats=meta["stats"],
+                    p_items=ctx["p_items"],
+                    stage_bonuses=ctx["stage_bonuses"],
+                    options=[
+                        {
+                            "choice_id": 0,
+                            "name": "ホームへ戻る",
+                            "title": "ホームへ戻る (🏠)",
+                            "description": "点击左下角主页按钮回到ホーム",
+                            "bbox": home_bbox.model_dump(),
+                        }
+                    ],
+                    raw_text="\n".join(ln["text"] for ln in lines) or joined,
+                )
         if is_produce_setup and (not dim_top_backdrop) and (not has_sys_modal) and (not has_close_btn) and (not has_bottom_center_close):
             self._shop_visited_slots.clear()
             self._shop_last_clicked_slot = None
             self._shop_slot_cache.clear()
             self._reward_visited_slots.clear()
+            self._seen_produce_hud = False
             return self._parse_produce_setup_screen(frame, lines, active_plan, meta)
         if is_loadout_detail_modal:
             self._shop_visited_slots.clear()
@@ -1634,6 +1785,7 @@ class LiveScreenRecognizer:
             self._shop_last_clicked_slot = None
             self._shop_slot_cache.clear()
             self._reward_visited_slots.clear()
+            self._seen_produce_hud = True
             return self._parse_battle_screen(frame, lines, active_plan, meta, turn_box_txt=turn_box_txt)
 
         # Guard against 授業/おでかけ option tooltips mentioning "スキルカードを選択...セレクトチェンジ"
@@ -1740,6 +1892,7 @@ class LiveScreenRecognizer:
         # 3. Card / Drink reward or Change / Customize selection
         if is_customize_menu_screen:
             self._in_battle_scene = False
+            self._seen_produce_hud = True
             self._non_battle_streak = 0
             return self._parse_customize_menu_screen(frame, lines, active_plan, meta)
 
@@ -1802,6 +1955,7 @@ class LiveScreenRecognizer:
             )
             if not (was_in_battle and not has_out_of_battle_reward_cue):
                 self._in_battle_scene = False
+            self._seen_produce_hud = True
             self._non_battle_streak = 0
             if not any(k in joined for k in ("強化", "削除", "カスタマイズ", "チェンジ")):
                 self._shop_visited_slots.clear()
@@ -1812,6 +1966,7 @@ class LiveScreenRecognizer:
         # 4. Shop / Consultation / H.I.F Interval ("相談" / "インターバル" / "Pポイントと交換" subscreen)
         if is_shop_like:
             self._in_battle_scene = False
+            self._seen_produce_hud = True
             self._non_battle_streak = 0
             self._reward_visited_slots.clear()
             return self._parse_shop_screen(frame, lines, active_plan, meta)
@@ -1819,6 +1974,7 @@ class LiveScreenRecognizer:
         # 5. Produce home schedule
         if is_produce_home:
             self._in_battle_scene = False
+            self._seen_produce_hud = True
             self._non_battle_streak = 0
             self._shop_visited_slots.clear()
             self._shop_last_clicked_slot = None
@@ -2848,6 +3004,43 @@ class LiveScreenRecognizer:
             raw_text="\n".join(ln["text"] for ln in lines),
         )
 
+    def _detect_bottom_left_home_button(
+        self,
+        frame: np.ndarray,
+        w: int,
+        h: int,
+        *,
+        allow_fallback: bool = False,
+    ) -> Optional[BoundingBox]:
+        """Verify bottom-left dark navigation pill (`🏠 | ? | <<`) and return Home button bbox."""
+        if w < 100 or h < 200:
+            return None
+        xmin = max(0, int(round(w * 42 / 720)))
+        ymin = max(0, int(round(h * 1492 / 1600)))
+        xmax = min(w, int(round(w * 134 / 720)))
+        ymax = min(h, int(round(h * 1564 / 1600)))
+        bbox = BoundingBox(xmin=xmin, ymin=ymin, xmax=xmax, ymax=ymax)
+        patch = frame[ymin:ymax, xmin:xmax, :3]
+        if patch.size > 0:
+            lum = patch.mean(axis=2)
+            dark_bg_frac = float(((lum >= 25.0) & (lum <= 165.0)).mean())
+            bright_stroke_frac = float(
+                ((patch[:, :, 0] > 190) & (patch[:, :, 1] > 190) & (patch[:, :, 2] > 190)).mean()
+            )
+            pill_x1 = max(0, int(round(w * 26 / 720)))
+            pill_x2 = min(w, int(round(w * 362 / 720)))
+            pill_patch = frame[ymin:ymax, pill_x1:pill_x2, :3]
+            if pill_patch.size > 0:
+                pill_lum = pill_patch.mean(axis=2)
+                pill_dark_frac = float(((pill_lum >= 25.0) & (pill_lum <= 170.0)).mean())
+            else:
+                pill_dark_frac = 0.0
+            if dark_bg_frac >= 0.50 and 0.03 <= bright_stroke_frac <= 0.45 and pill_dark_frac >= 0.45:
+                return bbox
+        if allow_fallback:
+            return bbox
+        return None
+
     def _detect_bottom_circle_x_close(self, frame: np.ndarray, w: int, h: int) -> Optional[Dict[str, Any]]:
         """Detect bottom-center white circular [✕] close icon (e.g. True End achievement modal)."""
         if h < 400 or w < 300:
@@ -3003,9 +3196,9 @@ class LiveScreenRecognizer:
     ) -> Optional[Dict[str, Any]]:
         """Detect primary white-on-orange pill button at bottom (or mid-lower modal fallback)."""
         toks: Tuple[str, ...] = (
-            ("再開する", "再開", "続きから", "プロデュース開始", "開始する", "開始", "挑戦", "使用する", "使う", "交換", "強化する", "削除する", "チェンジする", "チェンジ", "カスタマイズする", "更新する", "移動する", "移動", "捨てる", "破棄する", "破棄", "受け取らない", "スキップ", "プロデュース完了", "完了", "ホームへ", "次へ", "決定", "終了", "受け取る", "はい", "確認", "OK")
+            ("再開する", "再開", "続きから", "プロデュース開始", "開始する", "開始", "挑戦", "回復する", "回復", "使用する", "使う", "交換", "強化する", "削除する", "チェンジする", "チェンジ", "カスタマイズする", "更新する", "移動する", "移動", "捨てる", "破棄する", "破棄", "受け取らない", "スキップ", "プロデュース完了", "完了", "ホームへ", "次へ", "決定", "終了", "受け取る", "はい", "確認", "OK")
             if allow_discard
-            else ("再開する", "再開", "続きから", "プロデュース開始", "開始する", "開始", "挑戦", "使用する", "使う", "交換", "強化する", "削除する", "チェンジする", "チェンジ", "カスタマイズする", "更新する", "移動する", "移動", "スキップ", "プロデュース完了", "完了", "ホームへ", "次へ", "決定", "終了", "受け取る", "はい", "確認", "OK")
+            else ("再開する", "再開", "続きから", "プロデュース開始", "開始する", "開始", "挑戦", "回復する", "回復", "使用する", "使う", "交換", "強化する", "削除する", "チェンジする", "チェンジ", "カスタマイズする", "更新する", "移動する", "移動", "スキップ", "プロデュース完了", "完了", "ホームへ", "次へ", "決定", "終了", "受け取る", "はい", "確認", "OK")
         )
         for y_start_frac, y_end_frac, r_min in ((0.855, 0.965, 225), (0.73, 0.855, 195)):
             y_off = int(h * y_start_frac)
@@ -3073,6 +3266,416 @@ class LiveScreenRecognizer:
                 "bbox": BoundingBox(xmin=ox1, ymin=y_off + oy1, xmax=ox2, ymax=y_off + oy2).model_dump(),
             }
         return None
+
+    def _detect_ap_drink_plus_button(
+        self,
+        frame: np.ndarray,
+        lines: List[Dict[str, Any]],
+        w: int,
+        h: int,
+    ) -> Optional[BoundingBox]:
+        """Locate the `+` stepper button on the first usable free `APドリンク` row."""
+        zero_row_ys: List[int] = []
+        pos_row_ys: List[int] = []
+        for ln in lines:
+            txt_s = _clean_ocr_text(ln.get("text", ""))
+            cy = (ln["bbox"][1] + ln["bbox"][3]) // 2
+            if not (int(h * 0.24) <= cy <= int(h * 0.78)):
+                continue
+            has_pos = bool(re.search(r"(?:所持数|所持|残り|×|x)\s*[:：]?\s*[1-9]\d*", txt_s, re.IGNORECASE))
+            has_zero = bool(
+                re.search(r"(?:所持数|所持)\s*[:：]?\s*0(?!\d)", txt_s)
+                or re.search(r"(?<!\d)0\s*個", txt_s)
+            )
+            if has_pos:
+                pos_row_ys.append(cy)
+            elif has_zero:
+                zero_row_ys.append(cy)
+
+        def _is_zero_row(cy: int) -> bool:
+            near_zero = any(abs(cy - zy) <= int(h * 0.065) for zy in zero_row_ys)
+            near_pos = any(abs(cy - py) <= int(h * 0.065) for py in pos_row_ys)
+            return near_zero and not near_pos
+
+        ocr_cands: List[Tuple[int, int, BoundingBox]] = []
+        for ln in lines:
+            txt_s = ln.get("text", "").strip()
+            bx1, by1, bx2, by2 = ln["bbox"]
+            cx = (bx1 + bx2) // 2
+            cy = (by1 + by2) // 2
+            if not (int(h * 0.28) < cy < int(h * 0.76)):
+                continue
+            if _is_zero_row(cy):
+                continue
+            if cx > int(w * 0.50) and txt_s in ("+", "＋", "+1", "＋1"):
+                pad_x = max(18, (48 - (bx2 - bx1)) // 2)
+                pad_y = max(18, (48 - (by2 - by1)) // 2)
+                bb = BoundingBox(
+                    xmin=max(10, bx1 - pad_x),
+                    ymin=max(10, by1 - pad_y),
+                    xmax=min(w - 10, bx2 + pad_x),
+                    ymax=min(h - 10, by2 + pad_y),
+                )
+                ocr_cands.append((cy, -cx, bb))
+            elif (
+                bx2 > int(w * 0.55)
+                and len(txt_s) <= 6
+                and (txt_s.endswith("+") or txt_s.endswith("＋"))
+                and "AP" not in txt_s.upper()
+            ):
+                rx1 = max(bx1, bx2 - max(42, (bx2 - bx1) // 3))
+                pad_y = max(16, (44 - (by2 - by1)) // 2)
+                bb = BoundingBox(
+                    xmin=max(10, rx1 - 6),
+                    ymin=max(10, by1 - pad_y),
+                    xmax=min(w - 10, bx2 + 12),
+                    ymax=min(h - 10, by2 + pad_y),
+                )
+                ocr_cands.append((cy, -((bb.xmin + bb.xmax) // 2), bb))
+        if ocr_cands:
+            ocr_cands.sort(key=lambda item: (item[0] // max(1, int(h * 0.06)), item[1]))
+            return ocr_cands[0][2]
+
+        # Visual fallback: detect bright circular `+` stepper control on right half of drink rows
+        rx1, rx2 = int(w * 0.54), int(w * 0.94)
+        ry1, ry2 = int(h * 0.30), int(h * 0.76)
+        roi = frame[ry1:ry2, rx1:rx2, :3]
+        if roi.size == 0:
+            return None
+        r_ch = roi[:, :, 0]
+        g_ch = roi[:, :, 1]
+        b_ch = roi[:, :, 2]
+        orange_mask = (
+            (r_ch > 200)
+            & (g_ch > 75)
+            & (g_ch < 195)
+            & (b_ch < 115)
+            & ((r_ch.astype(np.int16) - b_ch.astype(np.int16)) > 100)
+        )
+        white_mask = (r_ch > 228) & (g_ch > 228) & (b_ch > 228)
+        min_d = max(24, int(round(w * 30 / 720)))
+        max_d = max(76, int(round(w * 92 / 720)))
+        vis_cands: List[Tuple[int, int, BoundingBox]] = []
+        for mask, is_orange in ((orange_mask, True), (white_mask, False)):
+            num_labels, _labels, stats, _centroids = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
+            for idx in range(1, num_labels):
+                cx0 = int(stats[idx, cv2.CC_STAT_LEFT])
+                cy0 = int(stats[idx, cv2.CC_STAT_TOP])
+                cw = int(stats[idx, cv2.CC_STAT_WIDTH])
+                ch = int(stats[idx, cv2.CC_STAT_HEIGHT])
+                area = int(stats[idx, cv2.CC_STAT_AREA])
+                if not (min_d <= cw <= max_d and min_d <= ch <= max_d):
+                    continue
+                aspect = cw / max(1.0, float(ch))
+                if not (0.68 <= aspect <= 1.45):
+                    continue
+                fill = area / max(1.0, float(cw * ch))
+                if not (0.35 <= fill <= 0.92):
+                    continue
+                gx1, gy1, gx2, gy2 = rx1 + cx0, ry1 + cy0, rx1 + cx0 + cw, ry1 + cy0 + ch
+                gcy = (gy1 + gy2) // 2
+                gcx = (gx1 + gx2) // 2
+                if _is_zero_row(gcy):
+                    continue
+                sub = roi[cy0 : cy0 + ch, cx0 : cx0 + cw]
+                if is_orange:
+                    stroke = (sub[:, :, 0] > 185) & (sub[:, :, 1] > 185) & (sub[:, :, 2] > 185)
+                else:
+                    stroke = (sub.mean(axis=2) < 185.0)
+                mid_h = stroke[int(ch * 0.36) : max(int(ch * 0.36) + 1, int(ch * 0.64)), int(cw * 0.22) : max(int(cw * 0.22) + 1, int(cw * 0.78))]
+                mid_v = stroke[int(ch * 0.22) : max(int(ch * 0.22) + 1, int(ch * 0.78)), int(cw * 0.36) : max(int(cw * 0.36) + 1, int(cw * 0.64))]
+                top_v = stroke[int(ch * 0.18) : max(int(ch * 0.18) + 1, int(ch * 0.40)), int(cw * 0.38) : max(int(cw * 0.38) + 1, int(cw * 0.62))]
+                bot_v = stroke[int(ch * 0.60) : max(int(ch * 0.60) + 1, int(ch * 0.82)), int(cw * 0.38) : max(int(cw * 0.38) + 1, int(cw * 0.62))]
+                if (
+                    mid_h.size > 0
+                    and mid_v.size > 0
+                    and float(mid_h.mean()) >= 0.12
+                    and float(mid_v.mean()) >= 0.12
+                    and top_v.size > 0
+                    and bot_v.size > 0
+                    and int(top_v.sum()) >= 2
+                    and int(bot_v.sum()) >= 2
+                ):
+                    vis_cands.append(
+                        (
+                            gcy,
+                            -gcx,
+                            BoundingBox(
+                                xmin=max(10, gx1 - 6),
+                                ymin=max(10, gy1 - 6),
+                                xmax=min(w - 10, gx2 + 6),
+                                ymax=min(h - 10, gy2 + 6),
+                            ),
+                        )
+                    )
+        if vis_cands:
+            vis_cands.sort(key=lambda item: (item[0] // max(1, int(h * 0.06)), item[1]))
+            return vis_cands[0][2]
+        return None
+
+    def _parse_ap_recovery_modal(
+        self,
+        frame: np.ndarray,
+        lines: List[Dict[str, Any]],
+        plan: str,
+        meta: Dict[str, Any],
+    ) -> ScreenObservation:
+        """Parse AP Recovery (`AP回復` / `AP不足`) modal safely using ONLY free AP drinks (never Jewels)."""
+        h, w = frame.shape[:2]
+        full_joined = "".join(ln["text"] for ln in lines)
+        ctx = compute_week_stats_and_stage_bonus(
+            scenario_id=self.scenario_id,
+            week=meta["week"],
+            plan=plan,
+            override_stats=meta["stats"],
+        )
+
+        def _make_obs(week_act: str, opts: List[Dict[str, Any]]) -> ScreenObservation:
+            for i, o in enumerate(opts):
+                o["choice_id"] = i
+            return ScreenObservation(
+                scene_type="popup",
+                plan=plan,
+                scenario_id=self.scenario_id,
+                week=meta["week"],
+                total_weeks=meta["total_weeks"],
+                week_activity=week_act,
+                stamina=meta["stamina"],
+                max_stamina=meta["max_stamina"],
+                p_points=meta["p_points"],
+                idol_stats=meta["stats"],
+                p_items=ctx["p_items"],
+                stage_bonuses=ctx["stage_bonuses"],
+                options=opts,
+                raw_text="\n".join(ln["text"] for ln in lines) or full_joined,
+            )
+
+        def _find_cancel_opt() -> Optional[Dict[str, Any]]:
+            for tok in ("キャンセル", "閉じる", "とじる"):
+                for ln in lines:
+                    txt = ln["text"].strip()
+                    bx1, by1, bx2, by2 = ln["bbox"]
+                    if tok in txt and len(txt) <= 10 and by1 > int(h * 0.50):
+                        cx = (bx1 + bx2) // 2
+                        if abs(cx - w // 2) < int(w * 0.16):
+                            xmin, xmax = max(20, w // 2 - 110), min(w - 20, w // 2 + 110)
+                        else:
+                            xmin, xmax = max(10, bx1 - 45), min(w - 10, bx2 + 45)
+                        return {
+                            "choice_id": 0,
+                            "name": tok,
+                            "title": tok,
+                            "description": "取消并关闭弹窗",
+                            "bbox": BoundingBox(
+                                xmin=xmin,
+                                ymin=max(10, by1 - 22),
+                                xmax=xmax,
+                                ymax=min(h - 10, by2 + 22),
+                            ).model_dump(),
+                        }
+            return None
+
+        def _find_lit_orange_confirm_bbox() -> Optional[BoundingBox]:
+            orange_btn = self._ocr_bottom_orange_button(frame, w, h)
+            if orange_btn is not None and orange_btn.get("name") in ("回復する", "回復", "決定", "使う", "使用する"):
+                ob = orange_btn["bbox"]
+                if ((ob["xmin"] + ob["xmax"]) // 2) >= int(w * 0.30):
+                    return BoundingBox(**ob)
+            for ln in lines:
+                txt = _clean_ocr_text(ln["text"])
+                bx1, by1, bx2, by2 = ln["bbox"]
+                if by1 <= int(h * 0.55) or len(txt) > 8:
+                    continue
+                if any(
+                    ex in txt
+                    for ex in ("AP回復", "回復しました", "回復しますか", "回復量", "で回復", "を回復", "確認")
+                ):
+                    continue
+                if any(tok in txt for tok in ("回復する", "回復", "決定", "使う", "使用する")):
+                    rx1 = max(0, bx1 - 65)
+                    ry1 = max(0, by1 - 26)
+                    rx2 = min(w, bx2 + 65)
+                    ry2 = min(h, by2 + 26)
+                    patch = frame[ry1:ry2, rx1:rx2, :3]
+                    if patch.size == 0:
+                        continue
+                    om = (
+                        (patch[:, :, 0] > 195)
+                        & (patch[:, :, 1] > 70)
+                        & (patch[:, :, 1] < 200)
+                        & (patch[:, :, 2] < 115)
+                        & ((patch[:, :, 0].astype(np.int16) - patch[:, :, 2].astype(np.int16)) > 100)
+                    )
+                    if int(om.sum()) >= 150 and float(om.mean()) >= 0.10:
+                        oy, ox = np.where(om)
+                        return BoundingBox(
+                            xmin=max(10, rx1 + int(ox.min())),
+                            ymin=max(10, ry1 + int(oy.min())),
+                            xmax=min(w - 10, rx1 + int(ox.max())),
+                            ymax=min(h - 10, ry1 + int(oy.max())),
+                        )
+            return None
+
+        # 1. Post-recovery completion ("APを回復しました")
+        if "回復しました" in full_joined:
+            done_opts: List[Dict[str, Any]] = []
+            seen_done: Set[str] = set()
+            for tok in ("閉じる", "とじる", "OK", "次へ"):
+                for ln in lines:
+                    txt = ln["text"].strip()
+                    bx1, by1, bx2, by2 = ln["bbox"]
+                    if tok in txt and len(txt) <= 10 and by1 > int(h * 0.50) and tok not in seen_done:
+                        seen_done.add(tok)
+                        cx = (bx1 + bx2) // 2
+                        if abs(cx - w // 2) < int(w * 0.16):
+                            xmin, xmax = max(20, w // 2 - 110), min(w - 20, w // 2 + 110)
+                        else:
+                            xmin, xmax = max(10, bx1 - 40), min(w - 10, bx2 + 40)
+                        done_opts.append(
+                            {
+                                "choice_id": len(done_opts),
+                                "name": tok,
+                                "title": tok,
+                                "description": "关闭AP恢复完成提示弹窗",
+                                "bbox": BoundingBox(
+                                    xmin=xmin,
+                                    ymin=max(10, by1 - 22),
+                                    xmax=xmax,
+                                    ymax=min(h - 10, by2 + 22),
+                                ).model_dump(),
+                            }
+                        )
+                        break
+            if not done_opts:
+                orange_done = self._ocr_bottom_orange_button(frame, w, h)
+                if orange_done is not None and orange_done.get("name") in ("OK", "次へ", "決定", "閉じる"):
+                    done_opts.append(dict(orange_done))
+            if not done_opts:
+                circle_x = self._detect_bottom_circle_x_close(frame, w, h)
+                if circle_x is not None:
+                    done_opts.append(circle_x)
+            if not done_opts:
+                done_opts.append(
+                    {
+                        "choice_id": 0,
+                        "name": "閉じる",
+                        "title": "閉じる",
+                        "description": "关闭AP恢复完成提示弹窗",
+                        "bbox": BoundingBox(
+                            xmin=w // 2 - 110,
+                            ymin=int(h * 0.80),
+                            xmax=w // 2 + 110,
+                            ymax=int(h * 0.88),
+                        ).model_dump(),
+                    }
+                )
+            return _make_obs("AP回復完了", done_opts)
+
+        cancel_opt = _find_cancel_opt()
+
+        def _jewel_stop_opts() -> List[Dict[str, Any]]:
+            opts: List[Dict[str, Any]] = []
+            if cancel_opt is not None:
+                opts.append(dict(cancel_opt))
+            opts.append(
+                {
+                    "choice_id": len(opts),
+                    "name": "ジュエル消耗停止",
+                    "title": "ジュエル消耗停止 (无可用免费AP药水·禁止消耗ジュエル)",
+                    "description": "当前无可用免费AP药水，严禁消耗ジュエル恢复AP",
+                    "bbox": BoundingBox(
+                        xmin=w // 2 - 40,
+                        ymin=int(h * 0.50),
+                        xmax=w // 2 + 40,
+                        ymax=int(h * 0.56),
+                    ).model_dump(),
+                }
+            )
+            return opts
+
+        # 2. Jewel tab active / Jewel-only recovery check (NEVER emit confirm when Jewels would be spent!)
+        has_jewel_consume_cue = any(
+            k in full_joined for k in ("ジュエルを消費", "ジュエルで回復", "有償", "無償")
+        )
+        is_jewel_only_view = (
+            ("APドリンク" not in full_joined)
+            and ("ドリンク" not in full_joined)
+            and ("ジュエル" in full_joined)
+        )
+        if has_jewel_consume_cue or is_jewel_only_view:
+            ap_drink_tab_bbox: Optional[BoundingBox] = None
+            for ln in lines:
+                txt = ln["text"].strip()
+                bx1, by1, bx2, by2 = ln["bbox"]
+                cy = (by1 + by2) // 2
+                if "APドリンク" in txt and int(h * 0.16) < cy < int(h * 0.48):
+                    ap_drink_tab_bbox = BoundingBox(
+                        xmin=max(10, bx1 - 35),
+                        ymin=max(10, by1 - 18),
+                        xmax=min(w - 10, bx2 + 35),
+                        ymax=min(h - 10, by2 + 18),
+                    )
+                    break
+            if ap_drink_tab_bbox is not None:
+                tab_opts: List[Dict[str, Any]] = [
+                    {
+                        "choice_id": 0,
+                        "name": "APドリンクタブ",
+                        "title": "APドリンクタブ (切换到免费AP药水标签)",
+                        "description": "点击切换到免费APドリンク标签页",
+                        "bbox": ap_drink_tab_bbox.model_dump(),
+                    }
+                ]
+                if cancel_opt is not None:
+                    tab_opts.append(dict(cancel_opt))
+                return _make_obs("AP回復 (切换免费AP药水标签)", tab_opts)
+            return _make_obs("AP回復 (禁止消耗ジュエル)", _jewel_stop_opts())
+
+        # 3. Free AP Drink view (`APドリンク`)
+        lit_confirm_bbox = _find_lit_orange_confirm_bbox()
+        if lit_confirm_bbox is not None:
+            conf_opts: List[Dict[str, Any]] = [
+                {
+                    "choice_id": 0,
+                    "name": "回復する",
+                    "title": "回復する (使用免费AP药水恢复AP)",
+                    "description": "点击底部橙色确认按钮使用免费AP药水恢复AP",
+                    "bbox": lit_confirm_bbox.model_dump(),
+                }
+            ]
+            if cancel_opt is not None:
+                conf_opts.append(dict(cancel_opt))
+            return _make_obs("AP回復 (免费AP药水确认)", conf_opts)
+
+        # Confirm not lit orange yet -> check stock and locate `+` stepper button
+        has_positive_stock = bool(
+            re.search(r"(?:所持数|所持|残り|×|x)\s*[:：]?\s*[1-9]\d*", full_joined, re.IGNORECASE)
+        )
+        has_explicit_zero_stock = bool(
+            re.search(r"(?:所持数|所持)\s*[:：]?\s*0(?!\d)", full_joined)
+            or re.search(r"(?<!\d)0\s*個", full_joined)
+            or any(
+                k in full_joined
+                for k in ("APドリンクがありません", "ドリンクがありません", "所持していません", "アイテムがありません")
+            )
+        )
+        if not (has_explicit_zero_stock and not has_positive_stock):
+            plus_bbox = self._detect_ap_drink_plus_button(frame, lines, w, h)
+            if plus_bbox is not None:
+                plus_opts: List[Dict[str, Any]] = [
+                    {
+                        "choice_id": 0,
+                        "name": "APドリンク+",
+                        "title": "APドリンク+ (免费AP药水+1)",
+                        "description": "增加1瓶免费AP恢复药水使用数量",
+                        "bbox": plus_bbox.model_dump(),
+                    }
+                ]
+                if cancel_opt is not None:
+                    plus_opts.append(dict(cancel_opt))
+                return _make_obs("AP回復 (选择免费AP药水)", plus_opts)
+
+        return _make_obs("AP回復 (无可用免费药水)", _jewel_stop_opts())
 
     def _parse_popup_screen(
         self,
@@ -3203,6 +3806,14 @@ class LiveScreenRecognizer:
                 options=retry_options,
                 raw_text="\n".join(ln["text"] for ln in lines),
             )
+        is_ap_recovery_modal = (
+            ("AP回復" in full_joined)
+            or ("APが不足" in full_joined)
+            or ("APを回復" in full_joined)
+            or ("APドリンク" in full_joined and ("回復" in full_joined or "ジュエル" in full_joined or "不足" in full_joined))
+        )
+        if is_ap_recovery_modal:
+            return self._parse_ap_recovery_modal(frame, lines, plan, meta)
         is_resume_prompt = ("再開" in full_joined or "続きから" in full_joined) and not any(
             k in full_joined for k in ("リタイアしますか", "リタイアする", "あきらめる", "破棄", "データ削除")
         )

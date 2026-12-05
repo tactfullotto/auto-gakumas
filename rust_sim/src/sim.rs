@@ -8,8 +8,9 @@ use serde::Serialize;
 
 use crate::ir::{
     ActionIR, AddCardDest, AssignOp, BinOp, BlockIR, BuffKey, CardIR, CardType, CmpOp, CompiledIR,
-    CostVar, DrinkIR, ExprIR, MoveCardsMode, MultKind, Phase, Plan, Rarity, SourceType, StateVar,
-    StrOperandIR, StrVar, TargetIR, TimedBuffKind, TurnSpecIR, UseFreeMode, Zone, NUM_BUFF_KEYS,
+    CostVar, DrinkIR, ExprIR, MoveCardsMode, MultKind, Phase, Plan, Rarity, SimStateSnapshotIR,
+    SourceType, StateVar, StrOperandIR, StrVar, TargetIR, TimedBuffKind, TurnSpecIR, UseFreeMode,
+    Zone, NUM_BUFF_KEYS,
 };
 use crate::math::{ceil_int, FastRng};
 
@@ -135,6 +136,53 @@ impl Metamorphosis {
             Metamorphosis::Performance => "metamorphosisPerformance",
         }
     }
+
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "metamorphosisPreparation" => Metamorphosis::Preparation,
+            "metamorphosisPerformance" => Metamorphosis::Performance,
+            _ => Metamorphosis::None,
+        }
+    }
+}
+
+fn extract_turns_elapsed_eq_expr(expr: &ExprIR) -> Option<i32> {
+    match expr {
+        ExprIR::Cmp {
+            cmp_op: CmpOp::Eq,
+            left,
+            right,
+        } => match (left.as_ref(), right.as_ref()) {
+            (
+                ExprIR::Var {
+                    name: StateVar::TurnsElapsed,
+                },
+                ExprIR::Num { value },
+            )
+            | (
+                ExprIR::Num { value },
+                ExprIR::Var {
+                    name: StateVar::TurnsElapsed,
+                },
+            ) => Some(value.round() as i32),
+            _ => None,
+        },
+        ExprIR::Bin {
+            bin_op: BinOp::And,
+            left,
+            right,
+        } => extract_turns_elapsed_eq_expr(left).or_else(|| extract_turns_elapsed_eq_expr(right)),
+        _ => None,
+    }
+}
+
+fn extract_turns_elapsed_eq(conds: &[ExprIR]) -> Option<i32> {
+    for c in conds {
+        if let Some(k) = extract_turns_elapsed_eq_expr(c) {
+            return Some(k);
+        }
+    }
+    None
 }
 
 #[derive(Clone, Debug)]
@@ -234,6 +282,7 @@ pub struct DebugStateSnapshot {
     pub p_item_trigger_counts: HashMap<i32, i32>,
 }
 
+#[derive(Clone)]
 pub struct BattleSim {
     pub ir: Arc<CompiledIR>,
     pub rng: FastRng,
@@ -621,6 +670,327 @@ impl BattleSim {
         self.fire_phase(Phase::StartOfStage, None, None, Some(false));
         self.fire_phase(Phase::AfterStartOfStage, None, None, Some(false));
         self.start_turn(true);
+    }
+
+    /// Reconstruct an exact mid-battle `BattleSim` from a serialized `SimStateSnapshotIR`.
+    /// Handles `extra_card_defs` extensions, dense 1-based card instances + `CardGrowth`,
+    /// all 26 buffs + 12 timed buff lists, and zero-duplication reconstruction of hardcoded
+    /// stage P-item triggers merged with serialized non-hardcoded `snap.triggers`.
+    pub fn from_state_snapshot(
+        ir: Arc<CompiledIR>,
+        snap: &SimStateSnapshotIR,
+    ) -> Result<Self, String> {
+        let eff_ir = if snap.extra_card_defs.is_empty() {
+            Arc::clone(&ir)
+        } else {
+            let mut cloned_ir = (*ir).clone();
+            cloned_ir.battle.card_defs.extend(snap.extra_card_defs.iter().cloned());
+            Arc::new(cloned_ir)
+        };
+
+        let n_card_defs = eff_ir.battle.card_defs.len();
+        let n_drink_defs = eff_ir.battle.drink_defs.len();
+        let mut instances = Vec::with_capacity(snap.instances.len());
+        let mut has_any_mot = snap.has_any_motivation_card;
+
+        for (idx, ci) in snap.instances.iter().enumerate() {
+            let expected_uid = (idx + 1) as i64;
+            if ci.uid != expected_uid {
+                return Err(format!(
+                    "CardInstanceSnapshotIR uid mismatch at index {idx}: expected {expected_uid}, got {}",
+                    ci.uid
+                ));
+            }
+            if ci.def_id >= n_card_defs {
+                return Err(format!(
+                    "CardInstanceSnapshotIR def_id {} out of range [0, {n_card_defs})",
+                    ci.def_id
+                ));
+            }
+            let cdef = &eff_ir.battle.card_defs[ci.def_id];
+            if cdef.tags.is_motivation_gainer || cdef.tags.has_motivation_cost {
+                has_any_mot = true;
+            }
+            let growth = if ci.growth.is_empty() {
+                None
+            } else {
+                let mut g = CardGrowth::default();
+                for (k, &v) in &ci.growth {
+                    g.apply(k, AssignOp::Assign, v);
+                }
+                Some(Box::new(g))
+            };
+            instances.push(CardInstance {
+                uid: ci.uid,
+                def_id: ci.def_id,
+                growth,
+            });
+        }
+
+        let max_uid = instances.len() as i64;
+        let validate_uid = |uid: i64, label: &str| -> Result<(), String> {
+            if uid < 1 || uid > max_uid {
+                return Err(format!("{label} uid {uid} out of range [1, {max_uid}]"));
+            }
+            Ok(())
+        };
+        for &u in &snap.hand {
+            validate_uid(u, "hand")?;
+        }
+        for &u in &snap.draw_pile {
+            validate_uid(u, "draw_pile")?;
+        }
+        for &u in &snap.discard_pile {
+            validate_uid(u, "discard_pile")?;
+        }
+        for &u in &snap.exhaust_pile {
+            validate_uid(u, "exhaust_pile")?;
+        }
+        if let Some(u) = snap.used_card {
+            validate_uid(u, "used_card")?;
+        }
+        if let Some(u) = snap.last_used_card {
+            validate_uid(u, "last_used_card")?;
+        }
+        if let Some(u) = snap.moved_card {
+            validate_uid(u, "moved_card")?;
+        }
+        for &d in &snap.available_drinks {
+            if d >= n_drink_defs {
+                return Err(format!(
+                    "available_drinks def_id {d} out of range [0, {n_drink_defs})"
+                ));
+            }
+        }
+
+        let mut sim = Self::create_blank(Arc::clone(&eff_ir), 0);
+        sim.turn = snap.turn;
+        sim.turns_elapsed = snap.turns_elapsed;
+        sim.turns_remaining = snap.turns_remaining;
+        sim.card_uses_remaining = snap.card_uses_remaining;
+        sim.stamina = snap.stamina;
+        sim.max_stamina = snap.max_stamina.max(1);
+        sim.genki = snap.genki;
+        sim.consumed_genki = snap.consumed_genki;
+        sim.consumed_stamina = snap.consumed_stamina;
+        sim.consumed_good_impression_turns = snap.consumed_good_impression_turns;
+        sim.extra_turns_granted = snap.extra_turns_granted;
+        sim.score = snap.score;
+
+        for (k, &v) in &snap.buffs {
+            if let Some(bk) = BuffKey::from_name(k) {
+                sim.buffs[bk.idx()] = v;
+            }
+        }
+        for k in &snap.fresh_turn_stat_buffs {
+            if let Some(bk) = BuffKey::from_name(k) {
+                sim.fresh_turn_stat_buffs[bk.idx()] = true;
+            }
+        }
+        sim.in_unfresh_phase = snap.in_unfresh_phase;
+
+        sim.perm_gi_effect_buff = snap.perm_gi_effect_buff;
+        sim.perm_score_buff = snap.perm_score_buff;
+        sim.concentration_multiplier = snap.concentration_multiplier;
+        sim.good_condition_multiplier = snap.good_condition_multiplier;
+        sim.motivation_multiplier = snap.motivation_multiplier;
+        sim.perm_conc_effect_buff = snap.perm_conc_effect_buff;
+        sim.perm_gc_gain_buff = snap.perm_gc_gain_buff;
+        sim.perm_conc_gain_buff = snap.perm_conc_gain_buff;
+
+        sim.timed_gi_effect_buffs = snap.timed_gi_effect_buffs.clone();
+        sim.timed_gi_gain_buffs = snap.timed_gi_gain_buffs.clone();
+        sim.timed_score_buffs = snap.timed_score_buffs.clone();
+        sim.timed_extra_gi_eot = snap.timed_extra_gi_eot.clone();
+        sim.timed_conc_effect_buffs = snap.timed_conc_effect_buffs.clone();
+        sim.timed_gc_gain_buffs = snap.timed_gc_gain_buffs.clone();
+        sim.timed_gc_addition_buffs = snap.timed_gc_addition_buffs.clone();
+        sim.timed_conc_gain_buffs = snap.timed_conc_gain_buffs.clone();
+        sim.timed_conc_addition_buffs = snap.timed_conc_addition_buffs.clone();
+        sim.timed_mot_addition_buffs = snap.timed_mot_addition_buffs.clone();
+        sim.timed_mot_gain_buffs = snap.timed_mot_gain_buffs.clone();
+        sim.timed_score_debuffs = snap.timed_score_debuffs.clone();
+
+        sim.metamorphosis = Metamorphosis::from_name(&snap.metamorphosis);
+
+        sim.good_condition_turns_delta = snap.good_condition_turns_delta;
+        sim.concentration_delta = snap.concentration_delta;
+        sim.good_impression_turns_delta = snap.good_impression_turns_delta;
+        sim.motivation_delta = snap.motivation_delta;
+        sim.genki_delta = snap.genki_delta;
+        sim.stamina_delta = snap.stamina_delta;
+
+        sim.double_card_effect_cards = snap.double_card_effect_cards;
+        sim.turn_cards_used = snap.turn_cards_used;
+        sim.cards_used = snap.cards_used;
+        sim.active_cards_used = snap.active_cards_used;
+
+        for it in &eff_ir.battle.p_items {
+            sim.p_item_trigger_counts.entry(it.item_id).or_insert(0);
+        }
+        for (&k, &v) in &snap.p_item_trigger_counts {
+            sim.p_item_trigger_counts.insert(k, v);
+        }
+        for (&k, &v) in &snap.p_item_max_triggers {
+            sim.p_item_max_triggers.insert(k, v);
+        }
+
+        sim.memory_extra_used_uids = snap.memory_extra_used_uids.iter().copied().collect();
+        sim.memory_exile_used_uids = snap.memory_exile_used_uids.iter().copied().collect();
+        sim.memory_extra_used_base_ids = snap.memory_extra_used_base_ids.iter().copied().collect();
+        sim.memory_extra_use_counts = snap.memory_extra_use_counts.clone();
+        sim.memory_exile_used_base_ids = snap.memory_exile_used_base_ids.iter().copied().collect();
+
+        sim.card_effect_counters = snap.card_effect_counters.clone();
+        sim.card_turn_counters = snap.card_turn_counters.clone();
+        sim.next_counter_key = snap.next_counter_key;
+        sim.has_any_motivation_card = has_any_mot;
+
+        sim.instances = instances;
+        sim.hand = snap.hand.clone();
+        sim.draw_pile = snap.draw_pile.clone();
+        sim.pinned_top_deck_count = snap.pinned_top_deck_count.min(sim.draw_pile.len());
+        sim.discard_pile = snap.discard_pile.clone();
+        sim.exhaust_pile = snap.exhaust_pile.clone();
+        sim.used_card = snap.used_card;
+        sim.last_used_card = snap.last_used_card;
+        sim.moved_card = snap.moved_card;
+        sim.available_drinks = snap.available_drinks.clone();
+        sim.reshuffle_count = snap.reshuffle_count;
+        sim.turn_schedule = snap.turn_schedule.clone();
+
+        // Reconstruct ONLY hardcoded stage P-item triggers from ir.battle.p_items
+        // (non-hardcoded DSL stage P-item triggers come from snap.triggers with zero duplication).
+        let skip_sos = eff_ir.battle.skip_start_of_stage_stat_items;
+        let milestones_fired: HashSet<(i32, i32)> =
+            snap.p_item_milestones_fired.iter().copied().collect();
+        let stage_items: Vec<_> = eff_ir
+            .battle
+            .p_items
+            .iter()
+            .filter(|it| it.mode == "stage")
+            .map(|it| (it.item_id, it.triggers.clone()))
+            .collect();
+
+        for (item_id, trigs) in stage_items {
+            let ckey = -(item_id as i64);
+            let mut hc_blocks: Vec<(Phase, BlockIR)> = Vec::new();
+            for blk in trigs {
+                let Some(phase) = blk.phase else { continue };
+                if phase == Phase::StartOfStage && skip_sos {
+                    continue;
+                }
+                let p_item_id = if blk.counts_as_p_item_trigger {
+                    Some(item_id)
+                } else {
+                    None
+                };
+                let is_hc = blk.is_hardcoded_p_item_priority
+                    || (p_item_id.is_some() && !blk.counts_in_dsl_rem_obs);
+                if is_hc {
+                    hc_blocks.push((phase, blk));
+                }
+            }
+            if hc_blocks.is_empty() {
+                continue;
+            }
+            sim.card_effect_counters.entry(ckey).or_insert(0);
+            sim.card_turn_counters.entry(ckey).or_insert(0);
+
+            let counted_blocks = hc_blocks
+                .iter()
+                .filter(|(_, b)| b.counts_as_p_item_trigger)
+                .count();
+            let item_trig_count = sim.p_item_trigger_counts.get(&item_id).copied().unwrap_or(0);
+
+            for (phase, blk) in hc_blocks {
+                let p_item_id = if blk.counts_as_p_item_trigger {
+                    Some(item_id)
+                } else {
+                    None
+                };
+                let triggers_count = if !blk.counts_as_p_item_trigger {
+                    0
+                } else if counted_blocks <= 1 {
+                    item_trig_count
+                } else if matches!(phase, Phase::StartOfStage | Phase::AfterStartOfStage) {
+                    1
+                } else if phase == Phase::Turn {
+                    if let Some(k) = extract_turns_elapsed_eq(&blk.conditions) {
+                        if milestones_fired.contains(&(item_id, k)) || snap.turns_elapsed > k {
+                            1
+                        } else {
+                            0
+                        }
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+                sim.triggers.push(ActiveTrigger {
+                    owner_uid: ckey,
+                    counter_key: ckey,
+                    p_item_id,
+                    phase,
+                    limit: blk.limit,
+                    ttl: blk.ttl,
+                    delay: blk.delay,
+                    group: blk.group,
+                    triggers_count,
+                    is_passive_card_effect: false,
+                    is_card_reservation: false,
+                    grants_double_card_effect: blk.grants_double_card_effect,
+                    counts_in_dsl_rem_obs: blk.counts_in_dsl_rem_obs,
+                    is_hardcoded_p_item_priority: blk.is_hardcoded_p_item_priority,
+                    block: blk,
+                });
+            }
+        }
+
+        // Append all serialized non-hardcoded triggers in exact order.
+        for tr in &snap.triggers {
+            sim.triggers.push(ActiveTrigger {
+                owner_uid: tr.owner_uid,
+                counter_key: tr.counter_key,
+                p_item_id: tr.p_item_id,
+                phase: tr.phase,
+                limit: tr.limit,
+                ttl: tr.ttl,
+                delay: tr.delay,
+                group: tr.group,
+                triggers_count: tr.triggers_count,
+                is_passive_card_effect: tr.is_passive_card_effect,
+                is_card_reservation: tr.is_card_reservation,
+                grants_double_card_effect: tr.grants_double_card_effect,
+                counts_in_dsl_rem_obs: tr.counts_in_dsl_rem_obs,
+                is_hardcoded_p_item_priority: tr.is_hardcoded_p_item_priority,
+                block: tr.block.clone(),
+            });
+        }
+
+        Ok(sim)
+    }
+
+    /// Determinize using an explicit `det_seed`: clones state, seeds `cloned.rng` from
+    /// `det_seed`, preserves `draw_pile[..pin]` (where `pin = min(pinned_top_deck_count, len)`),
+    /// and shuffles `draw_pile[pin..]` with `cloned.rng`.
+    pub fn determinize_with_seed(&self, det_seed: u64) -> Self {
+        let mut cloned = self.clone();
+        cloned.seed = det_seed as i64;
+        cloned.rng = FastRng::seed_from_u64(det_seed);
+        let pin = cloned.pinned_top_deck_count.min(cloned.draw_pile.len());
+        if pin < cloned.draw_pile.len() {
+            cloned.rng.shuffle(&mut cloned.draw_pile[pin..]);
+        }
+        cloned
+    }
+
+    /// Sample a determinized world compatible with the player's current information set,
+    /// matching `HeadlessBattleSimulator.determinize` (preserving `draw_pile[..pin]`).
+    pub fn determinize(&self, rng: &mut FastRng) -> Self {
+        let det_seed = rng.next_u64();
+        self.determinize_with_seed(det_seed)
     }
 
     #[inline]
@@ -2065,7 +2435,6 @@ impl BattleSim {
                         }
                     }
                 }
-                let has_zfin = has_zeroing.unwrap_or_else(|| self.has_unexhausted_zeroing_finisher());
                 if let Some(ddid) = drink_def_id {
                     let dr = self.ir.battle.drink_defs[ddid].clone();
                     if dr.tags.is_active_retrigger {
@@ -2102,7 +2471,7 @@ impl BattleSim {
                             }
                         }
                     }
-                    if fin_window > 0 && has_zfin && dr.tags.is_score_buff {
+                    if fin_window > 0 && dr.tags.is_score_buff {
                         let dur = dr.tags.score_buff_duration;
                         if dur > 0 && eff_rem > dur {
                             return true;
@@ -2585,6 +2954,68 @@ impl BattleSim {
         }
 
         true
+    }
+
+    pub fn can_play_free_mental_before_armed_active(
+        &self,
+        mental_uid: i64,
+        active_uids: &[i64],
+    ) -> bool {
+        if active_uids.is_empty() {
+            return false;
+        }
+        let cfg = self.card_def_by_uid(mental_uid);
+        if cfg.card_type != CardType::Mental {
+            return false;
+        }
+        if !self.is_safe_dominating_free_card(mental_uid, None) {
+            return false;
+        }
+        let (m_var, m_amt) = self.effective_cost(mental_uid);
+        let mut post_genki = self.genki;
+        let mut post_stamina = self.stamina;
+        let mut post_buffs = self.buffs;
+        match m_var {
+            CostVar::Cost => {
+                let spend_g = post_genki.min(m_amt);
+                post_genki -= spend_g;
+                post_stamina -= m_amt - spend_g;
+            }
+            CostVar::Stamina => {
+                post_stamina -= m_amt;
+            }
+            CostVar::None => {}
+            other => {
+                if let Some(bk) = other.as_buff_key() {
+                    post_buffs[bk.idx()] -= m_amt;
+                    if post_buffs[bk.idx()] < 0 {
+                        return false;
+                    }
+                }
+            }
+        }
+        if post_stamina < 0 {
+            return false;
+        }
+        for &t_uid in active_uids {
+            let (t_var, t_amt) = self.effective_cost(t_uid);
+            let affordable = match t_var {
+                CostVar::None => true,
+                CostVar::Cost => (post_genki + post_stamina) >= t_amt,
+                CostVar::Stamina => post_stamina >= t_amt,
+                other => {
+                    if let Some(bk) = other.as_buff_key() {
+                        post_buffs[bk.idx()] >= t_amt
+                    } else {
+                        true
+                    }
+                }
+            };
+            if affordable {
+                return true;
+            }
+        }
+        false
     }
 
     // -----------------------------------------------------------------------

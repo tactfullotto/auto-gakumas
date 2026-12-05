@@ -1,7 +1,13 @@
-# Logs and run artifacts
+# Logs, configs, and runtime environments
+/logs/
+/configs/
+/wheels/
+/.venv/
+/runtime/
 *.log
 *.csv
 debug_frames*/
+debug_live_*/
 produce_library_live*.json
 produce_library_*_*.json
 hif_config_*_resume_seed.json
@@ -21,6 +27,9 @@ __pycache__/
 # Rust / PyO3 build artifacts
 rust_sim/target/
 rust_sim/**/*.pyd
+desktop_app/target/
+dist/
+/AutoGakumas.exe
 
 # Environment
 .env

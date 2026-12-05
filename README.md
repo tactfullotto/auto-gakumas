@@ -62,8 +62,11 @@ LocalHybridDecisionAgent      ← rule engine + local ML
 | `demo/core/idol_guides.py` | P-idol default stat lookup & stat-axis ordering |
 | `demo/core/hif_catalog.py` | `ProducePreferences`, HIF memory ability templates, plan metadata |
 | `demo/core/tracker.py` | In-run state tracker (deck, hand, P-items, produce step) |
-| `demo/web/hif_session.py` | Web workbench session manager (SSE, loadout config, MuMu IPC / ADB controller switcher & live preview) |
-| `demo/web/static/hif_workbench.js` | 3-profession configurator + multi-filter card preference editor |
+| `demo/web/hif_session.py` | Web workbench session manager (SSE, loadout config, MuMu IPC / ADB controller switcher, `configs/` library storage & live preview) |
+| `demo/web/static/hif_workbench.js` | 3-profession configurator + multi-filter card preference editor + PPO / SO-ISMCTS backend switcher |
+| `rust_sim/` | `gakumas_sim_rs` native Rust extension (PyO3 + Rayon): Maskable PPO training (~16–20x speedup) & `RustISMCTSSearcher` SO-ISMCTS (~28–36x speedup for Logic & Sense) |
+| `desktop_app/` & `demo/desktop_main.py` | Native Windows desktop launcher (`AutoGakumas.exe`, Edge WebView2 + system tray + single-instance mutex + Win32 Job Object zero-orphan lifecycle) |
+| `demo/env_bootstrap.py` & `scripts/setup_env.ps1` | One-click automatic environment checker & provisioner (with `setup_env.bat`), PyPI mirror fallback, prebuilt wheel installer, and `logs/` & `configs/` path resolver |
 | `gakumas_library.db` | SQLite card & drink database (926 cards, 28 drinks) |
 
 ---
@@ -80,6 +83,7 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 **Features:**
 
 - **Input & capture backend switcher** — toggle between **MuMu Native Host IPC** (default, zero-ADB, ~11 ms capture, auto-detect local instances, humanized random click toggle) and **ADB** directly in the Web UI
+- **PPO & SO-ISMCTS engine selector** — switch `auto` (Rust-preferred with automatic Python fallback) / `rust` / `python` backends with live acceleration status & search latency indicators
 - **3-profession selector** (Sense / Logic / Anomaly) with P-Idol catalog and stat preview
 - **Loadout modes:**
   - `auto` — scan deck/P-items at run start via active controller (MuMu IPC / ADB)
@@ -89,7 +93,8 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 - **H.I.F Memory editor** — 4-slot memory cards, passive bonuses, and wiki preset groups
 - **Produce Preferences panel** — multi-filter card selector (type / rarity / upgraded / effect keyword / assignment status); set priority/avoid/keep card lists; banned drink IDs
 - **Live screen preview** — real-time screen mirror over MuMu IPC (or ADB) during a run
-- **Library JSON import/export** — save and reload full loadout configs
+- **One-click `configs/` save & JSON import/export** — save profiles directly into the dedicated `configs/` subfolder and reload from the dropdown (native file dialogs in Desktop mode also open directly in `configs/`)
+- **Environment diagnostics & one-click repair** — inspect Python, dependencies, Rust acceleration, and `logs/` + `configs/` paths from Settings and repair with one click
 - **SSE progress stream** — live step-by-step automation log in the browser
 
 ---
@@ -127,53 +132,113 @@ On the final shop visit (`W8 インターバル`), fills all drink slots first, 
 - **5-card fanned tap clamping & retry**: clamps outer card taps inward (`13.5%–86.5%` width), confirms on the lifted hitbox, and retries automatically if a card remains stuck in `選択中`.
 - **Step-feedback self-healing**: if a `limit=1` card fails to fire on device and stays in hand, rolls back phantom simulator state (`double_card_effect_cards`, `cards_used`, premature turn advance) and reconciles remaining turns against hand changes.
 
+### Auto-Return to Home & Free AP Potion Recovery
+- **Lobby sub-menu auto-return**: if launched on a non-produce lobby sub-menu (e.g. `ミッション`), automatically detects and taps the bottom-left `🏠` (`ホームへ戻る`) button to return Home (guarded against firing during mid-produce cutscenes).
+- **Free AP drink replenishment only**: when an `AP回復` modal appears, automatically refills AP using free `APドリンク` potions (`+` → `回復する` → `閉じる`) and **strictly refuses Jewel (`ジュエル`) consumption**.
+
 ---
 
-## Requirements
+## Requirements & Automatic Environment Setup
 
-- Python 3.11
-- MuMu Player 12 / MuMu Player 5 (NX) (**Recommended display config: `720×1600` resolution, `320 DPI`, portrait**)
+- **OS**: Windows 10 / 11 (64-bit)
+- **Python**: **CPython 3.12+** (recommended; automatically installed/configured via the one-click script below)
+- **OCR**: Built-in **Windows WinRT Japanese OCR (`ja`)** (no `tesseract` needed). If missing, install via elevated PowerShell:
+  ```powershell
+  Add-WindowsCapability -Online -Name "Language.OCR~~~ja-JP~0.0.1.0"
+  ```
+- **Desktop Runtime**: Microsoft Edge WebView2 Runtime (preinstalled on Windows 10/11; auto-installed by the setup script if absent)
+- **MuMu Player 12 / MuMu Player 5 (NX)** (**Recommended display config: `720×1600` resolution, `320 DPI`, portrait**)
   - **MuMu Native Host IPC (default)**: zero-ADB; auto-discovers `external_renderer_ipc.dll` (ADB debugging can be turned off)
-  - **ADB (optional fallback)**: e.g. `127.0.0.1:16384`
-- Gakumas installed in emulator
-- `gakumas_library.db` (included in repo)
+  - **ADB (optional fallback)**: e.g. `127.0.0.1:16384` (`adb` is only needed with `--controller-mode adb`)
+- **Optional (building from source)**: Rust 1.80+ & MSVC Build Tools (only needed to build `AutoGakumas.exe` or `gakumas_sim_rs` from source; prebuilt `.whl` files under `wheels/` are installed automatically)
+- Gakumas installed in emulator + read-only `gakumas_library.db` (included in repo)
 
 > **Recommended Emulator Settings (`720×1600`, `DPI 320`)**
 > All vision ROIs (shop grids, card/drink icons, L-corner selection brackets, HUD P-points, and fanned hand tap regions) are calibrated for portrait **`720×1600` @ `320 DPI`**. Using this exact display configuration is strongly recommended for reliable OCR and tap accuracy.
 
-```bash
-pip install -r demo/requirements.txt
+### One-Click Automatic Setup (Recommended)
+
+Double-click **`setup_env.bat`** in the repository root, or run in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\setup_env.ps1
+
+# Check-only mode or direct Python check/repair:
+powershell -ExecutionPolicy Bypass -File .\scripts\setup_env.ps1 -CheckOnly
+python -m demo.env_bootstrap --setup
 ```
 
-Also requires `tesseract` on PATH (`adb` is only needed when using `--controller-mode adb`).
+The bootstrapper automatically (logging to `logs/env_setup.log`):
+1. Creates dedicated `logs/` and `configs/` subfolders;
+2. Locates Python 3.12+ (or installs user-scoped CPython 3.12 via `winget` / python.org silent installer);
+3. Creates an isolated `.venv` if the discovered interpreter is not yet configured;
+4. Installs missing packages from `demo/requirements.txt` (with automatic PyPI mirror fallback);
+5. Installs a compatible prebuilt `wheels/gakumas_sim_rs-*.whl` (or compiles via `maturin` if `cargo` is available);
+6. Verifies Microsoft Edge WebView2 Runtime and Windows WinRT Japanese OCR (`ja`).
 
 ---
 
-## Usage
+## Usage Guide
 
-### CLI (headless)
+### Option 1: Windows Native Desktop App (`AutoGakumas.exe`, Recommended)
+
+To build `AutoGakumas.exe` from source (and stage the Rust wheel into `wheels/`):
+
+```powershell
+# Build Rust acceleration wheel + native Windows AutoGakumas.exe
+powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_portable.ps1
+
+# Optional: skip wheel rebuild and stage a clean portable folder -> dist\AutoGakumas-win64\
+powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_portable.ps1 -SkipWheel -BundlePortable
+```
+
+Double-click **`AutoGakumas.exe`** to launch:
+- **Zero-console native window**: Edge WebView2 UI + system tray + single-instance guard + Win32 Job Object guaranteeing zero orphan Python/PPO subprocesses on exit.
+- **Automatic first-run setup**: if Python or required dependencies are missing, the splash screen displays live progress while auto-provisioning the runtime environment (`AutoGakumas.exe --setup-env` and `AutoGakumas.exe --smoke-test` are also supported on CLI).
+- **Quick actions**: top desktop toolbar & tray menu provide one-click **Import/Export JSON**, **Open Configs (`configs/`)**, **Open Logs (`logs/`)**, **Open Debug Screenshots**, and **Stop Run**.
+
+### Option 2: H.I.F Workbench Web UI (Browser)
+
 ```bash
-# Default: MuMu native host IPC (zero-ADB, humanized random click-zones enabled)
+python -m demo.web.server --host 127.0.0.1 --port 8765 --open
+# Opens http://127.0.0.1:8765  →  H.I.F Workbench tab
+```
+
+1. Pick a profession and P-Idol, or load an existing profile from the `configs/` dropdown.
+2. Confirm input mode (`MuMu Native Host IPC` default), loadout mode (`hybrid` recommended), and PPO / SO-ISMCTS engines (`auto` default).
+3. Click **Save to Config Library** to persist the JSON directly into `configs/`, then launch H.I.F automation.
+
+### Option 3: CLI (Headless)
+
+```bash
+# Default: MuMu native host IPC + Rust-preferred PPO/SO-ISMCTS (logs -> logs/, library -> configs/)
 python -m demo.run_hif_local \
     --controller-mode mumu_ipc \
     --mumu-index 0 \
     --plan logic \
     --scenario hif_honsen \
-    --initial-library hif_config.json \
-    --csv-out hif_run.csv
+    --loadout-mode hybrid \
+    --ppo-backend auto \
+    --ismcts-backend auto \
+    --initial-library configs/hif_config_logic_163.json
 
 # Fallback: ADB mode
 python -m demo.run_hif_local \
     --controller-mode adb \
     --adb 127.0.0.1:16384 \
-    --plan sense
+    --plan sense \
+    --ppo-backend auto \
+    --ismcts-backend auto
 ```
 
-### Web UI
-```bash
-python -m demo.web.server --host 127.0.0.1 --port 8765 --open
-# Opens http://127.0.0.1:8765  →  H.I.F Workbench tab
-```
+> Tip: passing bare filenames to `--initial-library`, `--library-out`, `--csv-out`, or `--log-out` automatically resolves them inside `configs/` or `logs/`.
+
+### Subfolder Layout (`logs/` & `configs/`)
+
+| Directory | Contents | Override |
+|---|---|---|
+| `logs/` | Desktop/backend log `backend.log`, setup log `env_setup.log`, per-run logs `hif_run_*.log`, and per-step CSV traces `hif_run_*.csv` | `--log-dir <path>` or `AUTOGAKUMAS_LOGS_DIR` |
+| `configs/` | Exported/saved loadout JSONs `hif_config_*.json`, scanned libraries `produce_library_*.json`, auto-persisted settings `hif_autosave.json` / `app_settings.json`, and desktop `window.json` | `--configs-dir <path>` or `AUTOGAKUMAS_CONFIGS_DIR` |
 
 ---
 
@@ -183,16 +248,15 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 python -m pytest demo/tests/ -q
 ```
 
-**458** offline unit & integration tests (excluding live-device E2E).
-
 ---
 
 ## Live Results
 
-| Run | Mode | Rounds | Round 1 Score | Round 2 Score |
-|-----|------|--------|---------------|---------------|
+| Run | Mode | Rounds | Round 1 Score | Round 2 / Overall Result |
+|-----|------|--------|---------------|--------------------------|
 | live7 | ADB | 2/2 ✅ | — | +1,594,997 |
 | ipc_d25res (Logic #31) | MuMu IPC (zero-ADB) | 2/2 ✅ | 1,523,392 | ~1,700,000+ (pre-finisher 1,244,330) |
+| ipc_ismcts_rs (Logic #163) | MuMu IPC + Rust PPO / SO-ISMCTS | 2/2 ✅ | W7 `bestVal=698,420` | Combined H.I.F score **3,408,264** (58/58 Rust ISMCTS decisions avg **11.12 ms**) |
 
 ---
 

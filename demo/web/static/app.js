@@ -1,12 +1,20 @@
 import {
+  exportHifConfigPayload,
+  importHifConfigData,
   initHifWorkbench,
+  ISMCTS_BACKEND_LABELS,
   PPO_BACKEND_LABELS,
+  refreshHifCatalog,
   refreshHifState,
+  renderIsmctsEngineStatus,
   renderPpoEngineStatus,
 } from "./hif_workbench.js";
 
 const THEME_STORAGE_KEY = "gakumas-color-scheme";
 const SVG_NS = "http://www.w3.org/2000/svg";
+const DESKTOP_PARAMS = new URLSearchParams(window.location.search);
+const IS_DESKTOP_MODE = DESKTOP_PARAMS.get("desktop") === "1";
+const DESKTOP_TOKEN = (DESKTOP_PARAMS.get("token") || "").trim();
 
 const SCENE_LABELS = {
   produce_schedule: "培育日程",
@@ -129,6 +137,8 @@ const els = {
   setPpoBackend: document.getElementById("set-ppo-backend"),
   setPpoBackendStatus: document.getElementById("set-ppo-backend-status"),
   setIsmctsSims: document.getElementById("set-ismcts-sims"),
+  setIsmctsBackend: document.getElementById("set-ismcts-backend"),
+  setIsmctsBackendStatus: document.getElementById("set-ismcts-backend-status"),
   btnSaveEngine: document.getElementById("btn-save-engine"),
   btnDiagEngine: document.getElementById("btn-diag-engine"),
   diagEngineResult: document.getElementById("diag-engine-result"),
@@ -145,6 +155,19 @@ const els = {
   zoomFrameImg: document.getElementById("zoom-frame-img"),
   zoomOverlaySvg: document.getElementById("zoom-overlay-svg"),
   toastRegion: document.getElementById("toast-region"),
+  desktopToolbar: document.getElementById("desktop-toolbar"),
+  desktopPillMumu: document.getElementById("desktop-pill-mumu"),
+  desktopPillRustPpo: document.getElementById("desktop-pill-rust-ppo"),
+  desktopPillRustIsmcts: document.getElementById("desktop-pill-rust-ismcts"),
+  btnDesktopImportJson: document.getElementById("btn-desktop-import-json"),
+  btnDesktopExportJson: document.getElementById("btn-desktop-export-json"),
+  btnDesktopOpenConfigs: document.getElementById("btn-desktop-open-configs"),
+  btnDesktopOpenLogs: document.getElementById("btn-desktop-open-logs"),
+  btnDesktopOpenDebug: document.getElementById("btn-desktop-open-debug"),
+  envStatusSummary: document.getElementById("env-status-summary"),
+  btnRefreshEnv: document.getElementById("btn-refresh-env"),
+  btnRepairEnv: document.getElementById("btn-repair-env"),
+  envRepairResult: document.getElementById("env-repair-result"),
 };
 
 function showToast(msg) {
@@ -167,6 +190,39 @@ async function apiPost(url, payload = {}) {
   const resp = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await resp.json();
+  if (!resp.ok || data.ok === false) {
+    throw new Error(data.error || data.message || `HTTP ${resp.status}`);
+  }
+  return data;
+}
+
+function buildDesktopHeaders(extra = {}) {
+  const headers = { ...extra };
+  if (DESKTOP_TOKEN) {
+    headers["X-Desktop-Token"] = DESKTOP_TOKEN;
+  }
+  return headers;
+}
+
+async function desktopApiGet(url) {
+  const resp = await fetch(url, {
+    cache: "no-store",
+    headers: buildDesktopHeaders(),
+  });
+  const data = await resp.json();
+  if (!resp.ok || data.ok === false) {
+    throw new Error(data.error || data.message || `HTTP ${resp.status}`);
+  }
+  return data;
+}
+
+async function desktopApiPost(url, payload = {}) {
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: buildDesktopHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
   });
   const data = await resp.json();
@@ -325,6 +381,7 @@ function switchView(viewName) {
   }
   if (viewName === "settings") {
     refreshEngineConfig();
+    refreshEnvStatus();
   }
 }
 
@@ -806,6 +863,14 @@ function renderActiveInstance(full) {
   if (els.setIsmctsSims && document.activeElement !== els.setIsmctsSims) {
     els.setIsmctsSims.value = String(cfg.ismcts_sims || 32);
   }
+  if (els.setIsmctsBackend && document.activeElement !== els.setIsmctsBackend) {
+    els.setIsmctsBackend.value = cfg.ismcts_backend || "auto";
+  }
+  renderIsmctsEngineStatus(
+    els.setIsmctsBackendStatus,
+    active.ppo_engine || full.ppo_engine || null,
+    cfg.ismcts_backend || "auto"
+  );
 
   // Runner state & Start/Stop shimmer button
   els.runnerStatusPill.textContent = active.running ? `RUNNING · STEP ${active.step_count}` : `IDLE · STEP ${active.step_count}`;
@@ -968,8 +1033,12 @@ async function refreshEngineConfig() {
     if (els.setIsmctsSims && document.activeElement !== els.setIsmctsSims && cfg.ismcts_sims != null) {
       els.setIsmctsSims.value = String(cfg.ismcts_sims);
     }
+    if (els.setIsmctsBackend && document.activeElement !== els.setIsmctsBackend) {
+      els.setIsmctsBackend.value = cfg.ismcts_backend || "auto";
+    }
     if (data && "ppo_engine" in data) {
       renderPpoEngineStatus(els.setPpoBackendStatus, data.ppo_engine, cfg.ppo_backend || "auto");
+      renderIsmctsEngineStatus(els.setIsmctsBackendStatus, data.ppo_engine, cfg.ismcts_backend || "auto");
     }
   } catch (_) {
     // Non-fatal: /api/state also keeps settings synced.
@@ -1386,10 +1455,12 @@ function bindEvents() {
       ppo_episodes: Number(els.setPpoEpisodes.value || 400),
       ppo_backend: els.setPpoBackend ? els.setPpoBackend.value : "auto",
       ismcts_sims: Number(els.setIsmctsSims.value || 32),
+      ismcts_backend: els.setIsmctsBackend ? els.setIsmctsBackend.value : "auto",
     };
     const res = await apiPost("/api/config", payload);
     if (res && res.ppo_engine) {
       renderPpoEngineStatus(els.setPpoBackendStatus, res.ppo_engine, payload.ppo_backend);
+      renderIsmctsEngineStatus(els.setIsmctsBackendStatus, res.ppo_engine, payload.ismcts_backend);
     }
     await refreshState();
     if (toastMsg) showToast(toastMsg);
@@ -1415,6 +1486,18 @@ function bindEvents() {
     });
   }
 
+  if (els.setIsmctsBackend) {
+    els.setIsmctsBackend.addEventListener("change", async () => {
+      const val = els.setIsmctsBackend.value || "auto";
+      try {
+        await saveEngineSettings(`SO-ISMCTS 搜索后端已切换为 ${ISMCTS_BACKEND_LABELS[val] || val}`);
+      } catch (err) {
+        showToast(`切换 SO-ISMCTS 后端失败: ${err.message}`);
+        await refreshState();
+      }
+    });
+  }
+
   els.btnDiagEngine.addEventListener("click", async () => {
     els.diagEngineResult.textContent = "正在运行本地离线引擎自检...";
     try {
@@ -1429,6 +1512,58 @@ function bindEvents() {
       els.diagEngineResult.textContent = `自检失败: ${err.message}`;
     }
   });
+
+  if (els.btnRefreshEnv) {
+    els.btnRefreshEnv.addEventListener("click", () => {
+      refreshEnvStatus();
+    });
+  }
+
+  if (els.btnRepairEnv) {
+    els.btnRepairEnv.addEventListener("click", async () => {
+      els.btnRepairEnv.disabled = true;
+      if (els.envRepairResult) {
+        els.envRepairResult.textContent = "正在自动检测并配置运行环境（依赖包 + Rust 加速模块 + 目录）…";
+      }
+      try {
+        const res = await apiPost("/api/env/setup", {});
+        const actions = Array.isArray(res.actions_taken) && res.actions_taken.length
+          ? `已执行: ${res.actions_taken.join(", ")}`
+          : "当前运行环境已完整就绪";
+        if (els.envRepairResult) {
+          els.envRepairResult.textContent = `${actions}（日志: ${res.log_path || "logs/env_setup.log"}）`;
+        }
+        showToast(res.ok ? "运行环境检测/修复完成" : "运行环境修复存在警告，请查看详情");
+        await refreshEnvStatus();
+        await refreshDesktopHealth(true);
+      } catch (err) {
+        if (els.envRepairResult) {
+          els.envRepairResult.textContent = `自动配置失败: ${err.message}`;
+        }
+        showToast(`环境配置失败: ${err.message}`);
+      } finally {
+        els.btnRepairEnv.disabled = false;
+      }
+    });
+  }
+}
+
+async function refreshEnvStatus() {
+  if (!els.envStatusSummary) return;
+  try {
+    const st = await apiGet("/api/env/status");
+    const missing = Array.isArray(st.missing_packages) ? st.missing_packages : [];
+    const pkgText = missing.length === 0 ? "全部已就绪" : `缺少: ${missing.join(", ")}`;
+    const rustText = st.rust_ppo_available && st.rust_ismcts_available
+      ? "Rust PPO + SO-ISMCTS 已加速"
+      : "未加载（可自动安装/编译）";
+    const wv2Text = st.webview2_installed ? `已安装 (${st.webview2_version || "OK"})` : "未检测到";
+    els.envStatusSummary.textContent =
+      `Python ${st.python_version || "?"} (${st.python_exe || ""}) ｜ 依赖包: ${pkgText} ｜ 加速引擎: ${rustText} ｜ WebView2: ${wv2Text}\n` +
+      `运行日志目录: ${st.logs_dir || "logs/"} ｜ 配置文件目录: ${st.configs_dir || "configs/"}`;
+  } catch (err) {
+    els.envStatusSummary.textContent = `环境状态获取失败: ${err.message}`;
+  }
 }
 
 function scheduleHifRefresh() {
@@ -1448,10 +1583,146 @@ function startSse() {
   es.addEventListener("connected", scheduleRefresh);
 }
 
+function setDesktopPill(el, text, variant, title) {
+  if (!el) return;
+  el.textContent = text;
+  el.className = `desktop-pill desktop-pill--${variant}`;
+  if (title) el.title = title;
+}
+
+async function refreshDesktopHealth(forceRefresh = false) {
+  if (!IS_DESKTOP_MODE) return;
+  try {
+    const query = forceRefresh ? "?refresh=1" : "";
+    const health = await desktopApiGet(`/api/desktop/health${query}`);
+    const mumu = health.mumu_instances || {};
+    const instList = Array.isArray(mumu.instances) ? mumu.instances : [];
+    const runningCount = instList.filter((it) => it && (it.is_android_started || it.is_process_started)).length;
+
+    if (runningCount > 0) {
+      setDesktopPill(
+        els.desktopPillMumu,
+        `MuMu IPC · 已就绪 (${runningCount}/${instList.length})`,
+        "ok",
+        `已检测到 ${runningCount} 个运行中的 MuMu 实例（共 ${instList.length} 个）`
+      );
+    } else if (mumu.ok) {
+      setDesktopPill(
+        els.desktopPillMumu,
+        `MuMu IPC · 已定位 (${instList.length} 实例)`,
+        "warn",
+        `已定位 MuMu IPC DLL (${mumu.mumu_root || ""})，当前无运行中实例`
+      );
+    } else {
+      setDesktopPill(
+        els.desktopPillMumu,
+        "MuMu IPC · 未检测到",
+        "muted",
+        mumu.error || "未检测到本机 MuMu IPC 安装目录"
+      );
+    }
+
+    setDesktopPill(
+      els.desktopPillRustPpo,
+      health.rust_ppo_available ? "Rust PPO · 已加速" : "Rust PPO · 回退",
+      health.rust_ppo_available ? "ok" : "warn",
+      health.rust_ppo_available ? "原生 Rust Maskable PPO 引擎已就绪" : "Rust PPO 扩展未加载，将回退至 Python"
+    );
+
+    setDesktopPill(
+      els.desktopPillRustIsmcts,
+      health.rust_ismcts_available ? "Rust SO-ISMCTS · 已加速" : "Rust SO-ISMCTS · 回退",
+      health.rust_ismcts_available ? "ok" : "warn",
+      health.rust_ismcts_available ? "原生 Rust SO-ISMCTS 树搜索已就绪" : "Rust SO-ISMCTS 未加载，将回退至 Python"
+    );
+  } catch (err) {
+    setDesktopPill(els.desktopPillMumu, "MuMu IPC · 异常", "warn", err.message);
+  }
+}
+
+function initDesktopToolbar() {
+  if (!IS_DESKTOP_MODE || !els.desktopToolbar) return;
+  document.body.classList.add("is-desktop-mode");
+  els.desktopToolbar.hidden = false;
+
+  els.desktopPillMumu?.addEventListener("click", () => {
+    refreshDesktopHealth(true);
+  });
+
+  els.btnDesktopImportJson?.addEventListener("click", async () => {
+    try {
+      const res = await desktopApiPost("/api/desktop/pick-json", {});
+      if (res.cancelled || !res.data) return;
+      await importHifConfigData(res.data, res.path || "");
+      switchView("hif");
+    } catch (err) {
+      showToast(`导入配置失败: ${err.message}`);
+    }
+  });
+
+  els.btnDesktopExportJson?.addEventListener("click", async () => {
+    try {
+      const { data, defaultName } = await exportHifConfigPayload();
+      const res = await desktopApiPost("/api/desktop/save-json", {
+        data,
+        default_name: defaultName,
+      });
+      if (!res.cancelled) {
+        const fname = (res.path || defaultName).split(/[\\/]/).pop();
+        await refreshHifCatalog();
+        showToast(`已导出配置至 ${fname}`);
+      }
+    } catch (err) {
+      showToast(`导出配置失败: ${err.message}`);
+    }
+  });
+
+  els.btnDesktopOpenConfigs?.addEventListener("click", async () => {
+    try {
+      await desktopApiPost("/api/desktop/open-path", { target: "configs" });
+      showToast("已打开配置文件目录 (configs/)");
+    } catch (err) {
+      showToast(`打开配置目录失败: ${err.message}`);
+    }
+  });
+
+  els.btnDesktopOpenLogs?.addEventListener("click", async () => {
+    try {
+      await desktopApiPost("/api/desktop/open-path", { target: "logs" });
+      showToast("已打开运行日志目录 (logs/)");
+    } catch (err) {
+      showToast(`打开日志目录失败: ${err.message}`);
+    }
+  });
+
+  els.btnDesktopOpenDebug?.addEventListener("click", async () => {
+    try {
+      const res = await desktopApiPost("/api/desktop/open-path", { target: "debug_dir" });
+      showToast(res.fallback_to_project_root ? "尚未生成调试截图目录，已打开项目根目录" : "已打开调试截图目录");
+    } catch (err) {
+      showToast(`打开截图目录失败: ${err.message}`);
+    }
+  });
+
+  refreshDesktopHealth(false);
+  window.setInterval(() => refreshDesktopHealth(false), 15000);
+}
+
 /* ==================== Bootstrap ==================== */
 setupDialogs();
 syncThemeControls();
 bindEvents();
 refreshState();
-initHifWorkbench({ showToast, openCardModal: openCardDetailModal, apiGet, apiPost });
+initHifWorkbench({
+  showToast,
+  openCardModal: openCardDetailModal,
+  apiGet,
+  apiPost,
+  desktop: {
+    enabled: IS_DESKTOP_MODE,
+    apiGet: desktopApiGet,
+    apiPost: desktopApiPost,
+  },
+});
+initDesktopToolbar();
 startSse();

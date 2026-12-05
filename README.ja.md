@@ -62,8 +62,11 @@ LocalHybridDecisionAgent      ← ルールエンジン + ローカル ML
 | `demo/core/idol_guides.py` | P-idol デフォルトステータス参照 & ステータス軸順序 |
 | `demo/core/hif_catalog.py` | `ProducePreferences`、HIF メモリアビリティテンプレート、プラン メタデータ |
 | `demo/core/tracker.py` | 局内状態トラッカー（デッキ・手札・P アイテム・プロデュースステップ） |
-| `demo/web/hif_session.py` | Web ワークベンチ バックエンド（SSE・設定・MuMu IPC / ADB 切替・ライブ画面プレビュー） |
-| `demo/web/static/hif_workbench.js` | 3 職業コンフィギュレーター + 多次元カード優先度フィルタエディタ |
+| `demo/web/hif_session.py` | Web ワークベンチ バックエンド（SSE・設定・MuMu IPC / ADB 切替・`configs/` 設定保存・ライブ画面プレビュー） |
+| `demo/web/static/hif_workbench.js` | 3 職業コンフィギュレーター + 多次元カード優先度フィルタエディタ + PPO / SO-ISMCTS エンジン切替 |
+| `rust_sim/` | `gakumas_sim_rs` ネイティブ Rust 拡張（PyO3 + Rayon）：Maskable PPO 学習高速化（約 16–20 倍）& `RustISMCTSSearcher` SO-ISMCTS 探索高速化（約 28–36 倍、センス・ロジック完全対応） |
+| `desktop_app/` & `demo/desktop_main.py` | Windows ネイティブデスクトップアプリ（`AutoGakumas.exe`、Edge WebView2・システムトレイ・単一インスタンス・Win32 Job Object による子プロセス完全終了） |
+| `demo/env_bootstrap.py` & `scripts/setup_env.ps1` | ワンクリック自動環境構築・診断修復（`setup_env.bat` 同梱）、PyPI ミラーフォールバック、wheel 自動導入、`logs/`・`configs/` ディレクトリ管理 |
 | `gakumas_library.db` | SQLite データベース（926 枚カード・28 種ドリンク） |
 
 ---
@@ -80,6 +83,7 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 **機能：**
 
 - **入力・画面取得モード切替** — WebUI から **MuMu ネイティブホスト IPC**（デフォルト・ゼロ ADB・約 11 ms 取得・ローカルインスタンス検出・擬人化ランダムクリック切替）と **ADB** を手動切替可能
+- **PPO / SO-ISMCTS バックエンド選択** — `auto`（Rust 優先＋自動フォールバック）/ `rust` / `python` を UI から切替可能、加速状態と探索レイテンシをリアルタイム表示
 - **3 職業セレクター**（Sense / Logic / Anomaly）P-Idol カタログ & ステータスプレビュー付き
 - **ローディングモード：**
   - `auto` — 選択中のコントローラー（MuMu IPC / ADB）でデッキ / P アイテムを自動検出
@@ -89,7 +93,8 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 - **HIF メモリエディタ** — 4 スロットメモリカード・パッシブボーナス・Wiki プリセットグループ
 - **プロデュース設定パネル** — 多次元フィルタ（タイプ / レア度 / 強化済み / 効果キーワード / 割当ステータス）；優先 / 避ける / キープカードリスト；禁止ドリンク ID
 - **ライブ画面プレビュー** — MuMu IPC（または ADB）経由のリアルタイム画面ミラー
-- **ライブラリ JSON インポート / エクスポート** — 設定の保存と再読込
+- **`configs/` 設定ライブラリ保存 & JSON インポート/エクスポート** — ワンクリックで `configs/` サブフォルダへ保存してドロップダウンから即再読込可能（デスクトップ版のファイルダイアログも `configs/` を既定表示）
+- **環境診断 & ワンクリック自動修復** — 「システム設定」画面から Python・依存パッケージ・Rust 拡張・`logs/`・`configs/` パスを確認し修復可能
 - **SSE 進行ストリーム** — ブラウザ内リアルタイムログ
 
 ---
@@ -127,53 +132,107 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 - **5 枚扇形タップ補正 & 再試行**：外周カードのタップ位置を内側（画面幅 `13.5%–86.5%`）に補正し、持ち上げ後の座標で確定。`選択中` のまま未発動の場合は自動再タップし、未確認プレイを誤消費扱いしない。
 - **ステップフィードバック自己修復**：`limit=1` カードが端末上で不発のまま手札に残った場合、シミュレーターの幻影状態（`double_card_effect_cards`、`cards_used`、早まったターン進行）を巻き戻し、手札変化から実ターン数へ整合。
 
+### ホーム自動復帰 & 無料 AP ドリンク回復
+- **ロビー画面からの自動ホーム復帰**：プロデュース開始前にミッション（`ミッション`）等のサブ画面にいる場合、左下の `🏠`（`ホームへ戻る`）を自動タップしてホームへ戻ります（プロデュース中の演出画面では誤作動防止ガードが動作）。
+- **無料 AP ドリンク限定回復**：`AP回復` モーダル表示時は無料の `APドリンク`（`+` → `回復する` → `閉じる`）のみを自動使用し、**ジュエル（`ジュエル`）は一切消費しません**。
+
 ---
 
-## 環境要件
+## 環境要件と自動環境構築
 
-- Python 3.11
-- MuMu Player 12 / MuMu 5 (NX)（**エミュレーター推奨設定：解像度 `720×1600`、`DPI 320`、縦画面**）
+- **OS**：Windows 10 / 11（64 bit）
+- **Python**：**CPython 3.12+**（推奨・下記ワンクリックスクリプトで自動導入可能）
+- **OCR**：Windows 標準の **WinRT 日本語 OCR（`ja`）**（`tesseract` 不要）。未導入の場合は管理者 PowerShell で以下を実行：
+  ```powershell
+  Add-WindowsCapability -Online -Name "Language.OCR~~~ja-JP~0.0.1.0"
+  ```
+- **デスクトップ実行環境**：Microsoft Edge WebView2 Runtime（Windows 10/11 は通常プリインストール済み；未導入時は自動セットアップ）
+- **MuMu Player 12 / MuMu 5 (NX)**（**エミュレーター推奨設定：解像度 `720×1600`、`DPI 320`、縦画面**）
   - **MuMu ネイティブホスト IPC（デフォルト）**：ゼロ ADB、`external_renderer_ipc.dll` を自動検出（ADB デバッグ無効可）
-  - **ADB（オプション）**：例 `127.0.0.1:16384`
-- エミュレーター内に Gakumas インストール済み
-- `gakumas_library.db`（リポジトリに同梱）
+  - **ADB（オプション）**：例 `127.0.0.1:16384`（`adb` は `--controller-mode adb` 使用時のみ必要）
+- **任意（ソースビルド時）**：Rust 1.80+ & MSVC Build Tools（`wheels/` にビルド済み `.whl` がある場合は自動インストール）
+- エミュレーター内に Gakumas インストール済み + 読み取り専用 `gakumas_library.db`（リポジトリ同梱）
 
 > **エミュレーター推奨ディスプレイ設定（`720×1600` / `DPI 320`）**
 > 画像認識 ROI（ショップグリッド・カード/ドリンクアイコン・選択枠・HUD P ポイント・扇形手札タップ座標）は **縦画面 `720×1600`・`DPI 320`** を基準に調整されています。OCR 精度とタップ安定性のため、この設定を推奨します。
 
-```bash
-pip install -r demo/requirements.txt
+### ワンクリック自動環境構築（推奨）
+
+リポジトリ直下の **`setup_env.bat`** をダブルクリックするか、PowerShell で実行してください：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\setup_env.ps1
+
+# 環境チェックのみ / Python から直接チェック・修復：
+powershell -ExecutionPolicy Bypass -File .\scripts\setup_env.ps1 -CheckOnly
+python -m demo.env_bootstrap --setup
 ```
 
-`tesseract` を PATH に追加する必要があります（`adb` は `--controller-mode adb` 使用時のみ必要）。
+以下を自動実行します（ログは `logs/env_setup.log` へ保存）：
+1. `logs/`・`configs/` サブフォルダを自動作成；
+2. Python 3.12+ を検出（未導入なら `winget` または python.org 公式インストーラーでユーザー導入）；
+3. 必要に応じて分離された `.venv` を自動作成；
+4. `demo/requirements.txt` の不足パッケージを導入（PyPI ミラー自動フォールバック対応）；
+5. `wheels/gakumas_sim_rs-*.whl` を自動導入（未配置かつ `cargo` 環境がある場合は `maturin` で自動ビルド）；
+6. WebView2 Runtime と WinRT 日本語 OCR (`ja`) を確認。
 
 ---
 
 ## 使用方法
 
-### CLI（ヘッドレス）
+### 方法 1：Windows デスクトップアプリ（`AutoGakumas.exe`・推奨）
+
+ソースからビルドする場合：
+
+```powershell
+# Rust 拡張 wheel + Windows ネイティブアプリ AutoGakumas.exe をビルド
+powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_portable.ps1
+
+# 任意：ポータブル配布フォルダ生成 -> dist\AutoGakumas-win64\
+powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_portable.ps1 -SkipWheel -BundlePortable
+```
+
+**`AutoGakumas.exe`** をダブルクリックして起動します：
+- **コンソール窓なしのネイティブ UI**：Edge WebView2・システムトレイ・単一インスタンス制御・Win32 Job Object により終了時の孤立プロセスを完全に防止します。
+- **初回起動時の自動環境構築**：Python や依存パッケージが不足している場合、スプラッシュ画面に進捗を表示しながら自動構築します（`AutoGakumas.exe --setup-env` / `--smoke-test` も利用可能）。
+- **ツールバー & トレイメニュー**：JSON インポート/エクスポート、**設定フォルダ（`configs/`）を開く**、**ログフォルダ（`logs/`）を開く**、デバッグスクリーンショットを開く、実行停止にワンクリックでアクセスできます。
+
+### 方法 2：H.I.F Workbench Web UI（ブラウザ）
+
 ```bash
-# デフォルト：MuMu ネイティブホスト IPC（ゼロ ADB + 擬人化ランダムクリック）
+python -m demo.web.server --host 127.0.0.1 --port 8765 --open
+# http://127.0.0.1:8765 が自動で開きます → H.I.F 培育台
+```
+
+### 方法 3：CLI（ヘッドレス）
+
+```bash
+# デフォルト：MuMu ネイティブホスト IPC + Rust 優先 PPO/SO-ISMCTS（ログは logs/、設定は configs/ へ保存）
 python -m demo.run_hif_local \
     --controller-mode mumu_ipc \
     --mumu-index 0 \
     --plan logic \
     --scenario hif_honsen \
-    --initial-library hif_config.json \
-    --csv-out hif_run.csv
+    --loadout-mode hybrid \
+    --ppo-backend auto \
+    --ismcts-backend auto \
+    --initial-library configs/hif_config_logic_163.json
 
 # フォールバック：ADB モード
 python -m demo.run_hif_local \
     --controller-mode adb \
     --adb 127.0.0.1:16384 \
-    --plan sense
+    --plan sense \
+    --ppo-backend auto \
+    --ismcts-backend auto
 ```
 
-### Web UI
-```bash
-python -m demo.web.server --host 127.0.0.1 --port 8765 --open
-# http://127.0.0.1:8765 が自動で開きます → H.I.F Workbench タブ
-```
+### ディレクトリ構成（ログと設定ファイルの分離）
+
+| フォルダ | 保存内容 | パス上書き方法 |
+|---|---|---|
+| `logs/` | バックエンドログ `backend.log`、環境構築ログ `env_setup.log`、実行ログ `hif_run_*.log`、ステップ CSV `hif_run_*.csv` | `--log-dir <パス>` または環境変数 `AUTOGAKUMAS_LOGS_DIR` |
+| `configs/` | 設定 JSON `hif_config_*.json`、スキャン済みデッキ `produce_library_*.json`、自動保存設定 `hif_autosave.json` / `app_settings.json`、ウィンドウ状態 `window.json` | `--configs-dir <パス>` または環境変数 `AUTOGAKUMAS_CONFIGS_DIR` |
 
 ---
 
@@ -183,16 +242,15 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 python -m pytest demo/tests/ -q
 ```
 
-オフライン単体・統合テスト **458 件**（実機 E2E 除く）。
-
 ---
 
 ## 実測結果
 
-| 実行 | モード | ラウンド数 | 第1ラウンド スコア | 第2ラウンド スコア |
-|------|--------|-----------|-------------------|-------------------|
+| 実行 | モード | ラウンド数 | 第1ラウンド スコア | 第2ラウンド / 総合結果 |
+|------|--------|-----------|-------------------|----------------------|
 | live7 | ADB | 2/2 ✅ | — | +1,594,997 |
 | ipc_d25res（ロジック #31） | MuMu IPC（ゼロ ADB） | 2/2 ✅ | 1,523,392 | ~1,700,000+（終結前 1,244,330） |
+| ipc_ismcts_rs（ロジック #163） | MuMu IPC + Rust PPO / SO-ISMCTS | 2/2 ✅ | W7 `bestVal=698,420` | 終了後 H.I.F 総合スコア **3,408,264**（58/58 手 Rust 探索平均 **11.12 ms**） |
 
 ---
 

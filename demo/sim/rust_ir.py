@@ -1206,6 +1206,17 @@ class _IRCompiler:
             getattr(cfg, "memory_extra_use_limit", 0)
             or (1 if cfg.free_extra_use_first_play else 0)
         )
+        has_next_turn_draw_trigger = any(
+            blk.get("phase") in ("turn", "startOfTurn", "afterStartOfTurn")
+            and int(blk.get("delay") or 0) <= 0
+            and any(
+                isinstance(act_n, dict) and act_n.get("name") == "drawCard"
+                for act_n in (blk.get("actions") or ())
+            )
+            for blk in (pe.get("actions") or ())
+            if isinstance(blk, dict)
+        )
+        is_daydream_genki_tick = int(cfg.base_id) == 516
 
         return {
             "def_id": def_id,
@@ -1234,6 +1245,8 @@ class _IRCompiler:
             "play_conditions": play_conditions,
             "action_blocks": action_blocks,
             "passive_triggers": passive_triggers,
+            "has_next_turn_draw_trigger": bool(has_next_turn_draw_trigger),
+            "is_daydream_genki_tick": bool(is_daydream_genki_tick),
         }
 
     def _compile_drinks(self) -> Tuple[List[Dict[str, Any]], List[int]]:
@@ -1889,3 +1902,507 @@ def extract_deterministic_reset_args(
 
     schedule = [(_normalize_attr(s.attribute), float(s.multiplier)) for s in sim.turn_schedule]
     return def_ids, schedule
+
+
+class _SimEnvShim:
+    """Lightweight ``GakumasBattleEnv``-compatible view over ``(sim, codec, encoder)``."""
+
+    def __init__(
+        self,
+        sim: HeadlessBattleSimulator,
+        codec: GakumasActionCodec,
+        encoder: GakumasFeatureEncoder,
+        *,
+        score_scale: float = 1_000_000.0,
+        prune_dominated_free_actions: bool = True,
+        motivation_cost_weight: float = 0.0,
+    ) -> None:
+        self.config = sim.config
+        self.db = sim.db
+        self.codec = codec
+        self.encoder = encoder
+        self.score_scale = float(score_scale)
+        self.finisher_play_max_turns_remaining = int(
+            getattr(codec, "finisher_play_max_turns_remaining", 2)
+        )
+        self.prune_dominated_free_actions = bool(prune_dominated_free_actions)
+        self.motivation_cost_weight = float(motivation_cost_weight)
+
+
+def compile_sim_to_ir_dict(
+    sim: HeadlessBattleSimulator,
+    codec: GakumasActionCodec,
+    encoder: GakumasFeatureEncoder,
+    *,
+    score_scale: float = 1_000_000.0,
+    prune_dominated_free_actions: bool = True,
+    strict: bool = False,
+    allow_plans: Optional[Iterable[str]] = None,
+) -> Tuple[Dict[str, Any], List[str]]:
+    """Compile a live ``(HeadlessBattleSimulator, codec, encoder)`` directly to IR v1 dict."""
+    shim = _SimEnvShim(
+        sim,
+        codec,
+        encoder,
+        score_scale=score_scale,
+        prune_dominated_free_actions=prune_dominated_free_actions,
+    )
+    compiler = _IRCompiler(shim, allow_plans=allow_plans)  # type: ignore[arg-type]
+    ir_dict, reasons = compiler.compile(ppo_cfg=None)
+    if strict and reasons:
+        raise ValueError(f"Unsupported features for Rust IR v{IR_VERSION}: {', '.join(reasons)}")
+    return ir_dict, reasons
+
+
+def serialize_ismcts_config(cfg: Any) -> Dict[str, Any]:
+    """Serialize an ``ISMCTSConfig`` instance into ``ISMCTSConfigIR`` JSON-compatible dict."""
+    return {
+        "num_simulations": int(getattr(cfg, "num_simulations", 64)),
+        "c_puct": float(getattr(cfg, "c_puct", 1.25)),
+        "value_weight": float(getattr(cfg, "value_weight", 0.35)),
+        "rollout_depth": int(getattr(cfg, "rollout_depth", 0)),
+        "rollout_temperature": float(getattr(cfg, "rollout_temperature", 0.0)),
+        "score_scale": float(getattr(cfg, "score_scale", 1_000_000.0)),
+        "max_steps_per_rollout": int(getattr(cfg, "max_steps_per_rollout", 200)),
+        "prune_dominated_free_actions": bool(getattr(cfg, "prune_dominated_free_actions", True)),
+        "free_action_prior_floor": float(getattr(cfg, "free_action_prior_floor", 0.40)),
+        "memory_exile_prior_floor": float(getattr(cfg, "memory_exile_prior_floor", 0.22)),
+        "early_trouble_exile_max_turn": int(getattr(cfg, "early_trouble_exile_max_turn", 5)),
+        "early_trouble_exile_prior_floor": float(getattr(cfg, "early_trouble_exile_prior_floor", 0.34)),
+        "early_trouble_exile_prior_mult": float(getattr(cfg, "early_trouble_exile_prior_mult", 1.6)),
+        "early_trouble_exile_q_bonus": float(getattr(cfg, "early_trouble_exile_q_bonus", 0.03)),
+        "kimegao_combo_prior_floor": float(getattr(cfg, "kimegao_combo_prior_floor", 0.45)),
+    }
+
+
+def _card_ir_match_sig(cdef: Dict[str, Any]) -> Tuple[Any, ...]:
+    """Fast lookup signature for matching a ``CardConfig`` against compiled ``CardIR`` entries."""
+    return (
+        int(cdef["card_id"]),
+        bool(cdef.get("force_initial_hand", False)),
+        bool(cdef.get("exiles_trouble_on_play", False)),
+        bool(cdef.get("free_extra_use_first_play", False)),
+        int(cdef.get("memory_extra_use_limit", 0)),
+        int(cdef.get("memory_draw_on_play", 0)),
+        int(cdef["limit_count"]) if cdef.get("limit_count") is not None else None,
+        int(cdef.get("slot_id", -1)),
+    )
+
+
+def _card_cfg_match_sig(cfg: CardConfig, codec: GakumasActionCodec) -> Tuple[Any, ...]:
+    mem_lim = int(
+        getattr(cfg, "memory_extra_use_limit", 0)
+        or (1 if cfg.free_extra_use_first_play else 0)
+    )
+    return (
+        int(cfg.card_id),
+        bool(cfg.force_initial_hand),
+        bool(cfg.exiles_trouble_on_play),
+        bool(cfg.free_extra_use_first_play),
+        mem_lim,
+        int(cfg.memory_draw_on_play),
+        int(cfg.limit_count) if cfg.limit_count is not None else None,
+        int(codec.card_slot_index(cfg)),
+    )
+
+
+def _card_ir_body_key(cdef: Dict[str, Any]) -> str:
+    """Canonical JSON body comparison key (ignoring ``def_id`` and ``upgraded_def_id``)."""
+    cmp_dict = {
+        k: v
+        for k, v in cdef.items()
+        if k not in ("def_id", "upgraded_def_id")
+    }
+    return json.dumps(cmp_dict, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+
+def serialize_sim_state_snapshot(
+    sim: HeadlessBattleSimulator,
+    codec: GakumasActionCodec,
+    ir_dict: Dict[str, Any],
+    *,
+    allow_plans: Optional[Iterable[str]] = None,
+) -> Tuple[Dict[str, Any], List[str]]:
+    """Serialize a live mid-battle ``HeadlessBattleSimulator`` into ``SimStateSnapshotIR``.
+
+    Returns ``(snapshot_dict, fallback_reasons)``. When ``fallback_reasons`` is empty,
+    ``snapshot_dict`` is guaranteed to deserialize cleanly into Rust ``SimStateSnapshotIR``
+    and reconstruct an exact 1:1 ``BattleSim`` via ``BattleSim::from_state_snapshot``.
+
+    Hardcoded stage P-item trigger rule:
+    - Python keeps hardcoded stage P-items outside ``sim.triggers`` (tracking counts in
+      ``sim.p_item_trigger_counts``, ``sim.p_item_*_counters``, and ``sim.p_item_milestones_fired``).
+    - This serializer merges Python's hardcoded ``p_item_*_counters[item_id]`` into
+      ``card_effect_counters[-item_id]`` and serializes ONLY ``sim.triggers`` (non-hardcoded
+      triggers). Rust ``BattleSim::from_state_snapshot`` reconstructs hardcoded stage P-item
+      triggers from ``ir.battle.p_items`` and appends ``snapshot.triggers``.
+    """
+    reasons: List[str] = []
+    reason_set: Set[str] = set()
+
+    def _add_reason(msg: str) -> None:
+        if msg not in reason_set:
+            reason_set.add(msg)
+            reasons.append(msg)
+
+    allowed = (
+        {str(p).strip().lower() for p in allow_plans}
+        if allow_plans is not None
+        else set(DEFAULT_SUPPORTED_PLANS)
+    )
+    plan_raw = str(getattr(sim.config, "plan", "logic") or "logic").strip().lower()
+    plan_norm = _normalize_plan(plan_raw)
+    if plan_raw not in allowed and plan_norm not in allowed:
+        _add_reason(f"unsupported_plan:{plan_raw or plan_norm}")
+
+    battle_ir = ir_dict.get("battle") or {}
+    base_card_defs: List[Dict[str, Any]] = list(battle_ir.get("card_defs") or ())
+    base_card_count = len(base_card_defs)
+    extra_card_defs: List[Dict[str, Any]] = []
+
+    # Index existing CardIRs for O(1) resolution
+    sig_to_defs: Dict[Tuple[Any, ...], List[int]] = {}
+    body_key_to_def_id: Dict[str, int] = {}
+    for cdef in base_card_defs:
+        did = int(cdef["def_id"])
+        sig_to_defs.setdefault(_card_ir_match_sig(cdef), []).append(did)
+    # Build body keys lazily only if needed for customized/duplicate cards
+    body_index_built = False
+
+    def _ensure_body_index() -> None:
+        nonlocal body_index_built
+        if body_index_built:
+            return
+        for cdef in base_card_defs:
+            body_key_to_def_id.setdefault(_card_ir_body_key(cdef), int(cdef["def_id"]))
+        body_index_built = True
+
+    adhoc_compiler: Optional[_IRCompiler] = None
+    adhoc_dedup_cache: Dict[Tuple[Any, ...], int] = {}
+
+    def _get_adhoc_compiler() -> _IRCompiler:
+        nonlocal adhoc_compiler
+        if adhoc_compiler is None:
+            enc_stub = GakumasFeatureEncoder(codec)
+            shim = _SimEnvShim(sim, codec, enc_stub)
+            adhoc_compiler = _IRCompiler(shim, allow_plans=allow_plans)  # type: ignore[arg-type]
+            # Seed _card_defs with placeholders for indices 0 .. base_card_count - 1 so any
+            # newly registered card receives def_id = base_card_count + len(extra_card_defs).
+            adhoc_compiler._card_defs = list(base_card_defs)
+            adhoc_compiler._card_cfgs_by_def_id = [None] * base_card_count  # type: ignore[list-item]
+            # Pre-seed _card_key_to_def_id for existing deck cards when matching
+            for d_cfg in sim.config.deck:
+                d_sig = _card_cfg_match_sig(d_cfg, codec)
+                cands = sig_to_defs.get(d_sig)
+                if cands and len(cands) == 1 and not d_cfg.customizations and not d_cfg.custom_modifiers:
+                    adhoc_compiler._card_key_to_def_id.setdefault(_card_dedup_key(d_cfg), cands[0])
+        return adhoc_compiler
+
+    def _sync_extra_card_defs() -> None:
+        if adhoc_compiler is None:
+            return
+        for r in adhoc_compiler.reasons:
+            _add_reason(r)
+        while len(extra_card_defs) < len(adhoc_compiler._card_defs) - base_card_count:
+            idx = base_card_count + len(extra_card_defs)
+            cdef = adhoc_compiler._card_defs[idx]
+            if cdef is not None:
+                extra_card_defs.append(cdef)
+                sig_to_defs.setdefault(_card_ir_match_sig(cdef), []).append(idx)
+                if body_index_built:
+                    body_key_to_def_id.setdefault(_card_ir_body_key(cdef), idx)
+            else:
+                break
+
+    def _resolve_card_def_id(cfg: CardConfig) -> int:
+        has_custom = bool(cfg.customizations or cfg.custom_modifiers)
+        sig = _card_cfg_match_sig(cfg, codec)
+        cands = sig_to_defs.get(sig)
+        if cands and len(cands) == 1 and not has_custom:
+            return cands[0]
+
+        dedup_k = _card_dedup_key(cfg)
+        cached = adhoc_dedup_cache.get(dedup_k)
+        if cached is not None:
+            return cached
+
+        comp = _get_adhoc_compiler()
+        _ensure_body_index()
+        # Compile into a temporary def_id to check if an identical CardIR already exists
+        if cands:
+            temp_ir = comp._compile_card(cfg, 0)
+            bkey = _card_ir_body_key(temp_ir)
+            existing_did = body_key_to_def_id.get(bkey)
+            if existing_did is not None:
+                adhoc_dedup_cache[dedup_k] = existing_did
+                _sync_extra_card_defs()
+                return existing_did
+
+        new_did = comp._register_card_cfg(cfg)
+        _sync_extra_card_defs()
+        adhoc_dedup_cache[dedup_k] = new_did
+        return new_did
+
+    # Collect all CardInstances referenced anywhere in simulator state
+    all_inst_by_uid: Dict[int, Any] = {}
+    for uid_k, inst_v in (getattr(sim, "_all_instances", None) or {}).items():
+        all_inst_by_uid[int(inst_v.uid)] = inst_v
+    for zone_list in (sim.hand, sim.draw_pile, sim.discard_pile, sim.exhaust_pile):
+        for inst_v in zone_list:
+            all_inst_by_uid.setdefault(int(inst_v.uid), inst_v)
+    for opt_inst in (sim.used_card, sim.last_used_card, sim.moved_card):
+        if opt_inst is not None:
+            all_inst_by_uid.setdefault(int(opt_inst.uid), opt_inst)
+
+    sorted_uids = sorted(all_inst_by_uid.keys())
+    is_dense_1based = (
+        len(sorted_uids) == 0
+        or (sorted_uids[0] == 1 and sorted_uids[-1] == len(sorted_uids))
+    )
+    uid_map: Optional[Dict[int, int]] = None
+    if not is_dense_1based:
+        uid_map = {old_u: i + 1 for i, old_u in enumerate(sorted_uids)}
+
+    def _map_uid(u: int) -> int:
+        if uid_map is None or u <= 0:
+            return int(u)
+        return int(uid_map.get(int(u), int(u)))
+
+    instances_ir: List[Dict[str, Any]] = []
+    for old_u in sorted_uids:
+        inst = all_inst_by_uid[old_u]
+        def_id = _resolve_card_def_id(inst.cfg)
+        growth_out = {
+            str(gk): float(gv)
+            for gk, gv in (getattr(inst, "growth", None) or {}).items()
+            if float(gv) != 0.0
+        }
+        instances_ir.append({
+            "uid": _map_uid(old_u),
+            "def_id": int(def_id),
+            "growth": growth_out,
+        })
+
+    # Drinks resolution
+    drink_defs_ir: List[Dict[str, Any]] = list(battle_ir.get("drink_defs") or ())
+    drink_exact_map: Dict[Tuple[int, str, str], int] = {}
+    drink_id_map: Dict[int, int] = {}
+    for ddef in drink_defs_ir:
+        ddid = int(ddef["def_id"])
+        drink_exact_map.setdefault((int(ddef["drink_id"]), str(ddef["name"]), str(ddef["rarity"])), ddid)
+        drink_id_map.setdefault(int(ddef["drink_id"]), ddid)
+
+    available_drinks_ir: List[int] = []
+    for dr in sim.available_drinks:
+        d_idx = drink_exact_map.get((int(dr.drink_id), str(dr.name), str(dr.rarity)))
+        if d_idx is None:
+            d_idx = drink_id_map.get(int(dr.drink_id))
+        if d_idx is None:
+            _add_reason(f"unresolved_runtime_drink:{dr.drink_id}:{dr.name}")
+        else:
+            available_drinks_ir.append(int(d_idx))
+
+    # Buffs & fresh_turn_stat_buffs
+    buffs_ir: Dict[str, int] = {}
+    for bk in SUPPORTED_BUFF_KEYS:
+        buffs_ir[bk] = int(sim.buffs.get(bk, 0) or 0)
+    for bk, bv in sim.buffs.items():
+        if bk not in SUPPORTED_BUFF_KEYS and int(bv or 0) != 0:
+            _add_reason(f"unsupported_runtime_buff:{bk}")
+    fresh_buffs_ir = sorted(
+        str(k) for k in (getattr(sim, "fresh_turn_stat_buffs", None) or ()) if k in SUPPORTED_BUFF_KEYS
+    )
+
+    # Counters: copy sim.card_effect_counters and merge Python's hardcoded P-item counters
+    # into -item_id keys so Rust hardcoded P-item triggers (#509/#445/#459/#520/#393) match 1:1.
+    card_effect_counters_ir: Dict[str, int] = {
+        str(_map_uid(int(k))): int(v) for k, v in (sim.card_effect_counters or {}).items()
+    }
+    card_turn_counters_ir: Dict[str, int] = {
+        str(_map_uid(int(k))): int(v) for k, v in (sim.card_turn_counters or {}).items()
+    }
+    hardcoded_counter_dicts = (
+        getattr(sim, "p_item_gi_counters", None) or {},
+        getattr(sim, "p_item_mot_counters", None) or {},
+        getattr(sim, "p_item_active_gi_counters", None) or {},
+        getattr(sim, "p_item_sense_gc_counters", None) or {},
+        getattr(sim, "p_item_mental_conc_counters", None) or {},
+        getattr(sim, "p_item_effect_card_counters", None) or {},
+    )
+    for it in sim.config.p_items or ():
+        if str(it.mode or "stage") != "stage":
+            continue
+        if _p_item_uses_hardcoded_handler(it):
+            iid = int(it.item_id)
+            ckey_s = str(-iid)
+            best_c = int(card_effect_counters_ir.get(ckey_s, 0))
+            for cdict in hardcoded_counter_dicts:
+                v = int(cdict.get(iid, 0) or 0)
+                if v > best_c:
+                    best_c = v
+            if best_c != 0 or ckey_s in card_effect_counters_ir:
+                card_effect_counters_ir[ckey_s] = best_c
+
+    p_item_trigger_counts_ir = {
+        str(int(k)): int(v) for k, v in (sim.p_item_trigger_counts or {}).items()
+    }
+    p_item_max_triggers_ir = {
+        str(int(it.item_id)): (int(it.max_triggers) if it.max_triggers is not None else None)
+        for it in (sim.config.p_items or ())
+    }
+    p_item_milestones_ir = [
+        [int(iid), int(t_el)]
+        for iid, t_el in sorted(getattr(sim, "p_item_milestones_fired", None) or ())
+    ]
+
+    # Non-hardcoded active triggers from sim.triggers
+    triggers_ir: List[Dict[str, Any]] = []
+    if sim.triggers:
+        comp = _get_adhoc_compiler()
+        for t_idx, tr in enumerate(sim.triggers):
+            phase_s = str(tr.phase or "")
+            if phase_s not in SUPPORTED_PHASES:
+                _add_reason(f"unsupported_runtime_trigger_phase:{phase_s}")
+                continue
+            raw_blk = {
+                "phase": phase_s,
+                "conditions": list(tr.conditions or ()),
+                "actions": list(tr.actions or ()),
+                "effects": list(tr.effects or ()),
+                "limit": tr.limit,
+                "ttl": tr.ttl,
+                "delay": tr.delay,
+                "group": int(getattr(tr, "group", 0) or 0),
+            }
+            has_pid = tr.p_item_id is not None
+            compiled_blk = comp._compile_block(
+                raw_blk,
+                f"runtime_trigger[{t_idx}]",
+                counts_as_p_item_trigger=has_pid,
+                counts_in_dsl_rem_obs=has_pid,
+                is_hardcoded_p_item_priority=False,
+            )
+            _sync_extra_card_defs()
+            raw_owner = int(tr.owner_uid)
+            raw_ckey = int(tr.counter_key) if tr.counter_key is not None else raw_owner
+            triggers_ir.append({
+                "owner_uid": _map_uid(raw_owner),
+                "counter_key": _map_uid(raw_ckey),
+                "p_item_id": int(tr.p_item_id) if tr.p_item_id is not None else None,
+                "phase": phase_s,
+                "limit": int(tr.limit) if tr.limit is not None else None,
+                "ttl": int(tr.ttl) if tr.ttl is not None else None,
+                "delay": int(tr.delay) if tr.delay is not None else None,
+                "group": int(getattr(tr, "group", 0) or 0),
+                "triggers_count": int(tr.triggers_count),
+                "is_passive_card_effect": bool(tr.is_passive_card_effect),
+                "is_card_reservation": bool(tr.is_card_reservation),
+                "grants_double_card_effect": bool(tr.grants_double_card_effect),
+                "counts_in_dsl_rem_obs": bool(has_pid),
+                "is_hardcoded_p_item_priority": False,
+                "block": compiled_blk,
+            })
+
+    _sync_extra_card_defs()
+
+    def _ser_timed_f(lst: Sequence[Tuple[Any, Any, Any]]) -> List[List[Any]]:
+        return [[float(a), int(t), bool(f)] for a, t, f in (lst or ())]
+
+    def _ser_timed_i(lst: Sequence[Tuple[Any, Any, Any]]) -> List[List[Any]]:
+        return [[int(a), int(t), bool(f)] for a, t, f in (lst or ())]
+
+    turn_schedule_ir = [
+        {"attribute": _normalize_attr(s.attribute), "multiplier": float(s.multiplier)}
+        for s in (sim.turn_schedule or ())
+    ]
+
+    snapshot: Dict[str, Any] = {
+        "turn": int(sim.turn),
+        "turns_elapsed": int(sim.turns_elapsed),
+        "turns_remaining": int(sim.turns_remaining),
+        "card_uses_remaining": int(sim.card_uses_remaining),
+        "stamina": int(sim.stamina),
+        "max_stamina": int(sim.max_stamina),
+        "genki": int(sim.genki),
+        "score": int(sim.score),
+        "consumed_genki": int(sim.consumed_genki),
+        "consumed_stamina": int(sim.consumed_stamina),
+        "consumed_good_impression_turns": int(sim.consumed_good_impression_turns),
+        "extra_turns_granted": int(getattr(sim, "extra_turns_granted", 0) or 0),
+        "buffs": buffs_ir,
+        "fresh_turn_stat_buffs": fresh_buffs_ir,
+        "in_unfresh_phase": bool(getattr(sim, "in_unfresh_phase", True)),
+        "perm_gi_effect_buff": float(sim.perm_gi_effect_buff),
+        "perm_score_buff": float(sim.perm_score_buff),
+        "concentration_multiplier": float(sim.concentration_multiplier),
+        "good_condition_multiplier": float(sim.good_condition_multiplier),
+        "motivation_multiplier": float(sim.motivation_multiplier),
+        "perm_conc_effect_buff": float(sim.perm_conc_effect_buff),
+        "perm_gc_gain_buff": float(sim.perm_gc_gain_buff),
+        "perm_conc_gain_buff": float(sim.perm_conc_gain_buff),
+        "timed_gi_effect_buffs": _ser_timed_f(sim.timed_gi_effect_buffs),
+        "timed_gi_gain_buffs": _ser_timed_f(sim.timed_gi_gain_buffs),
+        "timed_score_buffs": _ser_timed_f(sim.timed_score_buffs),
+        "timed_extra_gi_eot": _ser_timed_i(sim.timed_extra_gi_eot),
+        "timed_conc_effect_buffs": _ser_timed_f(sim.timed_conc_effect_buffs),
+        "timed_gc_gain_buffs": _ser_timed_f(sim.timed_gc_gain_buffs),
+        "timed_gc_addition_buffs": _ser_timed_i(sim.timed_gc_addition_buffs),
+        "timed_conc_gain_buffs": _ser_timed_f(sim.timed_conc_gain_buffs),
+        "timed_conc_addition_buffs": _ser_timed_i(sim.timed_conc_addition_buffs),
+        "timed_mot_addition_buffs": _ser_timed_i(sim.timed_mot_addition_buffs),
+        "timed_mot_gain_buffs": _ser_timed_f(sim.timed_mot_gain_buffs),
+        "timed_score_debuffs": _ser_timed_f(sim.timed_score_debuffs),
+        "metamorphosis": str(getattr(sim, "metamorphosis", "none") or "none"),
+        "good_condition_turns_delta": int(sim.good_condition_turns_delta),
+        "concentration_delta": int(sim.concentration_delta),
+        "good_impression_turns_delta": int(sim.good_impression_turns_delta),
+        "motivation_delta": int(sim.motivation_delta),
+        "genki_delta": int(sim.genki_delta),
+        "stamina_delta": int(sim.stamina_delta),
+        "double_card_effect_cards": int(sim.double_card_effect_cards),
+        "turn_cards_used": int(sim.turn_cards_used),
+        "cards_used": int(sim.cards_used),
+        "active_cards_used": int(sim.active_cards_used),
+        "p_item_trigger_counts": p_item_trigger_counts_ir,
+        "p_item_max_triggers": p_item_max_triggers_ir,
+        "p_item_milestones_fired": p_item_milestones_ir,
+        "memory_extra_used_uids": sorted(_map_uid(int(u)) for u in (sim.memory_extra_used_uids or ())),
+        "memory_exile_used_uids": sorted(_map_uid(int(u)) for u in (sim.memory_exile_used_uids or ())),
+        "memory_extra_used_base_ids": sorted(int(b) for b in (sim.memory_extra_used_base_ids or ())),
+        "memory_extra_use_counts": {str(int(k)): int(v) for k, v in (sim.memory_extra_use_counts or {}).items()},
+        "memory_exile_used_base_ids": sorted(int(b) for b in (sim.memory_exile_used_base_ids or ())),
+        "card_effect_counters": card_effect_counters_ir,
+        "card_turn_counters": card_turn_counters_ir,
+        "next_counter_key": int(getattr(sim, "_next_counter_key", -100000)),
+        "has_any_motivation_card": bool(getattr(sim, "_has_any_motivation_card", False)),
+        "instances": instances_ir,
+        "hand": [_map_uid(int(c.uid)) for c in sim.hand],
+        "draw_pile": [_map_uid(int(c.uid)) for c in sim.draw_pile],
+        "pinned_top_deck_count": int(getattr(sim, "pinned_top_deck_count", 0) or 0),
+        "discard_pile": [_map_uid(int(c.uid)) for c in sim.discard_pile],
+        "exhaust_pile": [_map_uid(int(c.uid)) for c in sim.exhaust_pile],
+        "used_card": _map_uid(int(sim.used_card.uid)) if sim.used_card is not None else None,
+        "last_used_card": _map_uid(int(sim.last_used_card.uid)) if sim.last_used_card is not None else None,
+        "moved_card": _map_uid(int(sim.moved_card.uid)) if sim.moved_card is not None else None,
+        "available_drinks": available_drinks_ir,
+        "triggers": triggers_ir,
+        "reshuffle_count": int(sim.reshuffle_count),
+        "turn_schedule": turn_schedule_ir,
+        "extra_card_defs": extra_card_defs,
+    }
+    return snapshot, reasons
+
+
+def serialize_sim_state_snapshot_json(
+    sim: HeadlessBattleSimulator,
+    codec: GakumasActionCodec,
+    ir_dict: Dict[str, Any],
+    *,
+    strict: bool = True,
+    allow_plans: Optional[Iterable[str]] = None,
+) -> str:
+    """Serialize ``sim`` to compact ``SimStateSnapshotIR`` JSON."""
+    snap, reasons = serialize_sim_state_snapshot(sim, codec, ir_dict, allow_plans=allow_plans)
+    if strict and reasons:
+        raise ValueError(f"Unsupported runtime state for Rust IR v{IR_VERSION}: {', '.join(reasons)}")
+    return json.dumps(snap, separators=(",", ":"), ensure_ascii=False)

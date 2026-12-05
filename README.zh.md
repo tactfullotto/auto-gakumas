@@ -62,8 +62,11 @@ LocalHybridDecisionAgent      ← 规则引擎 + 本地 ML
 | `demo/core/idol_guides.py` | P-idol 默认能力值查询与能力轴排序 |
 | `demo/core/hif_catalog.py` | `ProducePreferences`、HIF 回忆能力模板、职业元数据 |
 | `demo/core/tracker.py` | 局内状态追踪（牌组、手牌、P道具、制作步骤） |
-| `demo/web/hif_session.py` | Web 工作台后端 Session 管理（SSE、配置、MuMu IPC / ADB 控制器切换与实时画面预览） |
-| `demo/web/static/hif_workbench.js` | 三职业配置器 + 多维度卡牌偏好过滤编辑器 |
+| `demo/web/hif_session.py` | Web 工作台后端 Session 管理（SSE、配置、MuMu IPC / ADB 控制器切换、`configs/` 配置库读写与实时画面预览） |
+| `demo/web/static/hif_workbench.js` | 三职业配置器 + 多维度卡牌偏好过滤编辑器 + PPO / SO-ISMCTS 后端引擎选择 |
+| `rust_sim/` | `gakumas_sim_rs` 原生 Rust 扩展（PyO3 + Rayon）：Maskable PPO 训练加速（约 16–20x）与 `RustISMCTSSearcher` SO-ISMCTS 树搜索加速（约 28–36x，全量适配感性与理性） |
+| `desktop_app/` & `demo/desktop_main.py` | Windows 原生桌面端启动器（`AutoGakumas.exe`，Edge WebView2 + 系统托盘 + 单实例互斥 + Win32 Job Object 零残留子进程） |
+| `demo/env_bootstrap.py` & `scripts/setup_env.ps1` | 一键自动环境检测与配置（含 `setup_env.bat`）、PyPI 镜像回退、预编译轮子安装及 `logs/`、`configs/` 目录解析 |
 | `gakumas_library.db` | SQLite 数据库（926 张卡牌、28 种饮料） |
 
 ---
@@ -80,6 +83,7 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 **功能：**
 
 - **输入与截屏模式切换** — 在 WebUI 中一键切换 **MuMu 原生宿主机 IPC**（默认，零 ADB、约 11 ms 截屏、支持自动探测本机 MuMu 实例与拟人化随机点击开关）和 **ADB** 模式
+- **PPO / SO-ISMCTS 后端引擎选择** — 在 H.I.F 工作台与系统设置中可手动选择 `auto`（Rust 优先自动回退）/ `rust` / `python`，并实时展示编译加速状态与上次搜索/训练耗时
 - **三职业选择器**（Sense / Logic / Anomaly），含 P-Idol 目录与能力值预览
 - **配置模式：**
   - `auto` — 通过当前控制器（MuMu IPC / ADB）自动扫描识别开局卡组/P道具
@@ -89,7 +93,8 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 - **HIF 回忆编辑器** — 4格回忆卡、被动词条、Wiki 预设组（除外眠気/追加使用数等）
 - **制作偏好面板** — 多维过滤器（类型/稀有度/强化/效果关键词/分配状态）；设置优先/避免/保留卡列表；禁用饮料ID
 - **实时画面预览** — 运行中通过 MuMu IPC（或 ADB）实时镜像屏幕
-- **库 JSON 导入/导出** — 保存并重载完整配置
+- **配置库一键保存与导入/导出（`configs/`）** — 点击「保存到配置库」直接保存至 `configs/` 子文件夹并在下拉框实时加载；桌面端原生文件对话框同样默认定位到 `configs/`
+- **环境检测与一键修复** — 在「系统设置」页查看 Python / 依赖包 / Rust 加速模块 / `logs/` 与 `configs/` 路径状态，并可一键自动检测/修复
 - **SSE 进度流** — 浏览器内逐步自动化日志实时推送
 
 ---
@@ -127,53 +132,113 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 - **5 张扇形手牌收束点击与重试**：外侧槽位点击自动向内收束（`13.5%–86.5%` 宽度），二次确认点击抬起后位置；若卡牌卡在 `選択中` 则自动补点重试，未确认打出时不误记消耗。
 - **步进反馈自愈**：若 `limit=1` 卡在设备上未真正触发而仍留在手中，自动回滚模拟器幻觉状态（`double_card_effect_cards`、`cards_used`、误进回合），并基于手牌变化对齐真实剩余回合数。
 
+### 自动返回主页与免费 AP 药水恢复
+- **大厅子界面自动返回**：开局若停留在任务（`ミッション`）等非培育大厅子页面，自动识别并点击左下角 `🏠`（`ホームへ戻る`）回到主页继续启动培育（培育局内过场动画受状态锁保护，不会误触）。
+- **仅使用免费体力药水恢复 AP**：遇到 `AP回復` 弹窗时仅自动选择免费的 `APドリンク`（`+` → `回復する` → `閉じる`），**严禁消耗宝石（`ジュエル`）**。
+
 ---
 
-## 环境要求
+## 环境要求与自动配置
 
-- Python 3.11
-- MuMu 模拟器 12 / MuMu 5 (NX)（**模拟器推荐配置：分辨率 `720×1600`、`DPI 320`，竖屏**）
+- **操作系统**：Windows 10 / 11（64 位）
+- **Python**：**CPython 3.12+**（推荐，首次运行可通过下方一键脚本自动安装与配置）
+- **OCR**：Windows 内置 **WinRT 日语 OCR（`ja`）**（无需安装 `tesseract`）。若系统尚未安装日语 OCR 语言包，请以管理员身份运行 PowerShell 执行：
+  ```powershell
+  Add-WindowsCapability -Online -Name "Language.OCR~~~ja-JP~0.0.1.0"
+  ```
+- **桌面端运行库**：Microsoft Edge WebView2 Runtime（Windows 10/11 通常已预装；缺失时一键脚本可自动安装）
+- **MuMu 模拟器 12 / MuMu 5 (NX)**（**模拟器推荐配置：分辨率 `720×1600`、`DPI 320`，竖屏**）
   - **MuMu 原生宿主机 IPC（默认）**：零 ADB 依赖，自动发现 `external_renderer_ipc.dll`（可关闭模拟器 ADB 调试）
-  - **ADB（备用可选）**：例如 `127.0.0.1:16384`
-- 模拟器中已安装 Gakumas
-- `gakumas_library.db`（已包含在仓库中）
+  - **ADB（备用可选）**：例如 `127.0.0.1:16384`（仅 `--controller-mode adb` 时需要 `adb`）
+- **可选（源码编译）**：Rust 1.80+ 与 MSVC 构建工具（仅在从源码编译 `AutoGakumas.exe` 或 `gakumas_sim_rs` 时需要；若 `wheels/` 下存在预编译 `.whl` 将直接自动安装）
+- 模拟器中已安装 Gakumas，且仓库包含只读数据库 `gakumas_library.db`
 
 > **模拟器推荐显示配置（`720×1600` / `DPI 320`）**
 > 本项目全部视觉识别区域（商店网格、卡图/饮料图标、选中角标、HUD P 点与扇形手牌点击坐标）均以 **竖屏 `720×1600` 分辨率、`DPI 320`** 为基准调校。请务必将该配置设为模拟器默认显示参数，以获得最佳 OCR 准确率与点击稳定性。
 
-```bash
-pip install -r demo/requirements.txt
+### 一键自动配置运行环境（推荐）
+
+直接双击根目录的 **`setup_env.bat`**，或在 PowerShell 中运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\setup_env.ps1
+
+# 仅检测当前环境状态 / 使用 Python 直接检查并自动修复：
+powershell -ExecutionPolicy Bypass -File .\scripts\setup_env.ps1 -CheckOnly
+python -m demo.env_bootstrap --setup
 ```
 
-同时需要将 `tesseract` 加入 PATH（仅在使用 `--controller-mode adb` 时需要 `adb`）。
+脚本会自动完成以下全部配置（日志写入 `logs/env_setup.log`）：
+1. 自动创建 `logs/` 与 `configs/` 专用子文件夹；
+2. 检测可用 Python 3.12+（若缺失则自动通过 `winget` 或 python.org 官方静默安装器进行用户级安装）；
+3. 若当前解释器尚未就绪，自动创建隔离的 `.venv` 虚拟环境；
+4. 安装 `demo/requirements.txt` 缺失依赖（官方源超时自动切换清华 TUNA / 阿里云 PyPI 镜像）；
+5. 自动安装 `wheels/` 下匹配的 `gakumas_sim_rs-*.whl` Rust 加速包（若无预编译包且本机有 `cargo` 则自动通过 `maturin` 编译安装）；
+6. 检测 Edge WebView2 Runtime 与 Windows WinRT 日语 OCR (`ja`) 状态。
 
 ---
 
-## 使用方法
+## 使用指南
 
-### 命令行（无界面）
+### 方式一：Windows 原生桌面端（`AutoGakumas.exe`，推荐）
+
+如需从源码构建 `AutoGakumas.exe`（并同步归档 Rust 预编译包至 `wheels/`）：
+
+```powershell
+# 构建 Rust 加速轮子 + Windows 原生桌面端 AutoGakumas.exe
+powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_portable.ps1
+
+# 可选：跳过 wheel 重编译，并打包独立绿色便携目录 -> dist\AutoGakumas-win64\
+powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_portable.ps1 -SkipWheel -BundlePortable
+```
+
+构建完成后直接双击 **`AutoGakumas.exe`** 即可启动：
+- **零黑框原生窗口**：内置 Edge WebView2 与系统托盘，退出时通过 Win32 Job Object 自动清理全部子进程（零残留）。
+- **启动自动配环境**：首次运行若缺少 Python 或依赖包，会在启动页实时展示进度并自动调用环境配置流程；也可通过 `AutoGakumas.exe --setup-env` 或 `AutoGakumas.exe --smoke-test` 在命令行完成环境配置与自检。
+- **桌面端快捷栏与托盘**：顶部桌面工具栏与右下角托盘菜单均提供一键 **导入/导出配置 JSON**、**打开配置目录（`configs/`）**、**打开日志目录（`logs/`）**、**打开截图目录** 与 **停止当前培育**。
+
+### 方式二：H.I.F Workbench Web UI（浏览器模式）
+
 ```bash
-# 默认：MuMu 原生宿主机 IPC 模式（零 ADB + 拟人化安全框随机点击）
+python -m demo.web.server --host 127.0.0.1 --port 8765 --open
+# 自动打开 http://127.0.0.1:8765 → H.I.F 培育台
+```
+
+1. 选择职业流派与 P 偶像，或直接从顶部下拉框加载 `configs/` 中的配置文件。
+2. 在「运行配置与启动」页确认控制模式（默认 `MuMu 原生宿主机 IPC`）、录入模式（推荐 `hybrid` 混合模式）以及 PPO / SO-ISMCTS 加速后端（默认 `auto`）。
+3. 点击「保存到配置库」可将当前方案一键保存至 `configs/`，下次启动自动加载或随时切换；点击「▶ 启动 H.I.F 自动化」开始全自动培育。
+
+### 方式三：命令行（无界面 CLI）
+
+```bash
+# 默认：MuMu 原生宿主机 IPC + Rust 优先 PPO/SO-ISMCTS（日志自动存入 logs/，档案存入 configs/）
 python -m demo.run_hif_local \
     --controller-mode mumu_ipc \
     --mumu-index 0 \
     --plan logic \
     --scenario hif_honsen \
-    --initial-library hif_config.json \
-    --csv-out hif_run.csv
+    --loadout-mode hybrid \
+    --ppo-backend auto \
+    --ismcts-backend auto \
+    --initial-library configs/hif_config_logic_163.json
 
 # 备用：ADB 模式
 python -m demo.run_hif_local \
     --controller-mode adb \
     --adb 127.0.0.1:16384 \
-    --plan sense
+    --plan sense \
+    --ppo-backend auto \
+    --ismcts-backend auto
 ```
 
-### Web UI
-```bash
-python -m demo.web.server --host 127.0.0.1 --port 8765 --open
-# 自动打开 http://127.0.0.1:8765 → H.I.F Workbench 标签
-```
+> 提示：CLI 传入不带目录的裸文件名时（如 `--initial-library hif_config_logic_163.json`、`--csv-out run.csv`、`--log-out run.log`、`--library-out lib.json`），会自动分别定位到 `configs/` 或 `logs/` 子文件夹。
+
+### 目录约定（运行日志与配置文件分离）
+
+| 目录 | 存放内容 | 自定义覆盖方式 |
+|---|---|---|
+| `logs/` | 桌面端/后端服务日志 `backend.log`、环境配置日志 `env_setup.log`、单局运行日志 `hif_run_*.log` 与逐步结构化记录 `hif_run_*.csv` | `--log-dir <路径>` 或环境变量 `AUTOGAKUMAS_LOGS_DIR` |
+| `configs/` | 导出的培育方案 `hif_config_*.json`、实机扫描档案 `produce_library_*.json`、自动持久化配置 `hif_autosave.json` / `app_settings.json` 与桌面窗口状态 `window.json` | `--configs-dir <路径>` 或环境变量 `AUTOGAKUMAS_CONFIGS_DIR` |
 
 ---
 
@@ -183,16 +248,15 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 python -m pytest demo/tests/ -q
 ```
 
-共 **458 项**离线单元与集成测试（排除真机 E2E）。
-
 ---
 
 ## 实测结果
 
-| 运行 | 模式 | 局数 | 第1局得分 | 第2局得分 |
-|------|------|------|-----------|-----------|
+| 运行 | 模式 | 局数 | 第1局得分 | 第2局得分 / 综合表现 |
+|------|------|------|-----------|----------------------|
 | live7 | ADB | 2/2 ✅ | — | +1,594,997 |
 | ipc_d25res（理性 #31） | MuMu 原生 IPC（零 ADB） | 2/2 ✅ | 1,523,392 | ~1,700,000+（终结前 1,244,330） |
+| ipc_ismcts_rs（理性 #163） | MuMu IPC + Rust PPO / SO-ISMCTS | 2/2 ✅ | W7 `bestVal=698,420` | 赛后 H.I.F 综合分 **3,408,264**（58/58 步 Rust 搜索均耗时 **11.12 ms**） |
 
 ---
 

@@ -16,12 +16,15 @@ import cv2
 from demo.agent.local_agent import LocalHybridDecisionAgent
 from demo.core.db import GakumasDB
 from demo.core.hif_catalog import ProducePreferences
+from demo.env_bootstrap import get_configs_dir, get_logs_dir
 from demo.maa_bridge.adb_controller import AdbConfig, AdbController
 from demo.maa_bridge.mumu_ipc_controller import MuMuIpcConfig, MuMuIpcController
 from demo.maa_bridge.runner import GakumasRunner, StepResult
 from demo.sim.live_battle_planner import (
     LiveBattlePlannerConfig,
+    VALID_ISMCTS_BACKENDS,
     VALID_PPO_BACKENDS,
+    normalize_ismcts_backend,
     normalize_ppo_backend,
 )
 from demo.vision.loadout_scanner import HifLoadoutScanner
@@ -32,6 +35,49 @@ def _parse_host_port(addr: str) -> tuple[str, int]:
         host, port_str = addr.rsplit(":", 1)
         return host.strip(), int(port_str.strip())
     return addr.strip(), 5555
+
+
+def _resolve_output_path(raw: Optional[str], default_dir: Path, default_name: str) -> str:
+    """Resolve an output path, placing bare filenames inside `default_dir`."""
+    default_dir.mkdir(parents=True, exist_ok=True)
+    cleaned = str(raw or "").strip()
+    if not cleaned:
+        return str((default_dir / default_name).resolve())
+    p = Path(cleaned)
+    if not p.is_absolute() and p.parent == Path("."):
+        return str((default_dir / p.name).resolve())
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return str(p)
+
+
+def close_runner_outputs(runner: Any) -> None:
+    """Safely detach and close any per-run log handler and CSV file handle attached to `runner`."""
+    run_log_handler = getattr(runner, "_run_log_handler", None)
+    if run_log_handler is not None:
+        try:
+            logging.getLogger().removeHandler(run_log_handler)
+        except Exception:
+            pass
+        try:
+            run_log_handler.flush()
+            run_log_handler.close()
+        except Exception:
+            pass
+        try:
+            runner._run_log_handler = None
+        except Exception:
+            pass
+
+    csv_fh = getattr(runner, "_csv_file_handle", None)
+    if csv_fh is not None:
+        try:
+            csv_fh.close()
+        except Exception:
+            pass
+        try:
+            runner._csv_file_handle = None
+        except Exception:
+            pass
 
 
 def build_local_hif_runner(
@@ -49,6 +95,7 @@ def build_local_hif_runner(
     loadout_mode: str = "auto",  # 'auto' | 'manual' | 'hybrid'
     ppo_episodes: int = 2000,
     ppo_backend: str = "auto",  # 'auto' | 'rust' | 'python'
+    ismcts_backend: str = "auto",  # 'auto' | 'rust' | 'python'
     ismcts_sims: int = 64,
     async_pretrain_after_shop: bool = True,
     initial_library: Optional[str] = None,
@@ -58,6 +105,7 @@ def build_local_hif_runner(
     checkpoint_path: Optional[str] = None,
     debug_dir: Optional[str] = None,
     csv_out: Optional[str] = None,
+    log_out: Optional[str] = None,
     on_step_callback: Optional[Callable[[StepResult], None]] = None,
     on_frame_callback: Optional[Callable[[Any], None]] = None,
 ) -> GakumasRunner:
@@ -105,8 +153,14 @@ def build_local_hif_runner(
     seed_data: Optional[Dict[str, Any]] = None
     if initial_loadout_dict and isinstance(initial_loadout_dict, dict):
         seed_data = dict(initial_loadout_dict)
-    elif initial_library and Path(initial_library).exists():
-        seed_data = json.loads(Path(initial_library).read_text(encoding="utf-8"))
+    elif initial_library:
+        init_path = Path(initial_library)
+        if not init_path.exists() and not init_path.is_absolute() and init_path.parent == Path("."):
+            cfg_cand = get_configs_dir(create=False) / init_path.name
+            if cfg_cand.is_file():
+                init_path = cfg_cand
+        if init_path.exists():
+            seed_data = json.loads(init_path.read_text(encoding="utf-8"))
 
     mode_l = (loadout_mode or "auto").strip().lower()
     if mode_l not in ("auto", "manual", "hybrid"):
@@ -135,6 +189,7 @@ def build_local_hif_runner(
         planner_cfg=LiveBattlePlannerConfig(
             ppo_episodes=ppo_episodes,
             ppo_backend=normalize_ppo_backend(ppo_backend),
+            ismcts_backend=normalize_ismcts_backend(ismcts_backend),
             ismcts_simulations=ismcts_sims,
             async_pretrain_after_shop=bool(async_pretrain_after_shop),
         ),
@@ -158,6 +213,25 @@ def build_local_hif_runner(
         return frame
 
     controller.screencap = _capture_tracking_screencap  # type: ignore[method-assign]
+
+    run_log_handler: Optional[logging.FileHandler] = None
+    if log_out:
+        log_path = Path(log_out)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        run_log_handler = logging.FileHandler(str(log_path), mode="a", encoding="utf-8")
+        run_log_handler.setLevel(logging.INFO)
+        run_log_handler.setFormatter(
+            logging.Formatter(
+                fmt="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+                datefmt="%Y-%m-%d %H:%M:%S",
+            )
+        )
+        root_logger = logging.getLogger()
+        if root_logger.level == logging.NOTSET or root_logger.level > logging.INFO:
+            root_logger.setLevel(logging.INFO)
+        root_logger.addHandler(run_log_handler)
+
+    step_logger = logging.getLogger("demo.run_hif_local")
 
     csv_fh = None
     csv_writer = None
@@ -212,14 +286,16 @@ def build_local_hif_runner(
             if obs is not None and obs.scene_type in ("skip", "popup") and obs.score > 0 and obs.week_activity
             else ""
         )
-        print(
+        step_line = (
             f"[Step {res.step_idx:03d}] scene={res.scene_type} W{obs.week if obs else '?'} "
             f"HP={obs.stamina if obs else '?'}/{obs.max_stamina if obs else '?'} "
             f"T={obs.turn if obs else '?'}/rem={obs.turns_remaining if obs else '?'} "
             f"S={obs.score if obs else 0} | {act.description if act else 'WAIT'} | "
-            f"{dec.reason if dec else ''}{wk_note}",
-            flush=True,
+            f"{dec.reason if dec else ''}{wk_note}"
         )
+        print(step_line, flush=True)
+        if run_log_handler is not None:
+            step_logger.info("%s", step_line)
         if csv_writer is not None and csv_fh is not None:
             buffs = (obs.buffs or {}) if obs is not None else {}
             stats = (obs.idol_stats or {}) if obs is not None else {}
@@ -344,6 +420,7 @@ def build_local_hif_runner(
         on_step_completed=_on_step,
     )
     runner._csv_file_handle = csv_fh
+    runner._run_log_handler = run_log_handler
     if hasattr(runner.scene_routing_reco, "set_banned_drink_ids"):
         runner.scene_routing_reco.set_banned_drink_ids(prefs_obj.banned_drink_ids)
 
@@ -425,14 +502,21 @@ def main(argv: Optional[list[str]] = None) -> int:
         choices=VALID_PPO_BACKENDS,
         help="PPO training engine: auto (Rust preferred w/ Python fallback), rust (forced Rust), or python (pure NumPy)",
     )
+    parser.add_argument(
+        "--ismcts-backend",
+        default="auto",
+        choices=VALID_ISMCTS_BACKENDS,
+        help="SO-ISMCTS search engine: auto (Rust preferred w/ Python fallback), rust (forced Rust), or python (pure Python)",
+    )
     parser.add_argument("--ismcts-sims", type=int, default=64, help="SO-ISMCTS simulations per battle decision")
     parser.add_argument("--no-async-pretrain", action="store_true", help="Disable post-shop background subprocess PPO pretraining")
     parser.add_argument("--initial-library", default=None, help="Optional initial produce library or Web config JSON")
     parser.add_argument("--loadout-mode", default="auto", choices=("auto", "hybrid", "manual"), help="Loadout capture mode (auto/hybrid/manual)")
-    parser.add_argument("--library-out", default=None, help="Optional JSON output path for scanned produce library")
+    parser.add_argument("--library-out", default=None, help="Optional JSON output path for scanned produce library (defaults to configs/produce_library_*.json)")
     parser.add_argument("--checkpoint", default=None, help="Optional runner checkpoint JSON path")
     parser.add_argument("--debug-dir", default=None, help="Optional directory to dump battle turn screenshots")
-    parser.add_argument("--csv-out", default=None, help="Optional CSV output path for per-step structured execution log (UTF-8-BOM)")
+    parser.add_argument("--csv-out", default=None, help="Optional CSV output path for per-step structured execution log (defaults to logs/hif_run_*.csv)")
+    parser.add_argument("--log-out", default=None, help="Optional text log output path (defaults to logs/hif_run_*.log)")
     parser.add_argument("--no-stop-home", action="store_true", help="Do not auto-stop upon returning to Home")
     args = parser.parse_args(argv)
 
@@ -440,6 +524,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
+
+    ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+    logs_dir = get_logs_dir(create=True)
+    configs_dir = get_configs_dir(create=True)
+    resolved_csv_out = _resolve_output_path(args.csv_out, logs_dir, f"hif_run_{args.plan}_{ts_tag}.csv")
+    resolved_log_out = _resolve_output_path(args.log_out, logs_dir, f"hif_run_{args.plan}_{ts_tag}.log")
+    resolved_library_out = _resolve_output_path(args.library_out, configs_dir, f"produce_library_{args.plan}_{ts_tag}.json")
 
     runner = build_local_hif_runner(
         controller_mode=args.controller_mode,
@@ -454,13 +545,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         loadout_mode=args.loadout_mode,
         ppo_episodes=args.ppo_episodes,
         ppo_backend=args.ppo_backend,
+        ismcts_backend=args.ismcts_backend,
         ismcts_sims=args.ismcts_sims,
         async_pretrain_after_shop=(not args.no_async_pretrain),
         initial_library=args.initial_library,
-        library_out=args.library_out,
+        library_out=resolved_library_out,
         checkpoint_path=args.checkpoint,
         debug_dir=args.debug_dir,
-        csv_out=args.csv_out,
+        csv_out=resolved_csv_out,
+        log_out=resolved_log_out,
     )
     try:
         results = runner.run_loop(
@@ -472,8 +565,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
     finally:
         runner.stop()
-        if getattr(runner, "_csv_file_handle", None) is not None:
-            runner._csv_file_handle.close()
+        close_runner_outputs(runner)
         if hasattr(runner.agent, "close"):
             runner.agent.close()
         if runner.loadout_scanner is not None and hasattr(runner.loadout_scanner, "close"):

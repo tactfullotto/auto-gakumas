@@ -2,6 +2,7 @@
 
 pub mod env;
 pub mod ir;
+pub mod ismcts;
 pub mod math;
 pub mod ppo;
 pub mod sim;
@@ -15,8 +16,10 @@ mod py_bindings {
     use pyo3::types::{PyDict, PyList};
 
     use crate::env::RustBattleEnvCore;
-    use crate::ir::{CompiledIR, TurnSpecIR};
+    use crate::ir::{CompiledIR, ISMCTSConfigIR, SimStateSnapshotIR, TurnSpecIR};
+    use crate::ismcts::ISMCTSSearcherCore;
     use crate::ppo::{train_ppo, MaskablePPOConfig, PolicyValueNet, PolicyValueWeights};
+    use crate::sim::{BattleSim, SimAction};
 
     fn weights_to_pydict<'py>(
         py: Python<'py>,
@@ -237,6 +240,185 @@ mod py_bindings {
         fn get_state_json(&self) -> PyResult<String> {
             self.inner.state_json().map_err(PyValueError::new_err)
         }
+
+        fn load_state_snapshot(&mut self, snapshot_json: &str) -> PyResult<(Vec<f64>, Vec<bool>)> {
+            let snap =
+                SimStateSnapshotIR::from_json_str(snapshot_json).map_err(PyValueError::new_err)?;
+            self.inner
+                .load_state_snapshot(&snap)
+                .map_err(PyValueError::new_err)?;
+            Ok((self.inner.last_obs.clone(), self.inner.last_mask.clone()))
+        }
+
+        fn determinize(&mut self, seed: i64) -> (Vec<f64>, Vec<bool>) {
+            self.inner.determinize_in_place(seed);
+            (self.inner.last_obs.clone(), self.inner.last_mask.clone())
+        }
+    }
+
+    fn parse_sim_action_tuple(kind: &str, idx: usize) -> Result<SimAction, String> {
+        match kind {
+            "card" => Ok(SimAction::Card(idx)),
+            "drink" => Ok(SimAction::Drink(idx)),
+            "end_turn" => Ok(SimAction::EndTurn),
+            other => Err(format!(
+                "Invalid step kind '{other}' (expected 'card', 'drink', or 'end_turn')"
+            )),
+        }
+    }
+
+    fn pydict_to_net(
+        dict: &Bound<'_, PyDict>,
+        obs_dim: usize,
+        num_actions: usize,
+    ) -> PyResult<PolicyValueNet> {
+        let b1 = extract_vec_f64(dict, "b1")?;
+        let hidden_dim = b1.len();
+        if hidden_dim == 0 {
+            return Err(PyValueError::new_err("b1 cannot be empty"));
+        }
+        let weights = pydict_to_weights(dict, obs_dim, num_actions, hidden_dim)?;
+        PolicyValueNet::from_weights(weights).map_err(PyValueError::new_err)
+    }
+
+    /// Online Single-Observer Determinized ISMCTS searcher backed by Rust `BattleSim` & `PolicyValueNet`.
+    #[pyclass]
+    struct RustISMCTSSearcher {
+        inner: ISMCTSSearcherCore,
+    }
+
+    #[pymethods]
+    impl RustISMCTSSearcher {
+        #[new]
+        #[pyo3(signature = (ir_json, weights_dict=None))]
+        fn new(ir_json: &str, weights_dict: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+            let compiled = CompiledIR::from_json_str(ir_json).map_err(PyValueError::new_err)?;
+            let obs_dim = compiled.features.obs_dim;
+            let num_actions = compiled.codec.num_actions;
+            let net = match weights_dict {
+                Some(d) => Some(pydict_to_net(d, obs_dim, num_actions)?),
+                None => None,
+            };
+            Ok(Self {
+                inner: ISMCTSSearcherCore::new(Arc::new(compiled), net),
+            })
+        }
+
+        #[pyo3(signature = (weights_dict=None))]
+        fn set_weights(&mut self, weights_dict: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+            let obs_dim = self.inner.ir.features.obs_dim;
+            let num_actions = self.inner.ir.codec.num_actions;
+            let net = match weights_dict {
+                Some(d) => Some(pydict_to_net(d, obs_dim, num_actions)?),
+                None => None,
+            };
+            self.inner.set_net(net);
+            Ok(())
+        }
+
+        #[pyo3(signature = (snapshot_json, ismcts_cfg_json, seed, allowed_root_actions=None))]
+        fn select_action<'py>(
+            &self,
+            py: Python<'py>,
+            snapshot_json: &str,
+            ismcts_cfg_json: &str,
+            seed: i64,
+            allowed_root_actions: Option<Vec<usize>>,
+        ) -> PyResult<(usize, Bound<'py, PyDict>)> {
+            let (best_action, stats) = py
+                .allow_threads(|| {
+                    let snap = SimStateSnapshotIR::from_json_str(snapshot_json)?;
+                    let cfg = ISMCTSConfigIR::from_json_str(ismcts_cfg_json)?;
+                    let mut sim = BattleSim::from_state_snapshot(Arc::clone(&self.inner.ir), &snap)?;
+                    self.inner.select_action(
+                        &mut sim,
+                        &cfg,
+                        seed,
+                        allowed_root_actions.as_deref(),
+                    )
+                })
+                .map_err(PyValueError::new_err)?;
+
+            let d = PyDict::new(py);
+            d.set_item("best_q_score", stats.best_q_score)?;
+            d.set_item("visits", stats.visits)?;
+            d.set_item("top_actions", stats.top_actions)?;
+            d.set_item("elapsed_ms", stats.elapsed_ms)?;
+            if let Some(fp) = stats.fast_path {
+                d.set_item("fast_path", fp)?;
+            }
+            if stats.skipped_search {
+                d.set_item("skipped_search", true)?;
+            }
+            Ok((best_action, d))
+        }
+
+        #[pyo3(signature = (snapshot_json, ismcts_cfg_json, allowed_root_actions=None))]
+        fn inspect_root_and_priors<'py>(
+            &self,
+            py: Python<'py>,
+            snapshot_json: &str,
+            ismcts_cfg_json: &str,
+            allowed_root_actions: Option<Vec<usize>>,
+        ) -> PyResult<Bound<'py, PyDict>> {
+            let res = py
+                .allow_threads(|| {
+                    let snap = SimStateSnapshotIR::from_json_str(snapshot_json)?;
+                    let cfg = ISMCTSConfigIR::from_json_str(ismcts_cfg_json)?;
+                    let mut sim = BattleSim::from_state_snapshot(Arc::clone(&self.inner.ir), &snap)?;
+                    self.inner
+                        .inspect_root_and_priors(&mut sim, &cfg, allowed_root_actions.as_deref())
+                })
+                .map_err(PyValueError::new_err)?;
+
+            let d = PyDict::new(py);
+            d.set_item("root_legal", res.root_legal)?;
+            d.set_item("fast_path", res.fast_path)?;
+            d.set_item("fast_path_action", res.fast_path_action)?;
+            d.set_item("priors", res.priors)?;
+            d.set_item("value", res.value)?;
+            d.set_item("root_action_bonus", res.root_action_bonus)?;
+            Ok(d)
+        }
+
+        #[pyo3(signature = (snapshot_json, ismcts_cfg_json, candidate_steps, baseline_step, num_dets, seed))]
+        fn evaluate_action_pairs(
+            &self,
+            py: Python<'_>,
+            snapshot_json: &str,
+            ismcts_cfg_json: &str,
+            candidate_steps: Vec<(String, usize)>,
+            baseline_step: Option<(String, usize)>,
+            num_dets: usize,
+            seed: i64,
+        ) -> PyResult<(Vec<f64>, Vec<f64>)> {
+            let parsed_cands: Vec<SimAction> = candidate_steps
+                .iter()
+                .map(|(k, idx)| parse_sim_action_tuple(k, *idx))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(PyValueError::new_err)?;
+            let parsed_base: Option<SimAction> = match baseline_step {
+                Some((ref k, idx)) => {
+                    Some(parse_sim_action_tuple(k, idx).map_err(PyValueError::new_err)?)
+                }
+                None => None,
+            };
+
+            py.allow_threads(|| {
+                let snap = SimStateSnapshotIR::from_json_str(snapshot_json)?;
+                let cfg = ISMCTSConfigIR::from_json_str(ismcts_cfg_json)?;
+                let sim = BattleSim::from_state_snapshot(Arc::clone(&self.inner.ir), &snap)?;
+                self.inner.evaluate_action_pairs(
+                    &sim,
+                    &cfg,
+                    &parsed_cands,
+                    parsed_base,
+                    num_dets,
+                    seed,
+                )
+            })
+            .map_err(PyValueError::new_err)
+        }
     }
 
     /// Exact PPO forward/backward parity debugging hook.
@@ -311,6 +493,7 @@ mod py_bindings {
         m.add_function(wrap_pyfunction!(train_ppo_from_ir, m)?)?;
         m.add_function(wrap_pyfunction!(ppo_forward_backward_debug, m)?)?;
         m.add_class::<RustBattleEnv>()?;
+        m.add_class::<RustISMCTSSearcher>()?;
         Ok(())
     }
 }

@@ -1,5 +1,7 @@
 //! IR Contract v1 (`IR_VERSION = 1`) serde types matching `demo/sim/rust_ir.py`.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ppo::MaskablePPOConfig;
@@ -413,6 +415,39 @@ impl BuffKey {
                 | BuffKey::Motivation
                 | BuffKey::FullPowerCharge
         )
+    }
+
+    #[inline]
+    pub fn from_name(name: &str) -> Option<BuffKey> {
+        match name {
+            "goodImpressionTurns" => Some(BuffKey::GoodImpressionTurns),
+            "motivation" => Some(BuffKey::Motivation),
+            "halfCostTurns" => Some(BuffKey::HalfCostTurns),
+            "doubleCostTurns" => Some(BuffKey::DoubleCostTurns),
+            "doubleBuffCostTurns" => Some(BuffKey::DoubleBuffCostTurns),
+            "nullifyDebuff" => Some(BuffKey::NullifyDebuff),
+            "nullifyGenkiTurns" => Some(BuffKey::NullifyGenkiTurns),
+            "noActiveTurns" => Some(BuffKey::NoActiveTurns),
+            "noMentalTurns" => Some(BuffKey::NoMentalTurns),
+            "noGoodConditionTurnsTurns" => Some(BuffKey::NoGoodConditionTurnsTurns),
+            "noConcentrationTurns" => Some(BuffKey::NoConcentrationTurns),
+            "noGoodImpressionTurnsTurns" => Some(BuffKey::NoGoodImpressionTurnsTurns),
+            "noMotivationTurns" => Some(BuffKey::NoMotivationTurns),
+            "uneaseTurns" => Some(BuffKey::UneaseTurns),
+            "lockStanceTurns" => Some(BuffKey::LockStanceTurns),
+            "noCardUseTurns" => Some(BuffKey::NoCardUseTurns),
+            "goodConditionTurns" => Some(BuffKey::GoodConditionTurns),
+            "perfectConditionTurns" => Some(BuffKey::PerfectConditionTurns),
+            "poorConditionTurns" => Some(BuffKey::PoorConditionTurns),
+            "concentration" => Some(BuffKey::Concentration),
+            "nullifyCostCards" => Some(BuffKey::NullifyCostCards),
+            "nullifyCostActiveCards" => Some(BuffKey::NullifyCostActiveCards),
+            "prideTurns" => Some(BuffKey::PrideTurns),
+            "costReduction" => Some(BuffKey::CostReduction),
+            "costIncrease" => Some(BuffKey::CostIncrease),
+            "fullPowerCharge" => Some(BuffKey::FullPowerCharge),
+            _ => None,
+        }
     }
 
     #[inline]
@@ -990,6 +1025,10 @@ pub struct CardIR {
     #[serde(default)]
     pub tags: CardTagsIR,
     #[serde(default)]
+    pub has_next_turn_draw_trigger: bool,
+    #[serde(default)]
+    pub is_daydream_genki_tick: bool,
+    #[serde(default)]
     pub play_conditions: Vec<ExprIR>,
     #[serde(default)]
     pub action_blocks: Vec<BlockIR>,
@@ -1167,5 +1206,263 @@ impl CompiledIR {
             ));
         }
         Ok(parsed)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Mid-Battle State Snapshot IR & SO-ISMCTS Config IR (Stage 1)
+// ---------------------------------------------------------------------------
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_one() -> f64 {
+    1.0
+}
+
+fn default_neg_100k() -> i64 {
+    -100_000
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CardInstanceSnapshotIR {
+    pub uid: i64,
+    pub def_id: usize,
+    #[serde(default)]
+    pub growth: HashMap<String, f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ActiveTriggerSnapshotIR {
+    pub owner_uid: i64,
+    pub counter_key: i64,
+    #[serde(default)]
+    pub p_item_id: Option<i32>,
+    pub phase: Phase,
+    #[serde(default)]
+    pub limit: Option<i32>,
+    #[serde(default)]
+    pub ttl: Option<i32>,
+    #[serde(default)]
+    pub delay: Option<i32>,
+    #[serde(default)]
+    pub group: i32,
+    #[serde(default)]
+    pub triggers_count: i32,
+    #[serde(default)]
+    pub is_passive_card_effect: bool,
+    #[serde(default)]
+    pub is_card_reservation: bool,
+    #[serde(default)]
+    pub grants_double_card_effect: bool,
+    #[serde(default)]
+    pub counts_in_dsl_rem_obs: bool,
+    #[serde(default)]
+    pub is_hardcoded_p_item_priority: bool,
+    pub block: BlockIR,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SimStateSnapshotIR {
+    // Scalars
+    pub turn: i32,
+    pub turns_elapsed: i32,
+    pub turns_remaining: i32,
+    pub card_uses_remaining: i32,
+    pub stamina: i64,
+    pub max_stamina: i64,
+    pub genki: i64,
+    pub score: i64,
+    #[serde(default)]
+    pub consumed_genki: i64,
+    #[serde(default)]
+    pub consumed_stamina: i64,
+    #[serde(default)]
+    pub consumed_good_impression_turns: i64,
+    #[serde(default)]
+    pub extra_turns_granted: i32,
+
+    // Buffs
+    #[serde(default)]
+    pub buffs: HashMap<String, i64>,
+    #[serde(default)]
+    pub fresh_turn_stat_buffs: Vec<String>,
+    #[serde(default = "default_true")]
+    pub in_unfresh_phase: bool,
+
+    // Permanent buffs & multipliers
+    #[serde(default)]
+    pub perm_gi_effect_buff: f64,
+    #[serde(default)]
+    pub perm_score_buff: f64,
+    #[serde(default = "default_one")]
+    pub concentration_multiplier: f64,
+    #[serde(default = "default_one")]
+    pub good_condition_multiplier: f64,
+    #[serde(default = "default_one")]
+    pub motivation_multiplier: f64,
+    #[serde(default)]
+    pub perm_conc_effect_buff: f64,
+    #[serde(default)]
+    pub perm_gc_gain_buff: f64,
+    #[serde(default)]
+    pub perm_conc_gain_buff: f64,
+
+    // All 12 timed buff lists
+    #[serde(default)]
+    pub timed_gi_effect_buffs: Vec<(f64, i32, bool)>,
+    #[serde(default)]
+    pub timed_gi_gain_buffs: Vec<(f64, i32, bool)>,
+    #[serde(default)]
+    pub timed_score_buffs: Vec<(f64, i32, bool)>,
+    #[serde(default)]
+    pub timed_extra_gi_eot: Vec<(i64, i32, bool)>,
+    #[serde(default)]
+    pub timed_conc_effect_buffs: Vec<(f64, i32, bool)>,
+    #[serde(default)]
+    pub timed_gc_gain_buffs: Vec<(f64, i32, bool)>,
+    #[serde(default)]
+    pub timed_gc_addition_buffs: Vec<(i64, i32, bool)>,
+    #[serde(default)]
+    pub timed_conc_gain_buffs: Vec<(f64, i32, bool)>,
+    #[serde(default)]
+    pub timed_conc_addition_buffs: Vec<(i64, i32, bool)>,
+    #[serde(default)]
+    pub timed_mot_addition_buffs: Vec<(i64, i32, bool)>,
+    #[serde(default)]
+    pub timed_mot_gain_buffs: Vec<(f64, i32, bool)>,
+    #[serde(default)]
+    pub timed_score_debuffs: Vec<(f64, i32, bool)>,
+
+    // Metamorphosis
+    #[serde(default)]
+    pub metamorphosis: String,
+
+    // 6 deltas
+    #[serde(default)]
+    pub good_condition_turns_delta: i64,
+    #[serde(default)]
+    pub concentration_delta: i64,
+    #[serde(default)]
+    pub good_impression_turns_delta: i64,
+    #[serde(default)]
+    pub motivation_delta: i64,
+    #[serde(default)]
+    pub genki_delta: i64,
+    #[serde(default)]
+    pub stamina_delta: i64,
+
+    // Usage, P-items, memory flags, counters
+    #[serde(default)]
+    pub double_card_effect_cards: i32,
+    #[serde(default)]
+    pub turn_cards_used: i32,
+    #[serde(default)]
+    pub cards_used: i32,
+    #[serde(default)]
+    pub active_cards_used: i32,
+    #[serde(default)]
+    pub p_item_trigger_counts: HashMap<i32, i32>,
+    #[serde(default)]
+    pub p_item_max_triggers: HashMap<i32, Option<i32>>,
+    #[serde(default)]
+    pub p_item_milestones_fired: Vec<(i32, i32)>,
+    #[serde(default)]
+    pub memory_extra_used_uids: Vec<i64>,
+    #[serde(default)]
+    pub memory_exile_used_uids: Vec<i64>,
+    #[serde(default)]
+    pub memory_extra_used_base_ids: Vec<i32>,
+    #[serde(default)]
+    pub memory_extra_use_counts: HashMap<i32, i32>,
+    #[serde(default)]
+    pub memory_exile_used_base_ids: Vec<i32>,
+    #[serde(default)]
+    pub card_effect_counters: HashMap<i64, i64>,
+    #[serde(default)]
+    pub card_turn_counters: HashMap<i64, i64>,
+    #[serde(default = "default_neg_100k")]
+    pub next_counter_key: i64,
+    #[serde(default)]
+    pub has_any_motivation_card: bool,
+
+    // Zones & schedule
+    pub instances: Vec<CardInstanceSnapshotIR>,
+    pub hand: Vec<i64>,
+    pub draw_pile: Vec<i64>,
+    #[serde(default)]
+    pub pinned_top_deck_count: usize,
+    pub discard_pile: Vec<i64>,
+    pub exhaust_pile: Vec<i64>,
+    #[serde(default)]
+    pub used_card: Option<i64>,
+    #[serde(default)]
+    pub last_used_card: Option<i64>,
+    #[serde(default)]
+    pub moved_card: Option<i64>,
+    pub available_drinks: Vec<usize>,
+    #[serde(default)]
+    pub triggers: Vec<ActiveTriggerSnapshotIR>,
+    #[serde(default)]
+    pub reshuffle_count: i32,
+    pub turn_schedule: Vec<TurnSpecIR>,
+    #[serde(default)]
+    pub extra_card_defs: Vec<CardIR>,
+}
+
+impl SimStateSnapshotIR {
+    pub fn from_json_str(json_str: &str) -> Result<Self, String> {
+        serde_json::from_str(json_str)
+            .map_err(|e| format!("Failed to parse SimStateSnapshotIR JSON: {e}"))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ISMCTSConfigIR {
+    pub num_simulations: usize,
+    pub c_puct: f64,
+    pub value_weight: f64,
+    pub rollout_depth: usize,
+    pub rollout_temperature: f64,
+    pub score_scale: f64,
+    pub max_steps_per_rollout: usize,
+    pub prune_dominated_free_actions: bool,
+    pub free_action_prior_floor: f64,
+    pub memory_exile_prior_floor: f64,
+    pub early_trouble_exile_max_turn: i32,
+    pub early_trouble_exile_prior_floor: f64,
+    pub early_trouble_exile_prior_mult: f64,
+    pub early_trouble_exile_q_bonus: f64,
+    pub kimegao_combo_prior_floor: f64,
+}
+
+impl Default for ISMCTSConfigIR {
+    fn default() -> Self {
+        Self {
+            num_simulations: 64,
+            c_puct: 1.25,
+            value_weight: 0.35,
+            rollout_depth: 0,
+            rollout_temperature: 0.0,
+            score_scale: 1_000_000.0,
+            max_steps_per_rollout: 200,
+            prune_dominated_free_actions: true,
+            free_action_prior_floor: 0.40,
+            memory_exile_prior_floor: 0.22,
+            early_trouble_exile_max_turn: 5,
+            early_trouble_exile_prior_floor: 0.34,
+            early_trouble_exile_prior_mult: 1.6,
+            early_trouble_exile_q_bonus: 0.03,
+            kimegao_combo_prior_floor: 0.45,
+        }
+    }
+}
+
+impl ISMCTSConfigIR {
+    pub fn from_json_str(json_str: &str) -> Result<Self, String> {
+        serde_json::from_str(json_str)
+            .map_err(|e| format!("Failed to parse ISMCTSConfigIR JSON: {e}"))
     }
 }
