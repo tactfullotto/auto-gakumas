@@ -800,16 +800,22 @@ fn prepare_self_unlocked_for_uninstall(
         return Ok(None);
     }
 
-    let temp_exe = std::env::temp_dir().join(format!(
-        "AutoGakumas-Uninstall-{}.exe",
-        std::process::id()
-    ));
+    let temp_name = format!("AutoGakumas-Uninstall-{}.exe", std::process::id());
+    let temp_exe = std::env::temp_dir().join(&temp_name);
 
-    // Same-volume atomic rename unlocks <target_dir>\Uninstall.exe immediately so even --silent
-    // runs synchronously in-process and removes <target_dir> completely before returning!
-    if fs::rename(current_exe, &temp_exe).is_ok() {
-        let _ = std::env::set_current_dir(std::env::temp_dir());
-        return Ok(Some(temp_exe));
+    // Try same-volume atomic rename first (%TEMP%, then target_dir's parent for non-C: drives like D:\)
+    // so <target_dir>\Uninstall.exe is unlocked immediately and --silent finishes synchronously.
+    let mut rename_candidates = vec![temp_exe.clone()];
+    if let Some(parent) = target_dir.parent() {
+        if !parent.as_os_str().is_empty() && parent != target_dir {
+            rename_candidates.push(parent.join(&temp_name));
+        }
+    }
+    for cand in &rename_candidates {
+        if !is_path_inside_dir(cand, target_dir) && fs::rename(current_exe, cand).is_ok() {
+            let _ = std::env::set_current_dir(std::env::temp_dir());
+            return Ok(Some(cand.clone()));
+        }
     }
 
     // Cross-volume fallback (e.g., target_dir on D:\ and %TEMP% on C:\): copy & spawn relocated child
