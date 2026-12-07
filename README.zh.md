@@ -187,8 +187,8 @@ python -m demo.env_bootstrap --setup
 - 卸载时通过系统「应用和功能」或安装目录内 `Uninstall.exe` 卸载，**默认保留您的 `configs/` 配置与 `logs/` 日志**（勾选「同时删除个人配置与运行日志」或传入 `--purge-user-data` 才会一并清理）。
 - 支持静默安装/卸载参数（适合自动化部署）：
   ```powershell
-  .\dist\AutoGakumas-Setup-0.1.0-x64.exe --silent --dir "D:\AutoGakumas"
-  "D:\AutoGakumas\Uninstall.exe" --uninstall --silent
+  .\dist\AutoGakumas-Setup-0.1.0-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
+  "D:\AutoGakumas\Uninstall.exe" --uninstall --silent | Out-Null
   ```
 
 **从源码一键打包 Windows 安装包 / 桌面端**：

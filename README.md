@@ -187,8 +187,8 @@ The bootstrapper automatically (logging to `logs/env_setup.log`):
 - Uninstalling via "Apps & Features" or `Uninstall.exe` **preserves your `configs/` and `logs/` by default** (pass `--purge-user-data` or check the purge box in the GUI to remove them too).
 - Supports unattended silent CLI flags:
   ```powershell
-  .\dist\AutoGakumas-Setup-0.1.0-x64.exe --silent --dir "D:\AutoGakumas"
-  "D:\AutoGakumas\Uninstall.exe" --uninstall --silent
+  .\dist\AutoGakumas-Setup-0.1.0-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
+  "D:\AutoGakumas\Uninstall.exe" --uninstall --silent | Out-Null
   ```
 
 **Building the Windows Installer / Desktop App from source**:

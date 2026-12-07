@@ -187,8 +187,8 @@ python -m demo.env_bootstrap --setup
 - `Uninstall.exe` または「アプリと機能」からのアンインストール時は**既定で `configs/` と `logs/` を保持**します（完全削除したい場合は `--purge-user-data` または GUI のチェックボックスを選択）。
 - サイレント実行オプションにも対応：
   ```powershell
-  .\dist\AutoGakumas-Setup-0.1.0-x64.exe --silent --dir "D:\AutoGakumas"
-  "D:\AutoGakumas\Uninstall.exe" --uninstall --silent
+  .\dist\AutoGakumas-Setup-0.1.0-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
+  "D:\AutoGakumas\Uninstall.exe" --uninstall --silent | Out-Null
   ```
 
 **ソースから Windows インストーラー／アプリをビルドする場合**：

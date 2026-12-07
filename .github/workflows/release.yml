@@ -89,9 +89,15 @@ jobs:
           $verifyDir = Join-Path $env:RUNNER_TEMP "ag_verify_install"
           $installReport = Join-Path $env:RUNNER_TEMP "install_report.json"
 
-          & $exePath --silent --dir $verifyDir --no-shortcuts --no-registry --report-out $installReport
-          if ($LASTEXITCODE -ne 0) {
-            throw "Silent install failed with exit code $LASTEXITCODE"
+          $instProc = Start-Process -FilePath $exePath -ArgumentList @(
+            "--silent",
+            "--dir", "`"$verifyDir`"",
+            "--no-shortcuts",
+            "--no-registry",
+            "--report-out", "`"$installReport`""
+          ) -Wait -PassThru
+          if ($instProc.ExitCode -ne 0) {
+            throw "Silent install failed with exit code $($instProc.ExitCode)"
           }
 
           foreach ($req in @("AutoGakumas.exe", "Uninstall.exe", "gakumas_library.db", "manifest.json", "setup_env.bat")) {
@@ -105,9 +111,15 @@ jobs:
             throw "Forbidden demo/state directory present in installed package"
           }
 
-          & (Join-Path $verifyDir "Uninstall.exe") --uninstall --silent --purge-user-data --no-shortcuts --no-registry
-          if ($LASTEXITCODE -ne 0) {
-            throw "Silent purge uninstall failed with exit code $LASTEXITCODE"
+          $uninsProc = Start-Process -FilePath (Join-Path $verifyDir "Uninstall.exe") -ArgumentList @(
+            "--uninstall",
+            "--silent",
+            "--purge-user-data",
+            "--no-shortcuts",
+            "--no-registry"
+          ) -Wait -PassThru
+          if ($uninsProc.ExitCode -ne 0) {
+            throw "Silent purge uninstall failed with exit code $($uninsProc.ExitCode)"
           }
           if (Test-Path $verifyDir) {
             throw "Install directory still exists after purge uninstall: $verifyDir"
@@ -138,8 +150,8 @@ jobs:
             "- 首次启动 ${bt}AutoGakumas.exe${bt} 会自动检测并配置 Python 3.12 隔离环境、依赖包及内置 Rust 加速模块（${bt}gakumas_sim_rs${bt}）。",
             "- 支持静默安装与安全卸载（**默认保留 ${bt}configs/${bt} 个人配置与 ${bt}logs/${bt} 日志**）：",
             "${fence}powershell",
-            ".\$installerName --silent --dir `"D:\AutoGakumas`"",
-            "`"D:\AutoGakumas\Uninstall.exe`" --uninstall --silent",
+            ".\$installerName --silent --dir `"D:\AutoGakumas`" | Out-Null",
+            "`"D:\AutoGakumas\Uninstall.exe`" --uninstall --silent | Out-Null",
             "$fence",
             "",
             "### 主要特性",
