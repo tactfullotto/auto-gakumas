@@ -164,6 +164,12 @@ fn collect_python_candidates(app_root: &Path) -> Vec<PathBuf> {
 
     raw.push(app_root.join("runtime").join("python").join("python.exe"));
     raw.push(app_root.join(".venv").join("Scripts").join("python.exe"));
+    raw.push(
+        crate::window_state::app_data_dir()
+            .join(".venv")
+            .join("Scripts")
+            .join("python.exe"),
+    );
 
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
         let base = PathBuf::from(local_app_data.trim()).join("Programs").join("Python");

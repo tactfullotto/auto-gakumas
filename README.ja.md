@@ -180,12 +180,25 @@ python -m demo.env_bootstrap --setup
 
 ## 使用方法
 
-### 方法 1：Windows デスクトップアプリ（`AutoGakumas.exe`・推奨）
+### 方法 1：Windows インストーラー / デスクトップアプリ（`AutoGakumas-Setup-0.1.0-x64.exe` / `AutoGakumas.exe`・推奨）
 
-ソースからビルドする場合：
+**インストール（GUI ウィザード / サイレント実行）**：
+- **`dist\AutoGakumas-Setup-0.1.0-x64.exe`** をダブルクリックしてインストーラーを起動します（既定でユーザー領域 `%LOCALAPPDATA%\Programs\AutoGakumas` に管理者権限不要で導入し、デスクトップ／スタートメニューショートカット作成および Windows「アプリと機能」への登録を自動実施）。
+- `Uninstall.exe` または「アプリと機能」からのアンインストール時は**既定で `configs/` と `logs/` を保持**します（完全削除したい場合は `--purge-user-data` または GUI のチェックボックスを選択）。
+- サイレント実行オプションにも対応：
+  ```powershell
+  .\dist\AutoGakumas-Setup-0.1.0-x64.exe --silent --dir "D:\AutoGakumas"
+  "D:\AutoGakumas\Uninstall.exe" --uninstall --silent
+  ```
+
+**ソースから Windows インストーラー／アプリをビルドする場合**：
 
 ```powershell
-# Rust 拡張 wheel + Windows ネイティブアプリ AutoGakumas.exe をビルド
+# ワンコマンドで Rust wheel + AutoGakumas.exe + 単体インストーラーを生成 -> dist\AutoGakumas-Setup-0.1.0-x64.exe
+# （ルート直下の build_installer.bat をダブルクリックでも可）
+powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_installer.ps1
+
+# Rust 拡張 wheel + Windows ネイティブアプリ AutoGakumas.exe のみビルド
 powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_portable.ps1
 
 # 任意：ポータブル配布フォルダ生成 -> dist\AutoGakumas-win64\

@@ -50,12 +50,38 @@ _EFFECT_KEYWORDS: Dict[str, Tuple[str, ...]] = {
         "concentration",
         "集中",
     ),
+    "fullPower": (
+        "fullpower",
+        "fullpowerpoint",
+        "fullpowercharge",
+        "全力",
+        "強気",
+        "温存",
+    ),
+    "fullPowerPoint": (
+        "fullpower",
+        "fullpowerpoint",
+        "fullpowercharge",
+        "全力",
+        "強気",
+        "温存",
+    ),
     "fullPowerCharge": (
         "fullpowercharge",
         "fullpower",
         "全力",
         "強気",
         "温存",
+    ),
+    "strength": (
+        "strength",
+        "強気",
+        "全力",
+    ),
+    "preservation": (
+        "preservation",
+        "温存",
+        "全力",
     ),
 }
 
@@ -64,7 +90,11 @@ _SECONDARY_EFFECT_KEYWORDS: Dict[str, Tuple[str, ...]] = {
     "motivation": ("元気", "ブロック", "使用数", "draw"),
     "goodConditionTurns": ("集中", "使用数", "draw"),
     "concentration": ("好調", "絶好調", "使用数", "draw"),
+    "fullPower": ("強気", "温存", "使用数", "draw"),
+    "fullPowerPoint": ("強気", "温存", "使用数", "draw"),
     "fullPowerCharge": ("強気", "温存", "使用数", "draw"),
+    "strength": ("全力", "温存", "使用数", "draw"),
+    "preservation": ("全力", "強気", "使用数", "draw"),
 }
 
 
@@ -184,6 +214,8 @@ class LocalHybridDecisionAgent:
         self._has_entered_produce: bool = False
         self._has_seen_produce_setup: bool = False
         self._produce_event_seen_count: int = 0
+        self._last_schedule_activity: str = ""
+        self._last_event_previewed_slot: Optional[int] = None
         self._reward_preview_count: int = 0
         self._last_reward_sig: Optional[Tuple[Any, ...]] = None
         self._reward_seen_slots: Dict[int, Tuple[int, Optional[int], str]] = {}
@@ -459,6 +491,8 @@ class LocalHybridDecisionAgent:
         self._has_entered_produce = False
         self._has_seen_produce_setup = False
         self._produce_event_seen_count = 0
+        self._last_schedule_activity = ""
+        self._last_event_previewed_slot = None
         self._reward_preview_count = 0
         self._last_reward_sig = None
         self._reward_seen_slots.clear()
@@ -547,8 +581,8 @@ class LocalHybridDecisionAgent:
                 default_logic_to_sekirara=False,
             )
 
-        rec_eff: Optional[str] = getattr(self.tracker, "recommended_effect", None) if self.tracker else None
-        if not rec_eff and pid is not None:
+        rec_eff: Optional[str] = None
+        if pid is not None:
             p_row = self.db.get_p_idol_by_id(int(pid))
             if p_row and p_row.get("recommended_effect"):
                 rec_eff = str(p_row["recommended_effect"])
@@ -556,6 +590,31 @@ class LocalHybridDecisionAgent:
         guide = get_p_idol_guide(pid)
         if not rec_eff and guide is not None:
             rec_eff = guide.recommended_effect
+        if not rec_eff and self.tracker is not None and getattr(self.tracker, "recommended_effect", None):
+            rec_eff = str(self.tracker.recommended_effect)
+        if not rec_eff and self.tracker is not None and getattr(self.tracker, "produce_deck", None):
+            # Fallback: infer dominant sub-plan from known deck cards when p_idol_id is unknown
+            eff_votes: Dict[str, int] = {}
+            for cid_d in self.tracker.produce_deck:
+                c_row = self.db.get_card_by_id(int(cid_d))
+                if not c_row:
+                    continue
+                c_effs = " ".join(str(x) for x in (c_row.get("effects") or []))
+                c_dsl = str(c_row.get("actions_dsl") or "")
+                c_blob = f"{c_effs} {c_dsl}"
+                for eff_key in (
+                    "goodImpressionTurns",
+                    "motivation",
+                    "goodConditionTurns",
+                    "concentration",
+                    "strength",
+                    "preservation",
+                    "fullPower",
+                ):
+                    if eff_key in c_blob:
+                        eff_votes[eff_key] = eff_votes.get(eff_key, 0) + 1
+            if eff_votes:
+                rec_eff = max(eff_votes.items(), key=lambda kv: kv[1])[0]
         return pid, rec_eff, guide
 
     def _effective_p_idol_id(
@@ -1417,6 +1476,20 @@ class LocalHybridDecisionAgent:
 
         best = max(legal_actions, key=_score_sched)
         best_combined = f"{(best.payload or {}).get('title') or (best.payload or {}).get('name') or ''} {best.description}".lower()
+        if "授業" in best_combined:
+            self._last_schedule_activity = "授業"
+        elif "営業" in best_combined:
+            self._last_schedule_activity = "営業"
+        elif "おでかけ" in best_combined:
+            self._last_schedule_activity = "おでかけ"
+        elif any(k in best_combined for k in ("相談", "特別指導", "インターバル")):
+            self._last_schedule_activity = "相談"
+        elif any(k in best_combined for k in ("休む", "休息", "rest")):
+            self._last_schedule_activity = "休む"
+        elif any(k in best_combined for k in ("レッスン", "公開レッスン", "追い込み")):
+            self._last_schedule_activity = "レッスン"
+        else:
+            self._last_schedule_activity = ""
         if not any(k in best_combined for k in ("休む", "休息", "rest")):
             self._rest_hp_recheck_confirmed = False
             self._rest_hp_recheck_cancels = 0
@@ -1453,26 +1526,68 @@ class LocalHybridDecisionAgent:
         branch_map = {
             "goodImpressionTurns": (("好印象",), ("やる気",)),
             "motivation": (("やる気",), ("好印象",)),
-            "goodConditionTurns": (("好調",), ("集中",)),
-            "concentration": (("集中",), ("好調",)),
-            "fullPowerPoint": (("全力",), ("温存", "強気")),
-            "preservation": (("温存",), ("全力", "強気")),
-            "strength": (("強気",), ("全力", "温存")),
+            "genki": (("やる気", "元気"), ("好印象",)),
+            "goodConditionTurns": (("好調", "絶好調"), ("集中",)),
+            "perfectConditionTurns": (("好調", "絶好調"), ("集中",)),
+            "concentration": (("集中",), ("好調", "絶好調")),
+            "strength": (("強気",), ("温存", "全力")),
+            "preservation": (("温存",), ("強気", "全力")),
+            "fullPower": (("全力",), ("強気", "温存")),
+            "fullPowerPoint": (("全力",), ("強気", "温存")),
+            "fullPowerCharge": (("全力",), ("強気", "温存")),
+        }
+        preferred_slot_map = {
+            "goodImpressionTurns": 0,
+            "goodConditionTurns": 0,
+            "perfectConditionTurns": 0,
+            "strength": 0,
+            "motivation": 1,
+            "genki": 1,
+            "concentration": 1,
+            "preservation": 1,
+            "fullPower": 1,
+            "fullPowerPoint": 1,
+            "fullPowerCharge": 1,
         }
         target_branch_kws, opp_branch_kws = branch_map.get(target_eff or "", ((), ()))
-        is_jugyo_event = bool(
-            obs and ("授業" in (obs.week_activity or "") or "授業" in (obs.raw_text or ""))
-        )
+        preferred_slot = preferred_slot_map.get(target_eff or "")
+        wk_act_ev = (obs.week_activity or "") if obs is not None else ""
         raw_ev_txt = (obs.raw_text or "") if obs is not None else ""
-        is_jugyo_branch_event = is_jugyo_event or any(
-            tok in raw_ev_txt
-            for tok in ("自信の方はどうですか", "セレクトチェンジ", "余裕です", "不安です", "勝ってきます")
-        ) or any(
-            any(
-                tok in f"{(a.payload or {}).get('name') or ''} {a.description or ''}"
-                for tok in ("自信の方はどうですか", "セレクトチェンジ", "余裕です", "不安です", "勝ってきます", "授業选项")
+        ev_ctx_blob = f"{wk_act_ev} {raw_ev_txt}"
+        explicit_non_jugyo_ctx = any(
+            tok in ev_ctx_blob
+            for tok in ("おでかけ", "差し入れ", "活動支給", "特別指導", "相談", "インターバル", "休む")
+        )
+        from_recent_jugyo = (self._last_schedule_activity == "授業") and (not explicit_non_jugyo_ctx)
+        jugyo_drill_tokens = (
+            "自信の方はどうですか",
+            "セレクトチェンジ",
+            "余裕です",
+            "不安です",
+            "勝ってきます",
+            "授業选项",
+            "レッスンは適度に",
+            "入念にストレッチ",
+            "基礎の確認",
+            "パフォーマンスの最終チェック",
+            "トレーナー",
+        )
+        is_jugyo_event = bool(
+            from_recent_jugyo
+            or (obs and ("授業" in wk_act_ev or "授只" in wk_act_ev or "授業" in raw_ev_txt))
+        )
+        is_jugyo_branch_event = is_jugyo_event or (
+            (not explicit_non_jugyo_ctx)
+            and (
+                any(tok in raw_ev_txt for tok in jugyo_drill_tokens)
+                or any(
+                    any(
+                        tok in f"{(a.payload or {}).get('name') or ''} {a.description or ''}"
+                        for tok in jugyo_drill_tokens
+                    )
+                    for a in legal_actions
+                )
             )
-            for a in legal_actions
         )
 
         def _strip_safe_trouble_phrase(text: str) -> str:
@@ -1490,9 +1605,17 @@ class LocalHybridDecisionAgent:
 
         non_trouble_pos: Dict[int, int] = {}
         nt_counter = 0
+        distinct_option_attrs: Set[str] = set()
         for a in legal_actions:
+            p_a = a.payload or {}
+            a_blob = f"{p_a.get('title') or p_a.get('name') or ''} {a.description or ''} {p_a.get('preview_text') or ''}".lower()
+            if "vo" in a_blob or "ボーカル" in a_blob:
+                distinct_option_attrs.add("vo")
+            elif "vi" in a_blob or "ビジュアル" in a_blob:
+                distinct_option_attrs.add("vi")
+            elif "da" in a_blob or "ダンス" in a_blob:
+                distinct_option_attrs.add("da")
             if not _has_trouble_penalty(a):
-                p_a = a.payload or {}
                 opt_i = p_a.get("option_index")
                 non_trouble_pos[a.choice_id] = int(opt_i) if opt_i is not None else nt_counter
                 nt_counter += 1
@@ -1529,16 +1652,17 @@ class LocalHybridDecisionAgent:
                 score += 400
             if pv_text and target_branch_kws:
                 if any(k in pv_text for k in target_branch_kws):
-                    score += 3_000
+                    score += 3_500
                 elif any(k in pv_text for k in opp_branch_kws):
-                    score -= 3_500
-            elif is_jugyo_branch_event and nt_counter >= 2 and act.choice_id in non_trouble_pos:
+                    score -= 4_500
+            elif is_jugyo_branch_event and preferred_slot is not None and nt_counter >= 2 and act.choice_id in non_trouble_pos:
                 pos_idx = non_trouble_pos[act.choice_id]
-                # 授業 events systematically place 好印象/好調 on option #1 (idx 0) and やる気/集中 on option #2 (idx 1)
-                if target_eff in ("goodImpressionTurns", "goodConditionTurns") and pos_idx == 0:
-                    score += 800
-                elif target_eff in ("motivation", "concentration") and pos_idx == 1:
-                    score += 800
+                # 授業 events systematically place 好印象/好調/強気 on option #1 (idx 0)
+                # and やる気/集中/温存/全力 on option #2 (idx 1).
+                if pos_idx == preferred_slot:
+                    score += 1_800
+                elif pos_idx == (1 - preferred_slot):
+                    score -= 600
             attr_bonus = self._stat_attr_bonus(
                 obs,
                 combined,
@@ -1552,7 +1676,10 @@ class LocalHybridDecisionAgent:
             if attr_bonus < 0:
                 score += attr_bonus
             elif is_jugyo_event:
-                if attr_bonus >= 900:
+                if is_jugyo_branch_event and preferred_slot is not None and len(distinct_option_attrs) <= 1:
+                    # Single-subject 授業 (e.g. Da.授業): noisy icon color on one pill must NEVER outweigh sub-plan slot alignment
+                    score += min(attr_bonus, 250)
+                elif attr_bonus >= 900:
                     score += attr_bonus
                 else:
                     score += 180 if attr_bonus >= 120 else (120 if attr_bonus > 0 else 0)
@@ -1568,11 +1695,25 @@ class LocalHybridDecisionAgent:
         best_p = best.payload or {}
         is_sel = bool(best_p.get("is_selected"))
         pv_best = str(best_p.get("preview_text") or "")
+        has_any_selected = any(bool((a.payload or {}).get("is_selected")) for a in legal_actions)
+        best_slot = non_trouble_pos.get(
+            best.choice_id,
+            int(best_p["option_index"]) if best_p.get("option_index") is not None else best.choice_id,
+        )
         if is_jugyo_branch_event and not is_sel:
             if not any(k in f"{best_p.get('title') or best_p.get('name') or ''} {best.description or ''}" for k in target_branch_kws):
-                if best.payload is None:
-                    best.payload = {}
-                best.payload["preview_only"] = True
+                if (not has_any_selected) and self._last_event_previewed_slot == best_slot:
+                    # 2nd tap on the same slot when pink active-pill detection missed is_selected: confirm cleanly
+                    self._last_event_previewed_slot = None
+                else:
+                    if best.payload is None:
+                        best.payload = {}
+                    best.payload["preview_only"] = True
+                    self._last_event_previewed_slot = best_slot
+            else:
+                self._last_event_previewed_slot = None
+        else:
+            self._last_event_previewed_slot = None
         if is_sel and pv_best and any(k in pv_best for k in target_branch_kws):
             ev_reason = f"LocalAgent(event): Confirming matched {target_eff or 'plan'} preview -> {best.description}"
         elif any(
@@ -3963,6 +4104,10 @@ class LocalHybridDecisionAgent:
             )
 
         scene = obs.scene_type if obs is not None else "unknown"
+        if scene != "produce_event":
+            self._last_event_previewed_slot = None
+        if scene in ("shop", "battle_turn", "home", "produce_setup"):
+            self._last_schedule_activity = ""
         if scene not in ("popup", "loading", "skip"):
             self._expecting_drink_discard = False
             if obs is not None and not any(

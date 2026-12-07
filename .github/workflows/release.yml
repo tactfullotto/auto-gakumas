@@ -1,0 +1,171 @@
+name: Release Windows Installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - '[0-9]*.[0-9]*.[0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build & publish (e.g. v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Ensure latest stable Rust toolchain
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Install maturin
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip maturin
+          python -m maturin --version
+
+      - name: Run desktop & installer Rust unit tests
+        shell: pwsh
+        run: |
+          cargo test --release --manifest-path desktop_app\Cargo.toml
+
+      - name: Build Windows installer (AutoGakumas-Setup-x64.exe)
+        id: build
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.tag }}"
+          } else {
+            "${{ github.ref_name }}"
+          }
+          $ver = $tag.TrimStart('v')
+          $installerName = "AutoGakumas-Setup-$ver-x64.exe"
+          $py = (Get-Command python).Source
+
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_windows_installer.ps1 -PythonExe $py -OutputName $installerName
+          if ($LASTEXITCODE -ne 0) {
+            throw "build_windows_installer.ps1 failed with exit code $LASTEXITCODE"
+          }
+
+          $exePath = Join-Path (Resolve-Path ".\dist").Path $installerName
+          if (-not (Test-Path $exePath)) {
+            throw "Expected installer not found: $exePath"
+          }
+
+          $sha256 = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sizeMb = [math]::Round((Get-Item $exePath).Length / 1MB, 2)
+          $shaFile = "$exePath.sha256"
+          Set-Content -Path $shaFile -Value "$sha256  $installerName" -Encoding ASCII
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "installer_name=$installerName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "installer_path=$exePath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "sha256_path=$shaFile" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "sha256=$sha256" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "size_mb=$sizeMb" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Verify headless silent install & uninstall
+        shell: pwsh
+        run: |
+          $exePath = "${{ steps.build.outputs.installer_path }}"
+          $verifyDir = Join-Path $env:RUNNER_TEMP "ag_verify_install"
+          $installReport = Join-Path $env:RUNNER_TEMP "install_report.json"
+
+          & $exePath --silent --dir $verifyDir --no-shortcuts --no-registry --report-out $installReport
+          if ($LASTEXITCODE -ne 0) {
+            throw "Silent install failed with exit code $LASTEXITCODE"
+          }
+
+          foreach ($req in @("AutoGakumas.exe", "Uninstall.exe", "gakumas_library.db", "manifest.json", "setup_env.bat")) {
+            $p = Join-Path $verifyDir $req
+            if (-not (Test-Path $p)) { throw "Missing installed file: $p" }
+          }
+          if (-not (Get-ChildItem (Join-Path $verifyDir "wheels") -Filter "gakumas_sim_rs-*.whl")) {
+            throw "Missing prebuilt gakumas_sim_rs wheel in installed package"
+          }
+          if (Test-Path (Join-Path $verifyDir "demo\state")) {
+            throw "Forbidden demo/state directory present in installed package"
+          }
+
+          & (Join-Path $verifyDir "Uninstall.exe") --uninstall --silent --purge-user-data --no-shortcuts --no-registry
+          if ($LASTEXITCODE -ne 0) {
+            throw "Silent purge uninstall failed with exit code $LASTEXITCODE"
+          }
+          if (Test-Path $verifyDir) {
+            throw "Install directory still exists after purge uninstall: $verifyDir"
+          }
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.build.outputs.tag }}"
+          $ver = "${{ steps.build.outputs.version }}"
+          $installerName = "${{ steps.build.outputs.installer_name }}"
+          $exePath = "${{ steps.build.outputs.installer_path }}"
+          $shaPath = "${{ steps.build.outputs.sha256_path }}"
+          $sha256 = "${{ steps.build.outputs.sha256 }}"
+          $sizeMb = "${{ steps.build.outputs.size_mb }}"
+
+          $notesPath = Join-Path $env:RUNNER_TEMP "release_notes.md"
+          $bt = '`'
+          $fence = $bt + $bt + $bt
+          $notes = @(
+            "## AutoGakumas $ver — Windows 安装包发布",
+            "",
+            "### 下载与安装",
+            "- 下载下方 **$bt$installerName$bt**（约 $sizeMb MB）并双击运行原生 Windows 安装向导。",
+            "- 默认安装至 $bt%LOCALAPPDATA%\Programs\AutoGakumas$bt，**无需管理员 UAC 权限**，自动创建桌面与开始菜单快捷方式并注册到系统「应用和功能」。",
+            "- 首次启动 ${bt}AutoGakumas.exe${bt} 会自动检测并配置 Python 3.12 隔离环境、依赖包及内置 Rust 加速模块（${bt}gakumas_sim_rs${bt}）。",
+            "- 支持静默安装与安全卸载（**默认保留 ${bt}configs/${bt} 个人配置与 ${bt}logs/${bt} 日志**）：",
+            "${fence}powershell",
+            ".\$installerName --silent --dir `"D:\AutoGakumas`"",
+            "`"D:\AutoGakumas\Uninstall.exe`" --uninstall --silent",
+            "$fence",
+            "",
+            "### 主要特性",
+            "- **Rust SO-ISMCTS + PPO 战斗加速引擎**：完整适配理性（Logic）、感性（Sense）与非凡（Anomaly）。",
+            "- **Windows 原生 WebView2 桌面端**：内置系统托盘、单实例互斥、Win32 Job Object 零孤儿进程退出保护与独立 ${bt}logs/${bt}、${bt}configs/${bt} 子目录管理。",
+            "- **MuMu 零 ADB 原生宿主机 IPC**：免开 ADB 调试，内置安全热区随机拟人化点击。",
+            "- **授业（授業）角色流派对齐**：全量对齐三职业 168 位 P 偶像流派偏好（好印象/好调/强气优先第 1 项，干劲/集中/温存/全力优先第 2 项）并带预览框二次确认。",
+            "- **大厅自动返回主页 & 免费体力药水恢复 AP**：严格禁止消耗宝石（${bt}ジュエル${bt}）。",
+            "",
+            "### 校验信息 (SHA-256)",
+            "- ${bt}${installerName}${bt}: ${bt}${sha256}${bt}"
+          ) -join "`n"
+          Set-Content -Path $notesPath -Value $notes -Encoding UTF8
+
+          $exists = $false
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            $exists = $true
+          }
+
+          if ($exists) {
+            gh release upload $tag $exePath $shaPath --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
+            gh release edit $tag --title "AutoGakumas $ver" --notes-file $notesPath
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed with exit code $LASTEXITCODE" }
+          } else {
+            gh release create $tag $exePath $shaPath --title "AutoGakumas $ver" --notes-file $notesPath
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
+          }

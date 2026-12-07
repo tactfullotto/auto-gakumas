@@ -180,12 +180,25 @@ The bootstrapper automatically (logging to `logs/env_setup.log`):
 
 ## Usage Guide
 
-### Option 1: Windows Native Desktop App (`AutoGakumas.exe`, Recommended)
+### Option 1: Windows Installer / Native Desktop App (`AutoGakumas-Setup-0.1.0-x64.exe` / `AutoGakumas.exe`, Recommended)
 
-To build `AutoGakumas.exe` from source (and stage the Rust wheel into `wheels/`):
+**Installing (GUI Wizard / Unattended CLI)**:
+- Double-click **`dist\AutoGakumas-Setup-0.1.0-x64.exe`** to launch the native Windows Setup Wizard (installs per-user to `%LOCALAPPDATA%\Programs\AutoGakumas` by default with no UAC admin prompt, creates Desktop & Start Menu shortcuts, and registers in Windows "Apps & Features").
+- Uninstalling via "Apps & Features" or `Uninstall.exe` **preserves your `configs/` and `logs/` by default** (pass `--purge-user-data` or check the purge box in the GUI to remove them too).
+- Supports unattended silent CLI flags:
+  ```powershell
+  .\dist\AutoGakumas-Setup-0.1.0-x64.exe --silent --dir "D:\AutoGakumas"
+  "D:\AutoGakumas\Uninstall.exe" --uninstall --silent
+  ```
+
+**Building the Windows Installer / Desktop App from source**:
 
 ```powershell
-# Build Rust acceleration wheel + native Windows AutoGakumas.exe
+# One-command build: Rust wheel + AutoGakumas.exe + standalone installer -> dist\AutoGakumas-Setup-0.1.0-x64.exe
+# (Or double-click build_installer.bat in the repo root)
+powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_installer.ps1
+
+# Build Rust acceleration wheel + native Windows AutoGakumas.exe only
 powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_portable.ps1
 
 # Optional: skip wheel rebuild and stage a clean portable folder -> dist\AutoGakumas-win64\

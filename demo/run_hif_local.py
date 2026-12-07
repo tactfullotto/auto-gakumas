@@ -459,9 +459,19 @@ def build_local_hif_runner(
                     runner.scene_routing_reco.set_p_idol_id(runner.p_idol_id)
             runner._flush_produce_library()
         elif mode_l in ("hybrid", "auto"):
-            # Keep auto-scanner active at produce_setup, while ALWAYS seeding manual memories/slots/passives/customizations
-            if init_pid_arg is not None and hasattr(runner.scene_routing_reco, "set_p_idol_id"):
-                runner.scene_routing_reco.set_p_idol_id(int(init_pid_arg))
+            # Keep auto-scanner active at produce_setup, while ALWAYS seeding manual idol/memories/slots/passives/customizations
+            if init_pid_arg is not None:
+                runner.p_idol_id = int(init_pid_arg)
+                runner.tracker.p_idol_id = int(init_pid_arg)
+                if hasattr(runner.scene_routing_reco, "set_p_idol_id"):
+                    runner.scene_routing_reco.set_p_idol_id(int(init_pid_arg))
+                p_row_seed = db.get_p_idol_by_id(int(init_pid_arg)) if hasattr(db, "get_p_idol_by_id") else None
+                if p_row_seed and p_row_seed.get("recommended_effect"):
+                    runner.tracker.recommended_effect = str(p_row_seed["recommended_effect"])
+                elif seed_data.get("recommended_effect"):
+                    runner.tracker.recommended_effect = str(seed_data["recommended_effect"])
+            elif seed_data.get("recommended_effect"):
+                runner.tracker.recommended_effect = str(seed_data["recommended_effect"])
             runner.tracker.memory_slots = [dict(s) for s in manual_slots if isinstance(s, dict)]
             runner.tracker.memory_passives = [dict(p) for p in manual_passives if isinstance(p, dict)]
             if manual_hooks_int or manual_custs_int:

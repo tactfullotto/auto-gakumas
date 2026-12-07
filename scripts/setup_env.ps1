@@ -24,8 +24,43 @@ param(
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$LogsDir = Join-Path $RepoRoot "logs"
-$ConfigsDir = Join-Path $RepoRoot "configs"
+
+function Test-DirWritable {
+    param([string]$DirPath)
+    if ([string]::IsNullOrWhiteSpace($DirPath)) { return $false }
+    try {
+        New-Item -ItemType Directory -Path $DirPath -Force | Out-Null
+        $probe = Join-Path $DirPath ".write_probe_$PID"
+        Set-Content -Path $probe -Value "ok" -Encoding ASCII -Force
+        Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+$AppDataFallback = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+    Join-Path $env:LOCALAPPDATA "AutoGakumas"
+} else {
+    Join-Path $env:TEMP "AutoGakumas"
+}
+
+$LogsDir = if (-not [string]::IsNullOrWhiteSpace($env:AUTOGAKUMAS_LOGS_DIR)) {
+    $env:AUTOGAKUMAS_LOGS_DIR.Trim()
+} elseif (Test-DirWritable (Join-Path $RepoRoot "logs")) {
+    Join-Path $RepoRoot "logs"
+} else {
+    Join-Path $AppDataFallback "logs"
+}
+
+$ConfigsDir = if (-not [string]::IsNullOrWhiteSpace($env:AUTOGAKUMAS_CONFIGS_DIR)) {
+    $env:AUTOGAKUMAS_CONFIGS_DIR.Trim()
+} elseif (Test-DirWritable (Join-Path $RepoRoot "configs")) {
+    Join-Path $RepoRoot "configs"
+} else {
+    Join-Path $AppDataFallback "configs"
+}
+
 New-Item -ItemType Directory -Path $LogsDir -Force | Out-Null
 New-Item -ItemType Directory -Path $ConfigsDir -Force | Out-Null
 $SetupLog = Join-Path $LogsDir "env_setup.log"
@@ -79,6 +114,7 @@ function Find-BestPython {
     }
     $candidates.Add((Join-Path $RepoRoot "runtime\python\python.exe"))
     $candidates.Add((Join-Path $RepoRoot ".venv\Scripts\python.exe"))
+    $candidates.Add((Join-Path $AppDataFallback ".venv\Scripts\python.exe"))
 
     if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
         $candidates.Add((Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"))
@@ -259,7 +295,16 @@ Write-SetupLog "Discovered Python: $BasePython"
 
 $TargetPython = $BasePython
 $BundledPython = Join-Path $RepoRoot "runtime\python\python.exe"
-$VenvPython = Join-Path $RepoRoot ".venv\Scripts\python.exe"
+$LocalVenvDir = Join-Path $RepoRoot ".venv"
+$AppDataVenvDir = Join-Path $AppDataFallback ".venv"
+$VenvDir = if (Test-Path (Join-Path $LocalVenvDir "Scripts\python.exe")) {
+    $LocalVenvDir
+} elseif (Test-DirWritable $RepoRoot) {
+    $LocalVenvDir
+} else {
+    $AppDataVenvDir
+}
+$VenvPython = Join-Path $VenvDir "Scripts\python.exe"
 
 # Check if discovered Python already passes env_bootstrap --check
 Push-Location $RepoRoot
@@ -272,10 +317,10 @@ try {
 
 if (-not $CheckOnly -and -not $UseSystemPython -and -not $BaseAlreadyReady -and -not (Test-Path $BundledPython)) {
     if (-not (Test-Path $VenvPython)) {
-        Write-SetupLog "Creating isolated virtual environment at $RepoRoot\.venv ..."
-        & $BasePython -m venv (Join-Path $RepoRoot ".venv")
+        Write-SetupLog "Creating isolated virtual environment at $VenvDir ..."
+        & $BasePython -m venv $VenvDir
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path $VenvPython)) {
-            throw "Failed to create virtual environment at $RepoRoot\.venv"
+            throw "Failed to create virtual environment at $VenvDir"
         }
     }
     $TargetPython = $VenvPython

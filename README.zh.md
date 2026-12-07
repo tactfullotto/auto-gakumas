@@ -180,12 +180,25 @@ python -m demo.env_bootstrap --setup
 
 ## 使用指南
 
-### 方式一：Windows 原生桌面端（`AutoGakumas.exe`，推荐）
+### 方式一：Windows 安装包 / 原生桌面端（`AutoGakumas-Setup-0.1.0-x64.exe` / `AutoGakumas.exe`，推荐）
 
-如需从源码构建 `AutoGakumas.exe`（并同步归档 Rust 预编译包至 `wheels/`）：
+**直接安装（图形向导 / 静默安装）**：
+- 双击 **`dist\AutoGakumas-Setup-0.1.0-x64.exe`** 启动 Windows 原生安装向导（默认安装至 `%LOCALAPPDATA%\Programs\AutoGakumas`，无需管理员权限，自动创建桌面/开始菜单快捷方式并注册到系统「应用和功能」）。
+- 卸载时通过系统「应用和功能」或安装目录内 `Uninstall.exe` 卸载，**默认保留您的 `configs/` 配置与 `logs/` 日志**（勾选「同时删除个人配置与运行日志」或传入 `--purge-user-data` 才会一并清理）。
+- 支持静默安装/卸载参数（适合自动化部署）：
+  ```powershell
+  .\dist\AutoGakumas-Setup-0.1.0-x64.exe --silent --dir "D:\AutoGakumas"
+  "D:\AutoGakumas\Uninstall.exe" --uninstall --silent
+  ```
+
+**从源码一键打包 Windows 安装包 / 桌面端**：
 
 ```powershell
-# 构建 Rust 加速轮子 + Windows 原生桌面端 AutoGakumas.exe
+# 一键构建 Rust 加速轮子 + AutoGakumas.exe + Windows 安装包 -> dist\AutoGakumas-Setup-0.1.0-x64.exe
+# （也可直接双击根目录 build_installer.bat）
+powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_installer.ps1
+
+# 仅构建 Rust 加速轮子 + Windows 原生桌面端 AutoGakumas.exe
 powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_portable.ps1
 
 # 可选：跳过 wheel 重编译，并打包独立绿色便携目录 -> dist\AutoGakumas-win64\

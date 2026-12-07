@@ -211,8 +211,8 @@ if ($BundlePortable) {
             $dstDir,
             "/E",
             "/NFL", "/NDL", "/NJH", "/NJS", "/NP",
-            "/XD", "__pycache__", ".pytest_cache", "debug_live_*", (Join-Path $RepoRoot "demo\state"),
-            "/XF", "*.log", "*.csv", "*.pyc", "*.pyo"
+            "/XD", "__pycache__", ".pytest_cache", "debug_live_*", (Join-Path $RepoRoot "demo\state"), (Join-Path $RepoRoot "demo\tests"), (Join-Path $RepoRoot "demo\cache"),
+            "/XF", "*.log", "*.csv", "*.pyc", "*.pyo", "*.db-shm", "*.db-wal"
         )
         & robocopy @roboArgs | Out-Null
         if ($LASTEXITCODE -ge 8) {

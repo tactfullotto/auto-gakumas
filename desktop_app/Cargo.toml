@@ -2,14 +2,24 @@
 name = "auto_gakumas_desktop"
 version = "0.1.0"
 edition = "2021"
-description = "AutoGakumas native Windows WebView2 desktop launcher and lifecycle host"
+description = "AutoGakumas native Windows WebView2 desktop launcher, lifecycle host, and Windows installer"
 build = "build.rs"
 
 [[bin]]
 name = "AutoGakumas"
 path = "src/main.rs"
 
+[[bin]]
+name = "AutoGakumasSetup"
+path = "src/bin/setup.rs"
+
+[[bin]]
+name = "pack_installer"
+path = "src/bin/pack_installer.rs"
+
 [dependencies]
+crc32fast = "1.5"
+flate2 = "1.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tao = "0.38"
@@ -19,11 +29,21 @@ tray-icon = "0.28"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_Console",
     "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
     "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

@@ -194,8 +194,8 @@ class GameStateTracker:
             self.memory_slots = [dict(s) for s in memory_slots if isinstance(s, dict)]
         if memory_passives is not None:
             self.memory_passives = [dict(p) for p in memory_passives if isinstance(p, dict)]
-        resolved_rec = recommended_effect
-        if resolved_rec is None and self.p_idol_id is not None and db is not None:
+        resolved_rec: Optional[str] = None
+        if self.p_idol_id is not None and db is not None:
             try:
                 pid_row = (
                     db.get_p_idol_by_id(self.p_idol_id)
@@ -206,6 +206,8 @@ class GameStateTracker:
                     resolved_rec = str(pid_row["recommended_effect"])
             except Exception:
                 pass
+        if not resolved_rec and recommended_effect:
+            resolved_rec = str(recommended_effect)
         self.recommended_effect = resolved_rec
         self.initial_loadout_captured = True
         self.produce_library_log.append(
