@@ -171,7 +171,7 @@ python -m demo.env_bootstrap --setup
 The bootstrapper automatically (logging to `logs/env_setup.log`):
 1. Creates dedicated `logs/` and `configs/` subfolders;
 2. Locates Python 3.12+ (or installs user-scoped CPython 3.12 via `winget` / python.org silent installer);
-3. Creates an isolated `.venv` if the discovered interpreter is not yet configured;
+3. Creates an isolated `.venv` whenever the discovered interpreter is missing dependencies or Rust acceleration (safely protecting `uv` / PEP 668 `EXTERNALLY-MANAGED` Python installations);
 4. Installs missing packages from `demo/requirements.txt` (with automatic PyPI mirror fallback);
 5. Installs a compatible prebuilt `wheels/gakumas_sim_rs-*.whl` (or compiles via `maturin` if `cargo` is available);
 6. Verifies Microsoft Edge WebView2 Runtime and Windows WinRT Japanese OCR (`ja`).
@@ -180,21 +180,21 @@ The bootstrapper automatically (logging to `logs/env_setup.log`):
 
 ## Usage Guide
 
-### Option 1: Windows Installer / Native Desktop App (`AutoGakumas-Setup-0.1.0-x64.exe` / `AutoGakumas.exe`, Recommended)
+### Option 1: Windows Installer / Native Desktop App (`AutoGakumas-Setup-0.1.1-x64.exe` / `AutoGakumas.exe`, Recommended)
 
 **Installing (GUI Wizard / Unattended CLI)**:
-- Double-click **`dist\AutoGakumas-Setup-0.1.0-x64.exe`** to launch the native Windows Setup Wizard (installs per-user to `%LOCALAPPDATA%\Programs\AutoGakumas` by default with no UAC admin prompt, creates Desktop & Start Menu shortcuts, and registers in Windows "Apps & Features").
+- Double-click **`dist\AutoGakumas-Setup-0.1.1-x64.exe`** to launch the native Windows Setup Wizard (installs per-user to `%LOCALAPPDATA%\Programs\AutoGakumas` by default with no UAC admin prompt, creates Desktop & Start Menu shortcuts, and registers in Windows "Apps & Features").
 - Uninstalling via "Apps & Features" or `Uninstall.exe` **preserves your `configs/` and `logs/` by default** (pass `--purge-user-data` or check the purge box in the GUI to remove them too).
 - Supports unattended silent CLI flags:
   ```powershell
-  .\dist\AutoGakumas-Setup-0.1.0-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
+  .\dist\AutoGakumas-Setup-0.1.1-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
   "D:\AutoGakumas\Uninstall.exe" --uninstall --silent | Out-Null
   ```
 
 **Building the Windows Installer / Desktop App from source**:
 
 ```powershell
-# One-command build: Rust wheel + AutoGakumas.exe + standalone installer -> dist\AutoGakumas-Setup-0.1.0-x64.exe
+# One-command build: Rust wheel + AutoGakumas.exe + standalone installer -> dist\AutoGakumas-Setup-0.1.1-x64.exe
 # (Or double-click build_installer.bat in the repo root)
 powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_installer.ps1
 

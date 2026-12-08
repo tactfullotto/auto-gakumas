@@ -136,6 +136,10 @@ function Find-BestPython {
         }
     }
 
+    if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+        $candidates.Add((Join-Path $env:USERPROFILE ".local\bin\python.exe"))
+    }
+
     $pathDirs = ($env:PATH -split ";") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
     foreach ($dir in $pathDirs) {
         if ($dir -like "*WindowsApps*") { continue }
@@ -143,6 +147,7 @@ function Find-BestPython {
     }
 
     $seen = @{}
+    $best313Plus = $null
     $fallbackPy = $null
     foreach ($cand in $candidates) {
         if ([string]::IsNullOrWhiteSpace($cand)) { continue }
@@ -152,9 +157,12 @@ function Find-BestPython {
 
         $info = Test-UsablePython $cand
         if ($null -ne $info) {
-            # Prefer Python 3.12+ immediately
-            if ($info.Major -gt 3 -or ($info.Major -eq 3 -and $info.Minor -ge 12)) {
+            # Prefer exact CPython 3.12 immediately (matches prebuilt cp312 Rust wheel ABI)
+            if ($info.Major -eq 3 -and $info.Minor -eq 12) {
                 return $info.Path
+            }
+            if (($info.Major -gt 3 -or ($info.Major -eq 3 -and $info.Minor -ge 13)) -and $null -eq $best313Plus) {
+                $best313Plus = $info.Path
             }
             if ($null -eq $fallbackPy) {
                 $fallbackPy = $info.Path
@@ -162,6 +170,7 @@ function Find-BestPython {
         }
     }
 
+    if ($null -ne $best313Plus) { return $best313Plus }
     return $fallbackPy
 }
 
@@ -306,20 +315,53 @@ $VenvDir = if (Test-Path (Join-Path $LocalVenvDir "Scripts\python.exe")) {
 }
 $VenvPython = Join-Path $VenvDir "Scripts\python.exe"
 
-# Check if discovered Python already passes env_bootstrap --check
+# Check if discovered Python already has all runtime deps AND Rust acceleration ready
+# (so zero pip installs are needed and global/PEP-668 Python is never mutated).
 Push-Location $RepoRoot
 try {
-    & $BasePython -m demo.env_bootstrap --check --app-root $RepoRoot --log-dir $LogsDir --configs-dir $ConfigsDir | Out-Null
+    & $BasePython -m demo.env_bootstrap --check --require-accelerated --app-root $RepoRoot --log-dir $LogsDir --configs-dir $ConfigsDir | Out-Null
     $BaseAlreadyReady = ($LASTEXITCODE -eq 0)
 } finally {
     Pop-Location
 }
 
 if (-not $CheckOnly -and -not $UseSystemPython -and -not $BaseAlreadyReady -and -not (Test-Path $BundledPython)) {
-    if (-not (Test-Path $VenvPython)) {
+    $VenvUsable = ($null -ne (Test-UsablePython $VenvPython))
+    if (-not $VenvUsable) {
         Write-SetupLog "Creating isolated virtual environment at $VenvDir ..."
-        & $BasePython -m venv $VenvDir
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $VenvPython)) {
+        $venvArgs = @("-m", "venv")
+        if (Test-Path $VenvDir) {
+            $venvArgs += "--clear"
+        }
+        $venvArgs += $VenvDir
+
+        try {
+            & $BasePython @venvArgs
+            $VenvUsable = ($LASTEXITCODE -eq 0 -and $null -ne (Test-UsablePython $VenvPython))
+        } catch {
+            Write-SetupLog "WARN: python -m venv failed: $($_.Exception.Message)"
+            $VenvUsable = $false
+        }
+
+        if (-not $VenvUsable) {
+            $uvExe = $null
+            $uvCmd = Get-Command uv.exe -ErrorAction SilentlyContinue
+            if ($null -ne $uvCmd) {
+                $uvExe = $uvCmd.Source
+            } elseif (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
+                $uvLocal = Join-Path $env:USERPROFILE ".local\bin\uv.exe"
+                if (Test-Path -LiteralPath $uvLocal) {
+                    $uvExe = $uvLocal
+                }
+            }
+            if ($null -ne $uvExe) {
+                Write-SetupLog "Retrying isolated virtual environment creation via uv venv --seed ..."
+                & $uvExe venv --python $BasePython --seed --clear $VenvDir
+                $VenvUsable = ($LASTEXITCODE -eq 0 -and $null -ne (Test-UsablePython $VenvPython))
+            }
+        }
+
+        if (-not $VenvUsable) {
             throw "Failed to create virtual environment at $VenvDir"
         }
     }
@@ -333,7 +375,11 @@ try {
     if ($CheckOnly) {
         & $TargetPython -m demo.env_bootstrap --check --app-root $RepoRoot --log-dir $LogsDir --configs-dir $ConfigsDir
     } else {
-        & $TargetPython -m demo.env_bootstrap --setup --app-root $RepoRoot --log-dir $LogsDir --configs-dir $ConfigsDir
+        $setupArgs = @("-m", "demo.env_bootstrap", "--setup", "--app-root", $RepoRoot, "--log-dir", $LogsDir, "--configs-dir", $ConfigsDir)
+        if ($UseSystemPython) {
+            $setupArgs += "--break-system-packages"
+        }
+        & $TargetPython @setupArgs
     }
     $BootstrapExit = $LASTEXITCODE
 } finally {

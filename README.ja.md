@@ -171,7 +171,7 @@ python -m demo.env_bootstrap --setup
 以下を自動実行します（ログは `logs/env_setup.log` へ保存）：
 1. `logs/`・`configs/` サブフォルダを自動作成；
 2. Python 3.12+ を検出（未導入なら `winget` または python.org 公式インストーラーでユーザー導入）；
-3. 必要に応じて分離された `.venv` を自動作成；
+3. 依存パッケージまたは Rust 加速モジュールが未導入の場合（`uv` 等の PEP 668 `EXTERNALLY-MANAGED` 環境を含む）、分離された `.venv` を自動作成；
 4. `demo/requirements.txt` の不足パッケージを導入（PyPI ミラー自動フォールバック対応）；
 5. `wheels/gakumas_sim_rs-*.whl` を自動導入（未配置かつ `cargo` 環境がある場合は `maturin` で自動ビルド）；
 6. WebView2 Runtime と WinRT 日本語 OCR (`ja`) を確認。
@@ -180,21 +180,21 @@ python -m demo.env_bootstrap --setup
 
 ## 使用方法
 
-### 方法 1：Windows インストーラー / デスクトップアプリ（`AutoGakumas-Setup-0.1.0-x64.exe` / `AutoGakumas.exe`・推奨）
+### 方法 1：Windows インストーラー / デスクトップアプリ（`AutoGakumas-Setup-0.1.1-x64.exe` / `AutoGakumas.exe`・推奨）
 
 **インストール（GUI ウィザード / サイレント実行）**：
-- **`dist\AutoGakumas-Setup-0.1.0-x64.exe`** をダブルクリックしてインストーラーを起動します（既定でユーザー領域 `%LOCALAPPDATA%\Programs\AutoGakumas` に管理者権限不要で導入し、デスクトップ／スタートメニューショートカット作成および Windows「アプリと機能」への登録を自動実施）。
+- **`dist\AutoGakumas-Setup-0.1.1-x64.exe`** をダブルクリックしてインストーラーを起動します（既定でユーザー領域 `%LOCALAPPDATA%\Programs\AutoGakumas` に管理者権限不要で導入し、デスクトップ／スタートメニューショートカット作成および Windows「アプリと機能」への登録を自動実施）。
 - `Uninstall.exe` または「アプリと機能」からのアンインストール時は**既定で `configs/` と `logs/` を保持**します（完全削除したい場合は `--purge-user-data` または GUI のチェックボックスを選択）。
 - サイレント実行オプションにも対応：
   ```powershell
-  .\dist\AutoGakumas-Setup-0.1.0-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
+  .\dist\AutoGakumas-Setup-0.1.1-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
   "D:\AutoGakumas\Uninstall.exe" --uninstall --silent | Out-Null
   ```
 
 **ソースから Windows インストーラー／アプリをビルドする場合**：
 
 ```powershell
-# ワンコマンドで Rust wheel + AutoGakumas.exe + 単体インストーラーを生成 -> dist\AutoGakumas-Setup-0.1.0-x64.exe
+# ワンコマンドで Rust wheel + AutoGakumas.exe + 単体インストーラーを生成 -> dist\AutoGakumas-Setup-0.1.1-x64.exe
 # （ルート直下の build_installer.bat をダブルクリックでも可）
 powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_installer.ps1
 

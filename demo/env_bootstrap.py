@@ -35,6 +35,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -157,6 +158,30 @@ def _current_abi_tag() -> str:
     return f"cp{sys.version_info.major}{sys.version_info.minor}"
 
 
+def _is_externally_managed(in_venv: bool) -> bool:
+    """Return True if the active interpreter carries a PEP 668 EXTERNALLY-MANAGED marker."""
+    if in_venv:
+        return False
+    try:
+        stdlib_dir = sysconfig.get_path("stdlib")
+        if stdlib_dir and (Path(stdlib_dir) / "EXTERNALLY-MANAGED").is_file():
+            return True
+    except Exception:
+        pass
+    for cand in (
+        Path(sys.prefix) / "EXTERNALLY-MANAGED",
+        Path(sys.prefix) / "Lib" / "EXTERNALLY-MANAGED",
+    ):
+        if cand.is_file():
+            return True
+    return False
+
+
+def _is_pep668_error(output: str) -> bool:
+    low = (output or "").lower()
+    return "externally-managed-environment" in low or "externally managed" in low
+
+
 def _find_cargo_exe() -> Optional[str]:
     found = shutil.which("cargo")
     if found:
@@ -269,6 +294,7 @@ def check_environment(
         getattr(sys, "base_prefix", sys.prefix) != sys.prefix
         or hasattr(sys, "real_prefix")
     )
+    externally_managed = _is_externally_managed(in_venv)
     local_venv_py = base_root / ".venv" / "Scripts" / "python.exe"
     bundled_py = base_root / "runtime" / "python" / "python.exe"
 
@@ -310,6 +336,10 @@ def check_environment(
             warnings.append("Rust 原生加速模块未安装，检测到本机 cargo，可自动编译安装。")
         else:
             warnings.append("Rust 原生加速模块未安装，当前将回退至纯 Python 引擎。")
+    if externally_managed and (not ready or not accelerated_ready):
+        warnings.append(
+            "当前 Python 环境受 PEP 668 外部管理保护 (EXTERNALLY-MANAGED)，请通过 setup_env.bat / scripts/setup_env.ps1 自动创建隔离 .venv 虚拟环境。"
+        )
     if sys.platform == "win32" and not webview2_ok:
         warnings.append("未检测到 Microsoft Edge WebView2 Runtime，桌面端窗口需要安装 WebView2。")
 
@@ -323,6 +353,7 @@ def check_environment(
         "python_ok": python_ok,
         "abi_tag": _current_abi_tag(),
         "in_venv": in_venv,
+        "externally_managed": externally_managed,
         "local_venv_exists": local_venv_py.is_file(),
         "local_venv_python": str(local_venv_py),
         "bundled_python_exists": bundled_py.is_file(),
@@ -391,12 +422,28 @@ def _pip_install_with_mirrors(
     cwd: Path,
     log_file: Path,
     callback: Optional[Callable[[str], None]] = None,
+    break_system_packages: bool = False,
 ) -> Tuple[bool, str]:
-    base_cmd = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", *pip_args]
+    extra_flags = ["--break-system-packages"] if break_system_packages else []
+    base_cmd = [
+        sys.executable,
+        "-m",
+        "pip",
+        "install",
+        "--disable-pip-version-check",
+        "--timeout",
+        "25",
+        "--retries",
+        "2",
+        *extra_flags,
+        *pip_args,
+    ]
     _append_setup_log(log_file, f"Running: {' '.join(base_cmd)}", callback)
     rc, out = _run_subprocess(base_cmd, cwd=cwd, timeout=360)
     if rc == 0:
         return True, out
+    if _is_pep668_error(out) and not break_system_packages:
+        return False, out
 
     last_out = out
     for index_url, trusted_host in PYPI_FALLBACK_MIRRORS:
@@ -406,10 +453,15 @@ def _pip_install_with_mirrors(
             "pip",
             "install",
             "--disable-pip-version-check",
+            "--timeout",
+            "30",
+            "--retries",
+            "2",
             "-i",
             index_url,
             "--trusted-host",
             trusted_host,
+            *extra_flags,
             *pip_args,
         ]
         _append_setup_log(log_file, f"Default PyPI failed (rc={rc}); retrying mirror {trusted_host}...", callback)
@@ -427,6 +479,7 @@ def ensure_environment(
     log_dir: Optional[str | Path] = None,
     configs_dir: Optional[str | Path] = None,
     force_reinstall_wheel: bool = False,
+    break_system_packages: bool = False,
     progress_callback: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     """
@@ -466,45 +519,57 @@ def ensure_environment(
             "status": status,
         }
 
-    # 1. Install any missing runtime pip packages (never touches already-installed packages)
+    extra_pip_flags = ["--break-system-packages"] if break_system_packages else []
     missing_specs: List[str] = list(status["missing_pip_specs"])
-    if missing_specs:
-        if importlib.util.find_spec("pip") is None:
-            _append_setup_log(setup_log, "pip not found; bootstrapping via ensurepip...", progress_callback)
-            rc_ep, out_ep = _run_subprocess([sys.executable, "-m", "ensurepip", "--upgrade"], cwd=base_root, timeout=180)
-            if rc_ep == 0:
-                actions_taken.append("ensurepip")
-            else:
-                errors.append(f"ensurepip failed: {out_ep[-400:]}")
-                _append_setup_log(setup_log, f"ERROR: ensurepip failed: {out_ep[-400:]}", progress_callback)
-
-        if not errors:
-            ok_pip, out_pip = _pip_install_with_mirrors(
-                missing_specs,
-                cwd=base_root,
-                log_file=setup_log,
-                callback=progress_callback,
-            )
-            if ok_pip:
-                actions_taken.append(f"pip_install({','.join(status['missing_packages'])})")
-                _append_setup_log(setup_log, f"Installed missing packages: {missing_specs}", progress_callback)
-            else:
-                err_tail = out_pip[-600:] if out_pip else "unknown pip error"
-                errors.append(f"pip install failed: {err_tail}")
-                _append_setup_log(setup_log, f"ERROR: pip install failed: {err_tail}", progress_callback)
-
-    # 2. Ensure Rust native accelerator (`gakumas_sim_rs`) ONLY when missing (or explicitly forced offline)
     need_rust = (not (status["rust_ppo_available"] and status["rust_ismcts_available"])) or (
         force_reinstall_wheel and "gakumas_sim_rs" not in sys.modules
     )
-    if need_rust:
-        wheels = find_compatible_rust_wheels(base_root)
+    wheels_for_rust = find_compatible_rust_wheels(base_root) if need_rust else []
+    rust_manifest = base_root / "rust_sim" / "Cargo.toml"
+    cargo_exe = _find_cargo_exe() if need_rust else None
+    need_pip = bool(missing_specs or (need_rust and (bool(wheels_for_rust) or bool(cargo_exe and rust_manifest.is_file()))))
+
+    if need_pip and importlib.util.find_spec("pip") is None:
+        _append_setup_log(setup_log, "pip not found; bootstrapping via ensurepip...", progress_callback)
+        rc_ep, out_ep = _run_subprocess([sys.executable, "-m", "ensurepip", "--upgrade"], cwd=base_root, timeout=180)
+        if rc_ep == 0:
+            actions_taken.append("ensurepip")
+        else:
+            errors.append(f"ensurepip failed: {out_ep[-400:]}")
+            _append_setup_log(setup_log, f"ERROR: ensurepip failed: {out_ep[-400:]}", progress_callback)
+
+    # 1. Install any missing runtime pip packages (never touches already-installed packages)
+    if missing_specs and not errors:
+        ok_pip, out_pip = _pip_install_with_mirrors(
+            missing_specs,
+            cwd=base_root,
+            log_file=setup_log,
+            callback=progress_callback,
+            break_system_packages=break_system_packages,
+        )
+        if ok_pip:
+            actions_taken.append(f"pip_install({','.join(status['missing_packages'])})")
+            _append_setup_log(setup_log, f"Installed missing packages: {missing_specs}", progress_callback)
+        else:
+            err_tail = out_pip[-600:] if out_pip else "unknown pip error"
+            if _is_pep668_error(out_pip) and not break_system_packages:
+                err_tail = (
+                    f"{err_tail}\nHint: Detected PEP 668 externally-managed Python (e.g. uv). "
+                    "Run scripts/setup_env.ps1 (or setup_env.bat) to provision an isolated .venv automatically, "
+                    "or pass --break-system-packages."
+                )
+            errors.append(f"pip install failed: {err_tail}")
+            _append_setup_log(setup_log, f"ERROR: pip install failed: {err_tail}", progress_callback)
+
+    # 2. Ensure Rust native accelerator (`gakumas_sim_rs`) ONLY when missing (or explicitly forced offline)
+    if need_rust and not errors:
+        wheels = wheels_for_rust
         installed_rust = False
         if wheels:
             target_whl = wheels[0]
             _append_setup_log(setup_log, f"Installing prebuilt Rust wheel: {target_whl.name}", progress_callback)
             rc_w, out_w = _run_subprocess(
-                [sys.executable, "-m", "pip", "install", "--no-deps", "--force-reinstall", str(target_whl)],
+                [sys.executable, "-m", "pip", "install", "--no-deps", "--force-reinstall", *extra_pip_flags, str(target_whl)],
                 cwd=base_root,
                 timeout=180,
             )
@@ -513,11 +578,15 @@ def ensure_environment(
                 installed_rust = True
             else:
                 err_tail = out_w[-500:] if out_w else "wheel install failed"
+                if _is_pep668_error(out_w) and not break_system_packages:
+                    err_tail = (
+                        f"{err_tail}\nHint: Detected PEP 668 externally-managed Python (e.g. uv). "
+                        "Run scripts/setup_env.ps1 (or setup_env.bat) to provision an isolated .venv automatically, "
+                        "or pass --break-system-packages."
+                    )
                 errors.append(f"Rust wheel install failed: {err_tail}")
                 _append_setup_log(setup_log, f"WARN: Rust wheel install failed: {err_tail}", progress_callback)
 
-        rust_manifest = base_root / "rust_sim" / "Cargo.toml"
-        cargo_exe = _find_cargo_exe()
         if not installed_rust and cargo_exe and rust_manifest.is_file():
             if importlib.util.find_spec("maturin") is None:
                 _append_setup_log(setup_log, "Installing maturin for Rust extension build...", progress_callback)
@@ -526,6 +595,7 @@ def ensure_environment(
                     cwd=base_root,
                     log_file=setup_log,
                     callback=progress_callback,
+                    break_system_packages=break_system_packages,
                 )
                 if ok_mat:
                     actions_taken.append("pip_install(maturin)")
@@ -560,7 +630,7 @@ def ensure_environment(
                     new_wheels = find_compatible_rust_wheels(base_root)
                     if new_wheels:
                         rc_i, out_i = _run_subprocess(
-                            [sys.executable, "-m", "pip", "install", "--no-deps", "--force-reinstall", str(new_wheels[0])],
+                            [sys.executable, "-m", "pip", "install", "--no-deps", "--force-reinstall", *extra_pip_flags, str(new_wheels[0])],
                             cwd=base_root,
                             timeout=180,
                         )
@@ -576,7 +646,14 @@ def ensure_environment(
     final_status = check_environment(base_root, log_dir=resolved_logs, configs_dir=resolved_configs)
     ok_overall = bool(final_status["ready"] and not errors)
 
-    if not actions_taken:
+    if errors:
+        _append_setup_log(
+            setup_log,
+            f"ERROR: Environment setup failed (errors={len(errors)}, actions={actions_taken}, "
+            f"ready={final_status['ready']}, accelerated={final_status['accelerated_ready']}).",
+            progress_callback,
+        )
+    elif not actions_taken:
         _append_setup_log(
             setup_log,
             f"Environment already healthy (ready={final_status['ready']}, accelerated={final_status['accelerated_ready']}).",
@@ -607,8 +684,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description="AutoGakumas automatic runtime environment checker & provisioner",
     )
     parser.add_argument("--check", action="store_true", help="Check runtime environment status without installing")
+    parser.add_argument(
+        "--require-accelerated",
+        action="store_true",
+        help="With --check, require gakumas_sim_rs Rust acceleration in addition to base Python packages",
+    )
     parser.add_argument("--setup", "--repair", dest="setup", action="store_true", help="Install missing runtime deps and Rust wheel")
     parser.add_argument("--force-wheel", action="store_true", help="Force reinstall compatible gakumas_sim_rs wheel (offline CLI only)")
+    parser.add_argument(
+        "--break-system-packages",
+        action="store_true",
+        help="Forward --break-system-packages to pip (only for explicit system-Python installs)",
+    )
     parser.add_argument("--json", dest="as_json", action="store_true", help="Print structured JSON output")
     parser.add_argument("--app-root", default=None, help="Application root directory override")
     parser.add_argument("--log-dir", default=None, help="Logs directory override")
@@ -627,13 +714,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             log_dir=args.log_dir,
             configs_dir=args.configs_dir,
         )
-        ok = bool(report["ready"])
+        ok = bool(report["ready"] and (report["accelerated_ready"] or not args.require_accelerated))
     else:
         report = ensure_environment(
             args.app_root,
             log_dir=args.log_dir,
             configs_dir=args.configs_dir,
             force_reinstall_wheel=bool(args.force_wheel),
+            break_system_packages=bool(args.break_system_packages),
         )
         ok = bool(report["ok"])
 
