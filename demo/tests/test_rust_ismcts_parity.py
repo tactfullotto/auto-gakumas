@@ -207,37 +207,67 @@ def _python_inspect_root_and_priors(
                 root_mask[a] = True
 
         if not handled_armed_active and len(root_legal) > 1:
-            if sim.card_uses_remaining == 1:
-                dom_aids = {
-                    a
-                    for a in root_legal
-                    if root_map.get(a, ("", -1))[0] == "card"
-                    and sim.is_safe_dominating_free_card(sim.hand[root_map[a][1]])
-                }
-            else:
-                dom_aids = {
-                    a
-                    for a in root_legal
-                    if root_map.get(a, ("", -1))[0] == "card"
-                    and sim.has_unused_memory_extra_use(sim.hand[root_map[a][1]])
-                    and sim.is_safe_dominating_free_card(sim.hand[root_map[a][1]])
-                }
-                if dom_aids:
-                    dom_aids |= {
+            legal_h_indices = {
+                root_map[a][1]
+                for a in root_legal
+                if root_map.get(a, ("", -1))[0] == "card"
+            }
+            non_deferred_root = [
+                a
+                for a in root_legal
+                if not (
+                    root_map.get(a, ("", -1))[0] == "card"
+                    and sim.should_defer_exiler_for_free_trouble_generator(
+                        sim.hand[root_map[a][1]],
+                        candidate_hand_indices=legal_h_indices,
+                    )
+                )
+            ]
+            if non_deferred_root and len(non_deferred_root) != len(root_legal):
+                root_legal = non_deferred_root
+                root_mask = np.zeros_like(root_mask)
+                for a in root_legal:
+                    root_mask[a] = True
+
+            if len(root_legal) > 1:
+                if sim.card_uses_remaining == 1:
+                    dom_aids = {
                         a
                         for a in root_legal
                         if root_map.get(a, ("", -1))[0] == "card"
                         and sim.is_safe_dominating_free_card(sim.hand[root_map[a][1]])
                     }
-            if dom_aids:
-                pruned_legal = [
-                    a for a in root_legal if a in dom_aids or root_map.get(a, ("", -1))[0] == "drink"
-                ]
-                if pruned_legal:
-                    root_legal = pruned_legal
-                    root_mask = np.zeros_like(root_mask)
-                    for a in root_legal:
-                        root_mask[a] = True
+                else:
+                    dom_aids = {
+                        a
+                        for a in root_legal
+                        if root_map.get(a, ("", -1))[0] == "card"
+                        and (
+                            sim.has_unused_memory_extra_use(sim.hand[root_map[a][1]])
+                            or sim.is_free_trouble_gen_paired_with_free_exiler(sim.hand[root_map[a][1]])
+                            or (
+                                not sim.should_preserve_active_troubles()
+                                and sim.can_exile_deck_or_discard_trouble_on_play(sim.hand[root_map[a][1]])
+                            )
+                        )
+                        and sim.is_safe_dominating_free_card(sim.hand[root_map[a][1]])
+                    }
+                    if dom_aids:
+                        dom_aids |= {
+                            a
+                            for a in root_legal
+                            if root_map.get(a, ("", -1))[0] == "card"
+                            and sim.is_safe_dominating_free_card(sim.hand[root_map[a][1]])
+                        }
+                if dom_aids:
+                    pruned_legal = [
+                        a for a in root_legal if a in dom_aids or root_map.get(a, ("", -1))[0] == "drink"
+                    ]
+                    if pruned_legal:
+                        root_legal = pruned_legal
+                        root_mask = np.zeros_like(root_mask)
+                        for a in root_legal:
+                            root_mask[a] = True
 
         if agent.codec.end_turn_action_id in root_legal and len(root_legal) > 1:
             has_non_trouble_card = any(

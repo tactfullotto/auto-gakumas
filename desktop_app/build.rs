@@ -182,8 +182,8 @@ fn compile_win32_resources(out_dir: &Path) -> Option<PathBuf> {
         r#"1 ICON "{ico}"
 
 1 VERSIONINFO
-FILEVERSION 0,1,1,0
-PRODUCTVERSION 0,1,1,0
+FILEVERSION 0,1,2,0
+PRODUCTVERSION 0,1,2,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -196,11 +196,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "AutoGakumas"
             VALUE "FileDescription", "AutoGakumas H.I.F Desktop & Installer"
-            VALUE "FileVersion", "0.1.1.0"
+            VALUE "FileVersion", "0.1.2.0"
             VALUE "InternalName", "AutoGakumas"
             VALUE "OriginalFilename", "AutoGakumas.exe"
             VALUE "ProductName", "AutoGakumas"
-            VALUE "ProductVersion", "0.1.1"
+            VALUE "ProductVersion", "0.1.2"
         END
     END
     BLOCK "VarFileInfo"

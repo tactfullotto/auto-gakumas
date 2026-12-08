@@ -120,16 +120,46 @@ class ISMCTSAgent:
                 and sim.turn <= int(cfg.early_trouble_exile_max_turn)
                 and sim.has_trouble_in_deck_or_discard()
             )
+            legal_h_indices = {
+                action_map[a][1]
+                for a in legal_actions
+                if action_map.get(a, ("", -1))[0] == "card" and 0 <= action_map[a][1] < len(sim.hand)
+            }
             extra_use_aids: List[int] = []
             early_exile_aids: List[int] = []
             late_mem_exile_aids: List[int] = []
+            deferred_exile_aids: List[int] = []
+            paired_gen_aids: List[int] = []
             modified = False
             for a in legal_actions:
                 kind, idx = action_map.get(a, ("", -1))
                 if kind == "card" and 0 <= idx < len(sim.hand):
                     inst = sim.hand[idx]
-                    if sim.is_free_action_card(inst):
+                    is_deferred_exiler = sim.should_defer_exiler_for_free_trouble_generator(
+                        inst,
+                        candidate_hand_indices=legal_h_indices,
+                    )
+                    if is_deferred_exiler:
+                        deferred_exile_aids.append(a)
+                    elif sim.is_free_action_card(inst):
                         extra_use_aids.append(a)
+                    if (
+                        not is_deferred_exiler
+                        and not sim.has_trouble_in_deck_or_discard()
+                        and not preserve_troubles
+                        and sim.generates_trouble_card(inst.cfg)
+                        and sim.is_free_action_card(inst)
+                        and any(
+                            sim.can_pair_free_trouble_gen_with_exiler(
+                                inst,
+                                sim.hand[e_idx],
+                                require_free_exiler=False,
+                            )
+                            for e_idx in legal_h_indices
+                            if e_idx != idx
+                        )
+                    ):
+                        paired_gen_aids.append(a)
                     if sim.is_safe_dominating_free_card(inst) and float(priors[a]) < cfg.free_action_prior_floor:
                         priors[a] = cfg.free_action_prior_floor
                         modified = True
@@ -137,8 +167,22 @@ class ISMCTSAgent:
                         inst, has_deck_discard_trouble=True
                     ):
                         early_exile_aids.append(a)
-                    elif has_troubles and sim.has_unused_memory_exile(inst):
+                    elif (not is_deferred_exiler) and has_troubles and sim.has_unused_memory_exile(inst):
                         late_mem_exile_aids.append(a)
+
+            if paired_gen_aids and (not armed_2x) and (not preserve_troubles) and sim.effective_turns_remaining() >= 3:
+                for a in paired_gen_aids:
+                    if float(priors[a]) < float(cfg.early_trouble_exile_prior_floor):
+                        priors[a] = float(cfg.early_trouble_exile_prior_floor)
+                        modified = True
+
+            if deferred_exile_aids and paired_gen_aids:
+                min_gen_p = min(float(priors[g]) for g in paired_gen_aids)
+                defer_cap = max(1e-4, min_gen_p * 0.25)
+                for a in deferred_exile_aids:
+                    if float(priors[a]) > defer_cap:
+                        priors[a] = defer_cap
+                        modified = True
 
             extra_set = set(extra_use_aids)
             for a in early_exile_aids:
@@ -387,37 +431,68 @@ class ISMCTSAgent:
                     root_mask[a] = True
 
             if not handled_armed_active and len(root_legal) > 1:
-                if sim.card_uses_remaining == 1:
-                    dom_aids = {
-                        a for a in root_legal
-                        if root_map.get(a, ("", -1))[0] == "card"
-                        and sim.is_safe_dominating_free_card(sim.hand[root_map[a][1]])
-                    }
-                else:
-                    # Even when card_uses_remaining > 1, never ignore an unused free memory extra-use card!
-                    dom_aids = {
-                        a for a in root_legal
-                        if root_map.get(a, ("", -1))[0] == "card"
-                        and sim.has_unused_memory_extra_use(sim.hand[root_map[a][1]])
-                        and sim.is_safe_dominating_free_card(sim.hand[root_map[a][1]])
-                    }
-                    if dom_aids:
-                        # Allow choosing among all safe dominating free cards (including memory extra-use) & drinks
-                        dom_aids |= {
+                legal_h_indices = {
+                    root_map[a][1]
+                    for a in root_legal
+                    if root_map.get(a, ("", -1))[0] == "card"
+                }
+                non_deferred_root = [
+                    a
+                    for a in root_legal
+                    if not (
+                        root_map.get(a, ("", -1))[0] == "card"
+                        and sim.should_defer_exiler_for_free_trouble_generator(
+                            sim.hand[root_map[a][1]],
+                            candidate_hand_indices=legal_h_indices,
+                        )
+                    )
+                ]
+                if non_deferred_root and len(non_deferred_root) != len(root_legal):
+                    root_legal = non_deferred_root
+                    root_mask = np.zeros_like(root_mask)
+                    for a in root_legal:
+                        root_mask[a] = True
+
+                if len(root_legal) > 1:
+                    if sim.card_uses_remaining == 1:
+                        dom_aids = {
                             a for a in root_legal
                             if root_map.get(a, ("", -1))[0] == "card"
                             and sim.is_safe_dominating_free_card(sim.hand[root_map[a][1]])
                         }
-                if dom_aids:
-                    pruned_legal = [
-                        a for a in root_legal
-                        if a in dom_aids or root_map.get(a, ("", -1))[0] == "drink"
-                    ]
-                    if pruned_legal:
-                        root_legal = pruned_legal
-                        root_mask = np.zeros_like(root_mask)
-                        for a in root_legal:
-                            root_mask[a] = True
+                    else:
+                        # Even when card_uses_remaining > 1, never ignore an unused free memory extra-use card,
+                        # a paired free trouble-generator, or an active deck/discard trouble-exiling free card!
+                        dom_aids = {
+                            a for a in root_legal
+                            if root_map.get(a, ("", -1))[0] == "card"
+                            and (
+                                sim.has_unused_memory_extra_use(sim.hand[root_map[a][1]])
+                                or sim.is_free_trouble_gen_paired_with_free_exiler(sim.hand[root_map[a][1]])
+                                or (
+                                    not sim.should_preserve_active_troubles()
+                                    and sim.can_exile_deck_or_discard_trouble_on_play(sim.hand[root_map[a][1]])
+                                )
+                            )
+                            and sim.is_safe_dominating_free_card(sim.hand[root_map[a][1]])
+                        }
+                        if dom_aids:
+                            # Allow choosing among all safe dominating free cards (including memory extra-use) & drinks
+                            dom_aids |= {
+                                a for a in root_legal
+                                if root_map.get(a, ("", -1))[0] == "card"
+                                and sim.is_safe_dominating_free_card(sim.hand[root_map[a][1]])
+                            }
+                    if dom_aids:
+                        pruned_legal = [
+                            a for a in root_legal
+                            if a in dom_aids or root_map.get(a, ("", -1))[0] == "drink"
+                        ]
+                        if pruned_legal:
+                            root_legal = pruned_legal
+                            root_mask = np.zeros_like(root_mask)
+                            for a in root_legal:
+                                root_mask[a] = True
 
             if self.codec.end_turn_action_id in root_legal and len(root_legal) > 1:
                 has_non_trouble_card = any(

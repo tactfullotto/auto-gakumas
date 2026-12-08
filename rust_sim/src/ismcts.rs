@@ -650,29 +650,37 @@ impl ISMCTSSearcherCore {
                 Self::rebuild_mask(num_actions, &root_legal, &mut root_mask);
             }
 
-            // 6. Safe dominating free card pruning (handles both card_uses_remaining==1 and >1 unused memory extra-use)
+            // 6. Defer deck/discard trouble-exilers behind paired free trouble-generators,
+            //    then apply safe dominating free card pruning (card_uses_remaining==1 and >1)
             if !handled_armed_active && root_legal.len() > 1 {
-                let mut dom_aids: HashSet<usize> = HashSet::new();
-                if sim.card_uses_remaining == 1 {
-                    for &a in &root_legal {
-                        if let Some(SimAction::Card(h_idx)) = root_map[a] {
-                            if sim.is_safe_dominating_free_card(sim.hand[h_idx], None) {
-                                dom_aids.insert(a);
-                            }
+                let mut legal_h = vec![false; sim.hand.len()];
+                for &a in &root_legal {
+                    if let Some(SimAction::Card(h_idx)) = root_map[a] {
+                        if h_idx < legal_h.len() {
+                            legal_h[h_idx] = true;
                         }
                     }
-                } else {
-                    for &a in &root_legal {
-                        if let Some(SimAction::Card(h_idx)) = root_map[a] {
-                            let uid = sim.hand[h_idx];
-                            if sim.has_unused_memory_extra_use(uid)
-                                && sim.is_safe_dominating_free_card(uid, None)
-                            {
-                                dom_aids.insert(a);
-                            }
-                        }
-                    }
-                    if !dom_aids.is_empty() {
+                }
+                let non_deferred: Vec<usize> = root_legal
+                    .iter()
+                    .copied()
+                    .filter(|&a| match root_map[a] {
+                        Some(SimAction::Card(h_idx)) if h_idx < sim.hand.len() => !sim
+                            .should_defer_exiler_for_free_trouble_generator(
+                                sim.hand[h_idx],
+                                Some(&legal_h),
+                            ),
+                        _ => true,
+                    })
+                    .collect();
+                if !non_deferred.is_empty() && non_deferred.len() != root_legal.len() {
+                    root_legal = non_deferred;
+                    Self::rebuild_mask(num_actions, &root_legal, &mut root_mask);
+                }
+
+                if root_legal.len() > 1 {
+                    let mut dom_aids: HashSet<usize> = HashSet::new();
+                    if sim.card_uses_remaining == 1 {
                         for &a in &root_legal {
                             if let Some(SimAction::Card(h_idx)) = root_map[a] {
                                 if sim.is_safe_dominating_free_card(sim.hand[h_idx], None) {
@@ -680,20 +688,43 @@ impl ISMCTSSearcherCore {
                                 }
                             }
                         }
+                    } else {
+                        for &a in &root_legal {
+                            if let Some(SimAction::Card(h_idx)) = root_map[a] {
+                                let uid = sim.hand[h_idx];
+                                if (sim.has_unused_memory_extra_use(uid)
+                                    || sim.is_free_trouble_gen_paired_with_free_exiler(uid, None)
+                                    || (!sim.should_preserve_active_troubles()
+                                        && sim.can_exile_deck_or_discard_trouble_on_play(uid, None)))
+                                    && sim.is_safe_dominating_free_card(uid, None)
+                                {
+                                    dom_aids.insert(a);
+                                }
+                            }
+                        }
+                        if !dom_aids.is_empty() {
+                            for &a in &root_legal {
+                                if let Some(SimAction::Card(h_idx)) = root_map[a] {
+                                    if sim.is_safe_dominating_free_card(sim.hand[h_idx], None) {
+                                        dom_aids.insert(a);
+                                    }
+                                }
+                            }
+                        }
                     }
-                }
-                if !dom_aids.is_empty() {
-                    let pruned_legal: Vec<usize> = root_legal
-                        .iter()
-                        .copied()
-                        .filter(|&a| {
-                            dom_aids.contains(&a)
-                                || matches!(root_map[a], Some(SimAction::Drink(_)))
-                        })
-                        .collect();
-                    if !pruned_legal.is_empty() {
-                        root_legal = pruned_legal;
-                        Self::rebuild_mask(num_actions, &root_legal, &mut root_mask);
+                    if !dom_aids.is_empty() {
+                        let pruned_legal: Vec<usize> = root_legal
+                            .iter()
+                            .copied()
+                            .filter(|&a| {
+                                dom_aids.contains(&a)
+                                    || matches!(root_map[a], Some(SimAction::Drink(_)))
+                            })
+                            .collect();
+                        if !pruned_legal.is_empty() {
+                            root_legal = pruned_legal;
+                            Self::rebuild_mask(num_actions, &root_legal, &mut root_mask);
+                        }
                     }
                 }
             }
@@ -900,17 +931,55 @@ impl ISMCTSSearcherCore {
                 && sim.turn <= cfg.early_trouble_exile_max_turn
                 && sim.has_trouble_in_deck_or_discard();
 
+            let mut legal_h = vec![false; sim.hand.len()];
+            for &a in legal_actions {
+                if let Some(SimAction::Card(h_idx)) = action_map[a] {
+                    if h_idx < legal_h.len() {
+                        legal_h[h_idx] = true;
+                    }
+                }
+            }
             let mut extra_use_aids: Vec<usize> = Vec::new();
             let mut early_exile_aids: Vec<usize> = Vec::new();
             let mut late_mem_exile_aids: Vec<usize> = Vec::new();
+            let mut deferred_exile_aids: Vec<usize> = Vec::new();
+            let mut paired_gen_aids: Vec<usize> = Vec::new();
             let mut modified = false;
 
             for &a in legal_actions {
                 if let Some(SimAction::Card(h_idx)) = action_map[a] {
                     if h_idx < sim.hand.len() {
                         let uid = sim.hand[h_idx];
-                        if sim.is_free_action_card(uid) {
+                        let is_deferred_exiler = sim
+                            .should_defer_exiler_for_free_trouble_generator(uid, Some(&legal_h));
+                        if is_deferred_exiler {
+                            deferred_exile_aids.push(a);
+                        } else if sim.is_free_action_card(uid) {
                             extra_use_aids.push(a);
+                        }
+                        if !is_deferred_exiler
+                            && !sim.has_trouble_in_deck_or_discard()
+                            && !preserve_troubles
+                            && sim.card_def_by_uid(uid).tags.generates_trouble
+                            && sim.is_free_action_card(uid)
+                        {
+                            let mut has_exiler = false;
+                            for (e_idx, &is_leg) in legal_h.iter().enumerate() {
+                                if is_leg
+                                    && e_idx != h_idx
+                                    && sim.can_pair_free_trouble_gen_with_exiler(
+                                        uid,
+                                        sim.hand[e_idx],
+                                        false,
+                                    )
+                                {
+                                    has_exiler = true;
+                                    break;
+                                }
+                            }
+                            if has_exiler {
+                                paired_gen_aids.push(a);
+                            }
                         }
                         if sim.is_safe_dominating_free_card(uid, None)
                             && priors_out[a] < cfg.free_action_prior_floor
@@ -922,9 +991,39 @@ impl ISMCTSSearcherCore {
                             && sim.can_exile_deck_or_discard_trouble_on_play(uid, Some(true))
                         {
                             early_exile_aids.push(a);
-                        } else if has_troubles && sim.has_unused_memory_exile(uid) {
+                        } else if !is_deferred_exiler
+                            && has_troubles
+                            && sim.has_unused_memory_exile(uid)
+                        {
                             late_mem_exile_aids.push(a);
                         }
+                    }
+                }
+            }
+
+            if !paired_gen_aids.is_empty()
+                && !armed_2x
+                && !preserve_troubles
+                && sim.effective_turns_remaining() >= 3
+            {
+                for &a in &paired_gen_aids {
+                    if priors_out[a] < cfg.early_trouble_exile_prior_floor {
+                        priors_out[a] = cfg.early_trouble_exile_prior_floor;
+                        modified = true;
+                    }
+                }
+            }
+
+            if !deferred_exile_aids.is_empty() && !paired_gen_aids.is_empty() {
+                let min_gen_p = paired_gen_aids
+                    .iter()
+                    .map(|&g| priors_out[g])
+                    .fold(f64::INFINITY, f64::min);
+                let defer_cap = (min_gen_p * 0.25).max(1e-4);
+                for &a in &deferred_exile_aids {
+                    if priors_out[a] > defer_cap {
+                        priors_out[a] = defer_cap;
+                        modified = true;
                     }
                 }
             }
@@ -2776,5 +2875,251 @@ mod tests {
         snap_mot.buffs.insert("motivation".into(), 13); // 13 - 5 = 8 >= 8 => affordable!
         let sim_mot_ok = BattleSim::from_state_snapshot(Arc::clone(&ir), &snap_mot).unwrap();
         assert!(sim_mot_ok.can_play_free_mental_before_armed_active(2, &[1]));
+    }
+
+    #[test]
+    fn test_free_trouble_generator_precedes_deck_trouble_exiler_when_deck_clear() {
+        // Case A/B/C cards:
+        // 0: #711 (Active, cost=2, free extra use, generates trouble #23)
+        // 1: #297 (Mental, stamina=4, free extra use, memory exiles_trouble_on_play=true)
+        // 2: #100 (Mental filler)
+        // 3: #23  (Trouble)
+        let mut c711 = make_card(0, 711, 710, "Boukenshin+", 0);
+        c711.card_type = CardType::Active;
+        c711.cost_var = CostVar::Cost;
+        c711.cost_amount = 2;
+        c711.tags.generates_trouble = true;
+        c711.tags.has_unconditional_card_uses_gain = true;
+        c711.action_blocks = vec![BlockIR {
+            actions: vec![ActionIR::AddCardUses {
+                rhs: ExprIR::Num { value: 1.0 },
+            }],
+            ..Default::default()
+        }];
+
+        let mut c297 = make_card(1, 297, 296, "Tomerarenai+", 1);
+        c297.card_type = CardType::Mental;
+        c297.cost_var = CostVar::Stamina;
+        c297.cost_amount = 4;
+        c297.exiles_trouble_on_play = true;
+        c297.tags.has_unconditional_card_uses_gain = true;
+        c297.action_blocks = vec![BlockIR {
+            actions: vec![ActionIR::AddCardUses {
+                rhs: ExprIR::Num { value: 1.0 },
+            }],
+            ..Default::default()
+        }];
+
+        let mut c100 = make_card(2, 100, 100, "Filler", 2);
+        c100.card_type = CardType::Mental;
+        c100.action_blocks = vec![BlockIR {
+            actions: vec![ActionIR::AssignScore {
+                rhs: ExprIR::Num { value: 20.0 },
+                uses_gi: false,
+                uses_mot: false,
+                uses_genki: false,
+            }],
+            ..Default::default()
+        }];
+
+        let mut c23 = make_card(3, 23, 23, "Nemuke", 3);
+        c23.card_type = CardType::Trouble;
+        c23.rarity = Rarity::T;
+        c23.tags.is_trouble = true;
+
+        let mut ir = make_ir(
+            Plan::Logic,
+            vec![c711, c297, c100, c23.clone()],
+            vec![],
+            vec![],
+            vec![
+                CardSlotIR {
+                    action_id: 0,
+                    card_id: 711,
+                    free_extra_use: false,
+                    exiles_trouble: false,
+                    label: "#711".into(),
+                },
+                CardSlotIR {
+                    action_id: 1,
+                    card_id: 297,
+                    free_extra_use: false,
+                    exiles_trouble: true,
+                    label: "#297".into(),
+                },
+                CardSlotIR {
+                    action_id: 2,
+                    card_id: 100,
+                    free_extra_use: false,
+                    exiles_trouble: false,
+                    label: "#100".into(),
+                },
+                CardSlotIR {
+                    action_id: 3,
+                    card_id: 23,
+                    free_extra_use: false,
+                    exiles_trouble: false,
+                    label: "#23".into(),
+                },
+            ],
+            vec![],
+            4,
+        );
+        ir.battle.prune_dominated_free_actions = true;
+        let ir = Arc::new(ir);
+        let searcher = ISMCTSSearcherCore::new(Arc::clone(&ir), None);
+        let cfg = ISMCTSConfigIR::default();
+        let mut env_mask = vec![false; ir.codec.num_actions];
+        let mut env_map = vec![None; ir.codec.num_actions];
+
+        // Case A: 0 troubles in draw/discard -> #711 first, #297 deferred
+        let mut snap_a = make_base_snapshot(
+            vec![
+                CardInstanceSnapshotIR { uid: 1, def_id: 0, growth: HashMap::new() },
+                CardInstanceSnapshotIR { uid: 2, def_id: 1, growth: HashMap::new() },
+                CardInstanceSnapshotIR { uid: 3, def_id: 2, growth: HashMap::new() },
+            ],
+            vec![1, 2, 3],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            ir.battle.turn_schedule.clone(),
+        );
+        snap_a.stamina = 20;
+        snap_a.genki = 5;
+        snap_a.turn = 2;
+        snap_a.turns_remaining = 4;
+        let mut sim_a = BattleSim::from_state_snapshot(Arc::clone(&ir), &snap_a).unwrap();
+        assert!(sim_a.is_free_trouble_gen_paired_with_free_exiler(1, None));
+        assert!(sim_a.should_defer_exiler_for_free_trouble_generator(2, None));
+        legal_mask_and_map_for_sim(&mut sim_a, true, &mut env_mask, &mut env_map);
+        let env_legal_a: Vec<usize> = (0..ir.codec.num_actions).filter(|&a| env_mask[a]).collect();
+        assert_eq!(env_legal_a, vec![0], "env must narrow to #711 before deferred #297");
+        let insp_a = searcher.inspect_root_and_priors(&mut sim_a, &cfg, None).unwrap();
+        assert_eq!(insp_a.root_legal, vec![0], "ISMCTS must narrow to #711 before deferred #297");
+
+        // Case B: 1 #23 trouble already in draw_pile -> #297 exiles first, #711 not paired
+        let mut snap_b = make_base_snapshot(
+            vec![
+                CardInstanceSnapshotIR { uid: 1, def_id: 0, growth: HashMap::new() },
+                CardInstanceSnapshotIR { uid: 2, def_id: 1, growth: HashMap::new() },
+                CardInstanceSnapshotIR { uid: 3, def_id: 2, growth: HashMap::new() },
+                CardInstanceSnapshotIR { uid: 4, def_id: 3, growth: HashMap::new() },
+            ],
+            vec![1, 2, 3],
+            vec![4],
+            vec![],
+            vec![],
+            vec![],
+            ir.battle.turn_schedule.clone(),
+        );
+        snap_b.stamina = 20;
+        snap_b.genki = 5;
+        snap_b.turn = 2;
+        snap_b.turns_remaining = 4;
+        let mut sim_b = BattleSim::from_state_snapshot(Arc::clone(&ir), &snap_b).unwrap();
+        assert!(!sim_b.should_defer_exiler_for_free_trouble_generator(2, None));
+        assert!(!sim_b.is_free_trouble_gen_paired_with_free_exiler(1, None));
+        let insp_b = searcher.inspect_root_and_priors(&mut sim_b, &cfg, None).unwrap();
+        assert_eq!(insp_b.root_legal, vec![1], "ISMCTS must exile existing draw_pile trouble with #297 first");
+
+        // Case C: HP starvation guard (stamina=5, genki=0, turns_remaining=4):
+        // #711 (cost=2 -> stamina=3) followed by #297 (stamina=4) is unaffordable -> must NOT pair or defer
+        let mut snap_c = snap_a.clone();
+        snap_c.stamina = 5;
+        snap_c.genki = 0;
+        let sim_c = BattleSim::from_state_snapshot(Arc::clone(&ir), &snap_c).unwrap();
+        assert!(!sim_c.can_pair_free_trouble_gen_with_exiler(1, 2, true));
+        assert!(!sim_c.should_defer_exiler_for_free_trouble_generator(2, None));
+
+        // Case D: #713 (+6 motivation) unlocks #299[mem:exile] (motivation cost=3) starting from motivation=0
+        let mut c713 = make_card(0, 713, 712, "Kimagure+", 0);
+        c713.card_type = CardType::Mental;
+        c713.cost_var = CostVar::Cost;
+        c713.cost_amount = 1;
+        c713.tags.generates_trouble = true;
+        c713.tags.has_unconditional_card_uses_gain = true;
+        c713.action_blocks = vec![BlockIR {
+            actions: vec![
+                ActionIR::AssignBuff {
+                    key: BuffKey::Motivation,
+                    assign_op: crate::ir::AssignOp::AddAssign,
+                    rhs: ExprIR::Num { value: 6.0 },
+                },
+                ActionIR::AddCardUses {
+                    rhs: ExprIR::Num { value: 1.0 },
+                },
+            ],
+            ..Default::default()
+        }];
+
+        let mut c299 = make_card(1, 299, 298, "Otomegokoro+", 1);
+        c299.card_type = CardType::Mental;
+        c299.cost_var = CostVar::Motivation;
+        c299.cost_amount = 3;
+        c299.exiles_trouble_on_play = true;
+        c299.tags.has_unconditional_card_uses_gain = true;
+        c299.action_blocks = vec![BlockIR {
+            actions: vec![ActionIR::AddCardUses {
+                rhs: ExprIR::Num { value: 1.0 },
+            }],
+            ..Default::default()
+        }];
+
+        let mut ir_d = make_ir(
+            Plan::Logic,
+            vec![c713, c299, c23],
+            vec![],
+            vec![],
+            vec![
+                CardSlotIR {
+                    action_id: 0,
+                    card_id: 713,
+                    free_extra_use: false,
+                    exiles_trouble: false,
+                    label: "#713".into(),
+                },
+                CardSlotIR {
+                    action_id: 1,
+                    card_id: 299,
+                    free_extra_use: false,
+                    exiles_trouble: true,
+                    label: "#299".into(),
+                },
+                CardSlotIR {
+                    action_id: 2,
+                    card_id: 23,
+                    free_extra_use: false,
+                    exiles_trouble: false,
+                    label: "#23".into(),
+                },
+            ],
+            vec![],
+            3,
+        );
+        ir_d.battle.prune_dominated_free_actions = true;
+        let ir_d = Arc::new(ir_d);
+        let searcher_d = ISMCTSSearcherCore::new(Arc::clone(&ir_d), None);
+
+        let mut snap_d = make_base_snapshot(
+            vec![
+                CardInstanceSnapshotIR { uid: 1, def_id: 0, growth: HashMap::new() },
+                CardInstanceSnapshotIR { uid: 2, def_id: 1, growth: HashMap::new() },
+            ],
+            vec![1, 2],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            ir_d.battle.turn_schedule.clone(),
+        );
+        snap_d.stamina = 20;
+        snap_d.turn = 2;
+        snap_d.turns_remaining = 4;
+        let mut sim_d = BattleSim::from_state_snapshot(Arc::clone(&ir_d), &snap_d).unwrap();
+        assert!(sim_d.can_pair_free_trouble_gen_with_exiler(1, 2, true));
+        let insp_d = searcher_d.inspect_root_and_priors(&mut sim_d, &cfg, None).unwrap();
+        assert_eq!(insp_d.root_legal, vec![0], "#713 must be prioritized to unlock and feed #299");
     }
 }

@@ -126,6 +126,7 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 ### 战斗 — 终结卡连击与资源清零型终结卡规则
 - **成长型终结连击（`#162/#163 → #813/#814`）**：仅在追踪到 `goodConditionTurns ≥ 13` 时触发（或 OCR 被遮挡且处于最后 2 回合时允许）。
 - **资源清零型单发终结卡（`#618/#619 世界一の勇気`、`#152/#153 届いて`）**：严格留至最后 1 回合（`turns_remaining == 1`）；禁止消耗已就绪的 `2x`（`#162/#163` 或 `#25`）以免第二次触发打在已清零数值上；仅在最后 1 回合且缺手时检索。
+- **免行动产眠気卡 → 除外眠気卡零消耗联动（`#711/#713 → #297[mem:exile]/#585` 等）**：当抽牌堆与弃牌堆尚无 `#23 眠気` 且手牌同时持有免行动产眠気过牌卡与牌堆/弃牌除外眠気卡时，自动延后除外卡、优先打出产眠気卡无污染抽牌并获取属性，随后立即打出除外卡将该眠気放逐，白赚一次行动收益（若牌堆/弃牌已有眠気则维持先除外排雷再抽牌；内置双步资源推演与防断费护栏，Python & Rust SO-ISMCTS 1:1 同步）。
 
 ### 战斗 — 出牌可靠性与模拟器自愈同步
 - **手牌动画稳定**：读牌前等待手牌区域帧差均值低于 6.0（最多 3 次探测 × 0.85 秒），避免抽牌动画中误识别。
@@ -180,21 +181,21 @@ python -m demo.env_bootstrap --setup
 
 ## 使用指南
 
-### 方式一：Windows 安装包 / 原生桌面端（`AutoGakumas-Setup-0.1.1-x64.exe` / `AutoGakumas.exe`，推荐）
+### 方式一：Windows 安装包 / 原生桌面端（`AutoGakumas-Setup-0.1.2-x64.exe` / `AutoGakumas.exe`，推荐）
 
 **直接安装（图形向导 / 静默安装）**：
-- 双击 **`dist\AutoGakumas-Setup-0.1.1-x64.exe`** 启动 Windows 原生安装向导（默认安装至 `%LOCALAPPDATA%\Programs\AutoGakumas`，无需管理员权限，自动创建桌面/开始菜单快捷方式并注册到系统「应用和功能」）。
+- 双击 **`dist\AutoGakumas-Setup-0.1.2-x64.exe`** 启动 Windows 原生安装向导（默认安装至 `%LOCALAPPDATA%\Programs\AutoGakumas`，无需管理员权限，自动创建桌面/开始菜单快捷方式并注册到系统「应用和功能」）。
 - 卸载时通过系统「应用和功能」或安装目录内 `Uninstall.exe` 卸载，**默认保留您的 `configs/` 配置与 `logs/` 日志**（勾选「同时删除个人配置与运行日志」或传入 `--purge-user-data` 才会一并清理）。
 - 支持静默安装/卸载参数（适合自动化部署）：
   ```powershell
-  .\dist\AutoGakumas-Setup-0.1.1-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
+  .\dist\AutoGakumas-Setup-0.1.2-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
   "D:\AutoGakumas\Uninstall.exe" --uninstall --silent | Out-Null
   ```
 
 **从源码一键打包 Windows 安装包 / 桌面端**：
 
 ```powershell
-# 一键构建 Rust 加速轮子 + AutoGakumas.exe + Windows 安装包 -> dist\AutoGakumas-Setup-0.1.1-x64.exe
+# 一键构建 Rust 加速轮子 + AutoGakumas.exe + Windows 安装包 -> dist\AutoGakumas-Setup-0.1.2-x64.exe
 # （也可直接双击根目录 build_installer.bat）
 powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_installer.ps1
 

@@ -394,21 +394,59 @@ class GakumasActionCodec:
                 if early_ret:
                     return mask, action_map
 
+            legal_h_indices = {
+                idx for kind, idx in action_map.values() if kind == "card"
+            }
+            deferred_exiler_aids = {
+                aid
+                for aid, (kind, idx) in action_map.items()
+                if kind == "card"
+                and sim.should_defer_exiler_for_free_trouble_generator(
+                    sim.hand[idx],
+                    candidate_hand_indices=legal_h_indices,
+                )
+            }
+            if deferred_exiler_aids and len(deferred_exiler_aids) < len(action_map):
+                action_map = {aid: v for aid, v in action_map.items() if aid not in deferred_exiler_aids}
+                for aid in deferred_exiler_aids:
+                    mask[aid] = False
+
             if sim.card_uses_remaining == 1:
                 dom_aids = {
                     aid
                     for aid, (kind, idx) in action_map.items()
                     if kind == "card" and sim.is_safe_dominating_free_card(sim.hand[idx], playable=True)
                 }
+            else:
+                dom_aids = {
+                    aid
+                    for aid, (kind, idx) in action_map.items()
+                    if kind == "card"
+                    and (
+                        sim.has_unused_memory_extra_use(sim.hand[idx])
+                        or sim.is_free_trouble_gen_paired_with_free_exiler(sim.hand[idx])
+                        or (
+                            not sim.should_preserve_active_troubles()
+                            and sim.can_exile_deck_or_discard_trouble_on_play(sim.hand[idx])
+                        )
+                    )
+                    and sim.is_safe_dominating_free_card(sim.hand[idx], playable=True)
+                }
                 if dom_aids:
-                    action_map = {
-                        aid: v
-                        for aid, v in action_map.items()
-                        if aid in dom_aids or v[0] == "drink"
+                    dom_aids |= {
+                        aid
+                        for aid, (kind, idx) in action_map.items()
+                        if kind == "card" and sim.is_safe_dominating_free_card(sim.hand[idx], playable=True)
                     }
-                    mask.fill(False)
-                    for aid in action_map:
-                        mask[aid] = True
+            if dom_aids:
+                action_map = {
+                    aid: v
+                    for aid, v in action_map.items()
+                    if aid in dom_aids or v[0] == "drink"
+                }
+                mask.fill(False)
+                for aid in action_map:
+                    mask[aid] = True
 
             if (
                 self.end_turn_action_id in action_map

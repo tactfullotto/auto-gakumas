@@ -3267,6 +3267,8 @@ class LiveBattlePlanner:
             inst = next((c for c in sim.hand if c.cfg.card_id == cid), None)
             if inst is None:
                 inst = next((c for c in sim.hand if c.cfg.base_id == cid), None)
+        if inst is not None and sim is not None and sim.should_defer_exiler_for_free_trouble_generator(inst):
+            return 0
         if is_desc_free or (inst is not None and sim is not None and sim.is_free_action_card(inst)):
             return 2
         if sim is None or inst is None:
@@ -3918,6 +3920,73 @@ class LiveBattlePlanner:
                         if combo_root_pool:
                             allowed_root = combo_root_pool
 
+        # Defer deck/discard trouble-exilers (#297[mem:exile], #585, etc.) behind ready free trouble-generators
+        # (#711/#713/etc.) at root whenever draw/discard have 0 troubles, keeping Python & prebuilt Rust wheels aligned.
+        if aid_to_ui and self._sim is not None and not self._sim.has_trouble_in_deck_or_discard() and not self._sim.should_preserve_active_troubles():
+            root_cand_aids = set(allowed_root) if allowed_root is not None else set(aid_to_ui.keys())
+            if len(root_cand_aids) > 1:
+                aid_to_hand_idx: Dict[int, int] = {}
+                for aid_c in root_cand_aids:
+                    act_c = aid_to_ui.get(aid_c)
+                    if act_c is None or act_c.action_type != "play_card":
+                        continue
+                    cid_c = int((act_c.payload or {}).get("card_id") or 0)
+                    h_idx_c = next(
+                        (
+                            hi
+                            for hi, c in enumerate(self._sim.hand)
+                            if self._codec.card_slot_index(c.cfg) == aid_c
+                        ),
+                        None,
+                    )
+                    if h_idx_c is None and cid_c > 0:
+                        h_idx_c = next(
+                            (
+                                hi
+                                for hi, c in enumerate(self._sim.hand)
+                                if c.cfg.card_id == cid_c or c.cfg.base_id == cid_c
+                            ),
+                            None,
+                        )
+                    if h_idx_c is not None:
+                        aid_to_hand_idx[aid_c] = h_idx_c
+                cand_h_indices = set(aid_to_hand_idx.values())
+                deferred_root_aids = {
+                    aid_c
+                    for aid_c, h_idx_c in aid_to_hand_idx.items()
+                    if self._sim.should_defer_exiler_for_free_trouble_generator(
+                        self._sim.hand[h_idx_c],
+                        candidate_hand_indices=cand_h_indices,
+                    )
+                }
+                if deferred_root_aids and len(deferred_root_aids) < len(root_cand_aids):
+                    narrowed_gen_root = {aid_c for aid_c in root_cand_aids if aid_c not in deferred_root_aids}
+                    paired_dom_root = {
+                        aid_c
+                        for aid_c in narrowed_gen_root
+                        if aid_c in aid_to_hand_idx
+                        and self._sim.is_free_trouble_gen_paired_with_free_exiler(
+                            self._sim.hand[aid_to_hand_idx[aid_c]]
+                        )
+                        and self._sim.is_safe_dominating_free_card(self._sim.hand[aid_to_hand_idx[aid_c]])
+                    }
+                    if paired_dom_root:
+                        all_dom_root = {
+                            aid_c
+                            for aid_c in narrowed_gen_root
+                            if aid_c in aid_to_hand_idx
+                            and self._sim.is_safe_dominating_free_card(self._sim.hand[aid_to_hand_idx[aid_c]])
+                        }
+                        dom_filtered = {
+                            aid_c
+                            for aid_c in narrowed_gen_root
+                            if aid_c in all_dom_root
+                            or (aid_to_ui.get(aid_c) is not None and aid_to_ui[aid_c].action_type == "use_drink")
+                        }
+                        if dom_filtered:
+                            narrowed_gen_root = dom_filtered
+                    allowed_root = narrowed_gen_root
+
         best_aid, mcts_stats = self._ismcts.select_action(self._sim, self._rng, allowed_root_actions=allowed_root)
         if isinstance(mcts_stats, dict):
             be_used = mcts_stats.get("backend") or getattr(self._ismcts, "last_backend", None)
@@ -3938,6 +4007,24 @@ class LiveBattlePlanner:
             enc_obs = self._encoder.encode(self._sim)
             ui_mask = np.zeros(self._codec.num_actions, dtype=bool)
             cand_pool = allowed_root if allowed_root is not None else set(aid_to_ui.keys())
+            cand_h_map = {
+                aid: hi
+                for aid in cand_pool
+                if aid_to_ui[aid].action_type == "play_card"
+                for hi, c in enumerate(self._sim.hand)
+                if self._codec.card_slot_index(c.cfg) == aid
+            }
+            cand_h_set = set(cand_h_map.values())
+            deferred_cand = {
+                aid
+                for aid, hi in cand_h_map.items()
+                if self._sim.should_defer_exiler_for_free_trouble_generator(
+                    self._sim.hand[hi],
+                    candidate_hand_indices=cand_h_set,
+                )
+            }
+            if deferred_cand and len(deferred_cand) < len(cand_pool):
+                cand_pool = {aid for aid in cand_pool if aid not in deferred_cand}
             if self._sim.card_uses_remaining == 1:
                 dom_cand_aids = {
                     aid

@@ -126,6 +126,7 @@ On the final shop visit (`W8 インターバル`), fills all drink slots first, 
 ### Battle — finisher combo & resource-zeroing finisher rules
 - **Scaling finisher (`#162/#163 → #813/#814`)**: combo is only allowed when tracked `goodConditionTurns ≥ 13` (or OCR is occluded in the last 2 turns while the finisher is visually playable).
 - **Resource-zeroing solo finishers (`#618/#619 世界一の勇気`, `#152/#153 届いて`)**: held strictly until the final turn (`turns_remaining == 1`), never paired with armed `2x` (`#162/#163` or `#25`) so the second trigger doesn't fire on a zeroed stat, and tutored only on the final turn if missing from hand.
+- **Free trouble-generator → deck/discard trouble-exiler combo ordering (`#711/#713 → #297[mem:exile]/#585`, etc.)**: when `draw_pile` and `discard_pile` contain 0 `#23 眠気` and hand holds both a free trouble-generating draw/stat card and a deck/discard trouble-exiler, the planner defers the exiler, plays the generator first (drawing from a clean deck and gaining stats), and immediately exiles the newly created `眠気` afterward for a net-free action (reversing to exile-first whenever deck/discard already holds `眠気`; guarded by two-step resource projection & starvation checks with 1:1 Python/Rust SO-ISMCTS parity).
 
 ### Battle — tap reliability & simulator self-healing
 - **Hand animation stabiliser**: waits for hand-area motion < 6.0 mean-pixel-delta (up to 3 probes × 0.85 s) before reading cards.
@@ -180,21 +181,21 @@ The bootstrapper automatically (logging to `logs/env_setup.log`):
 
 ## Usage Guide
 
-### Option 1: Windows Installer / Native Desktop App (`AutoGakumas-Setup-0.1.1-x64.exe` / `AutoGakumas.exe`, Recommended)
+### Option 1: Windows Installer / Native Desktop App (`AutoGakumas-Setup-0.1.2-x64.exe` / `AutoGakumas.exe`, Recommended)
 
 **Installing (GUI Wizard / Unattended CLI)**:
-- Double-click **`dist\AutoGakumas-Setup-0.1.1-x64.exe`** to launch the native Windows Setup Wizard (installs per-user to `%LOCALAPPDATA%\Programs\AutoGakumas` by default with no UAC admin prompt, creates Desktop & Start Menu shortcuts, and registers in Windows "Apps & Features").
+- Double-click **`dist\AutoGakumas-Setup-0.1.2-x64.exe`** to launch the native Windows Setup Wizard (installs per-user to `%LOCALAPPDATA%\Programs\AutoGakumas` by default with no UAC admin prompt, creates Desktop & Start Menu shortcuts, and registers in Windows "Apps & Features").
 - Uninstalling via "Apps & Features" or `Uninstall.exe` **preserves your `configs/` and `logs/` by default** (pass `--purge-user-data` or check the purge box in the GUI to remove them too).
 - Supports unattended silent CLI flags:
   ```powershell
-  .\dist\AutoGakumas-Setup-0.1.1-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
+  .\dist\AutoGakumas-Setup-0.1.2-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
   "D:\AutoGakumas\Uninstall.exe" --uninstall --silent | Out-Null
   ```
 
 **Building the Windows Installer / Desktop App from source**:
 
 ```powershell
-# One-command build: Rust wheel + AutoGakumas.exe + standalone installer -> dist\AutoGakumas-Setup-0.1.1-x64.exe
+# One-command build: Rust wheel + AutoGakumas.exe + standalone installer -> dist\AutoGakumas-Setup-0.1.2-x64.exe
 # (Or double-click build_installer.bat in the repo root)
 powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_installer.ps1
 

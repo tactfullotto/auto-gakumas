@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build & publish (e.g. v0.1.1)'
+        description: 'Release tag to build & publish (e.g. v0.1.2)'
         required: true
-        default: 'v0.1.1'
+        default: 'v0.1.2'
 
 permissions:
   contents: write
@@ -41,9 +41,10 @@ jobs:
           python -m pip install --upgrade pip maturin
           python -m maturin --version
 
-      - name: Run desktop & installer Rust unit tests
+      - name: Run Rust unit tests (rust_sim & desktop_app)
         shell: pwsh
         run: |
+          cargo test --release --manifest-path rust_sim\Cargo.toml
           cargo test --release --manifest-path desktop_app\Cargo.toml
 
       - name: Build Windows installer (AutoGakumas-Setup-x64.exe)
@@ -144,12 +145,12 @@ jobs:
           $notes = @(
             "## AutoGakumas $ver — Windows 安装包发布",
             "",
-            "### 本次更新修复说明 ($tag)",
-            "- **修复 ${bt}uv${bt} / PEP 668 (${bt}EXTERNALLY-MANAGED${bt}) Python 环境下首次自动配环境失败（${bt}setup_env.ps1${bt} 退出码 1）**：",
-            "  - **问题根因**：若本机默认 Python 3.12 由 ${bt}uv${bt} 等工具外部托管（携带 ${bt}Lib\EXTERNALLY-MANAGED${bt}），且此前已安装 6 个基础 Python 依赖但尚未安装原生 Rust 加速模块 ${bt}gakumas_sim_rs${bt}，旧版 ${bt}setup_env.ps1${bt} 仅以 ${bt}--check${bt} 校验纯 Python 依赖而误判基础环境已就绪，跳过了隔离 ${bt}.venv${bt} 虚拟环境的创建，导致后续直接向 ${bt}uv${bt} 基础 Python 执行 ${bt}pip install${bt} 内置 Rust wheel 时触发 ${bt}error: externally-managed-environment${bt} 报错退出。",
-            "  - **修复内容**：",
-            "    - ${bt}demo/env_bootstrap.py${bt} 新增 ${bt}--require-accelerated${bt} 加速就绪严格校验与 PEP 668 状态检测，修正错误场景下误打印 ${bt}Environment already healthy${bt} 的日志问题，并为默认 PyPI 增加快速超时以加速回退国内镜像。",
-            "    - ${bt}scripts/setup_env.ps1${bt} 改为基于 ${bt}--check --require-accelerated${bt} 判定就绪——只要基础 Python 未同时具备依赖包与 ${bt}gakumas_sim_rs${bt}，即自动创建并使用安装目录下的隔离 ${bt}.venv${bt} 虚拟环境（绝不修改 ${bt}uv${bt}/系统基础 Python）；同时增强 ${bt}%USERPROFILE%\.local\bin\python.exe${bt} 探测、损坏 ${bt}.venv${bt} 自愈重建与 ${bt}uv venv --seed${bt} 兜底。",
+            "### 本次更新说明 ($tag)",
+            "- **战斗决策算法优化 — 免行动产眠気卡（${bt}#711 冒険心+${bt} / ${bt}#713 気まぐれハート+${bt} 等）→ 除外眠気卡（${bt}#297${bt} 回忆除外 / ${bt}#585 夏夜に咲く思い出+${bt} 等）零消耗白嫖联动**：",
+            "  - **优化场景**：当抽牌堆与弃牌堆中尚无 ${bt}#23 眠気${bt}，且手牌同时持有免行动产眠気过牌卡与牌堆/弃牌除外眠気卡时，旧版优先级可能先打出除外卡导致白白浪费除外机会。",
+            "  - **优化内容**：Python 模拟器/规划器与原生 Rust 加速引擎（${bt}rust_sim${bt} SO-ISMCTS）1:1 同步新增联动顺序裁剪与双步资源推演：牌堆/弃牌无眠気时自动延后除外卡、优先打出免行动产眠気卡无污染抽牌并获取属性，随后立即打出除外卡将新生成的 ${bt}眠気${bt} 精准放逐至除外区，净赚一次免行动收益；若抽牌堆/弃牌堆已有 ${bt}眠気${bt}，则维持先除外排雷再抽牌；同时内置体力/费用防断档护栏与两步资源解锁推演（如 ${bt}#713${bt} 产干劲解锁 ${bt}#299${bt}）。",
+            "- **原生 Rust 加速模块（${bt}gakumas_sim_rs${bt} 0.1.2）覆盖安装自动热升级**：",
+            "  - 旧版（${bt}v0.1.0${bt} / ${bt}v0.1.1${bt}）用户直接运行新版安装包覆盖安装后，${bt}AutoGakumas.exe${bt} 与 ${bt}demo/env_bootstrap.py${bt} 会自动检测 ${bt}.venv${bt} 内旧版 ${bt}0.1.0${bt} 模块并离线热升级至新版 ${bt}0.1.2${bt} wheel（通过子进程探测避免 Windows ${bt}.pyd${bt} 文件锁）。",
             "",
             "### 下载与安装",
             "- 下载下方 **$bt$installerName$bt**（约 $sizeMb MB）并双击运行原生 Windows 安装向导。",

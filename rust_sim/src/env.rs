@@ -404,9 +404,41 @@ pub fn compute_legal_mask_and_map_for_sim(
         return;
     }
 
-    // 4e. Dominating free card on final card use
+    // 4e. Defer deck/discard trouble-exilers behind paired free trouble-generators,
+    //     then apply dominating free-card narrowing.
+    let mut legal_h = vec![false; sim.hand.len()];
+    for opt in map_out.iter() {
+        if let Some(SimAction::Card(h_idx)) = *opt {
+            if h_idx < legal_h.len() {
+                legal_h[h_idx] = true;
+            }
+        }
+    }
+    let mut deferred_aids: Vec<usize> = Vec::new();
+    let mut cur_legal_e = 0usize;
+    for (aid, opt) in map_out.iter().enumerate() {
+        let Some(act) = *opt else { continue };
+        cur_legal_e += 1;
+        if let SimAction::Card(h_idx) = act {
+            if h_idx < sim.hand.len()
+                && sim.should_defer_exiler_for_free_trouble_generator(
+                    sim.hand[h_idx],
+                    Some(&legal_h),
+                )
+            {
+                deferred_aids.push(aid);
+            }
+        }
+    }
+    if !deferred_aids.is_empty() && deferred_aids.len() < cur_legal_e {
+        for aid in deferred_aids {
+            mask_out[aid] = false;
+            map_out[aid] = None;
+        }
+    }
+
+    let mut dom_aids: Vec<usize> = Vec::new();
     if sim.card_uses_remaining == 1 {
-        let mut dom_aids: Vec<usize> = Vec::new();
         for (aid, opt) in map_out.iter().enumerate() {
             if let Some(SimAction::Card(h_idx)) = *opt {
                 if sim.is_safe_dominating_free_card(sim.hand[h_idx], Some(true)) {
@@ -414,17 +446,42 @@ pub fn compute_legal_mask_and_map_for_sim(
                 }
             }
         }
-        if !dom_aids.is_empty() {
-            for aid in 0..mask_out.len() {
-                let keep = match map_out[aid] {
-                    Some(SimAction::Drink(_)) => true,
-                    Some(SimAction::Card(_)) => dom_aids.contains(&aid),
-                    _ => false,
-                };
-                if !keep {
-                    mask_out[aid] = false;
-                    map_out[aid] = None;
+    } else {
+        let mut has_trigger = false;
+        for opt in map_out.iter() {
+            if let Some(SimAction::Card(h_idx)) = *opt {
+                let uid = sim.hand[h_idx];
+                if (sim.has_unused_memory_extra_use(uid)
+                    || sim.is_free_trouble_gen_paired_with_free_exiler(uid, None)
+                    || (!sim.should_preserve_active_troubles()
+                        && sim.can_exile_deck_or_discard_trouble_on_play(uid, None)))
+                    && sim.is_safe_dominating_free_card(uid, Some(true))
+                {
+                    has_trigger = true;
+                    break;
                 }
+            }
+        }
+        if has_trigger {
+            for (aid, opt) in map_out.iter().enumerate() {
+                if let Some(SimAction::Card(h_idx)) = *opt {
+                    if sim.is_safe_dominating_free_card(sim.hand[h_idx], Some(true)) {
+                        dom_aids.push(aid);
+                    }
+                }
+            }
+        }
+    }
+    if !dom_aids.is_empty() {
+        for aid in 0..mask_out.len() {
+            let keep = match map_out[aid] {
+                Some(SimAction::Drink(_)) => true,
+                Some(SimAction::Card(_)) => dom_aids.contains(&aid),
+                _ => false,
+            };
+            if !keep {
+                mask_out[aid] = false;
+                map_out[aid] = None;
             }
         }
     }

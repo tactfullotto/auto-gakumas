@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 import importlib
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -225,8 +226,40 @@ def _check_webview2_installed() -> Tuple[bool, str]:
     return False, ""
 
 
+def _extract_wheel_version(wheel_path: Path) -> str:
+    """Extract PEP 427 version segment from a wheel filename (e.g. `gakumas_sim_rs-0.1.2-...whl`)."""
+    parts = wheel_path.name.split("-")
+    if len(parts) >= 3:
+        return parts[1].strip()
+    return ""
+
+
+def _parse_version_tuple(ver: str) -> Tuple[int, ...]:
+    """Parse leading numeric dot-separated version segments (e.g. `0.1.2` -> `(0, 1, 2)`)."""
+    out: List[int] = []
+    for seg in str(ver or "").strip().split("."):
+        digits = ""
+        for ch in seg:
+            if ch.isdigit():
+                digits += ch
+            else:
+                break
+        if not digits:
+            break
+        out.append(int(digits))
+    return tuple(out)
+
+
+def _installed_rust_dist_version() -> str:
+    """Read installed `gakumas_sim_rs` distribution version without importing the `.pyd`."""
+    try:
+        return str(importlib.metadata.version("gakumas_sim_rs") or "").strip()
+    except Exception:
+        return ""
+
+
 def find_compatible_rust_wheels(app_root: Optional[str | Path] = None) -> List[Path]:
-    """Return compatible prebuilt `gakumas_sim_rs-*.whl` paths sorted newest-first."""
+    """Return compatible prebuilt `gakumas_sim_rs-*.whl` paths sorted highest-version then newest-first."""
     base_root = Path(app_root).resolve() if app_root else PROJECT_ROOT.resolve()
     abi_tag = _current_abi_tag().lower()
     plat_tag = "win_amd64" if (sys.platform == "win32" and platform.machine().lower() in ("amd64", "x86_64")) else ""
@@ -252,7 +285,10 @@ def find_compatible_rust_wheels(app_root: Optional[str | Path] = None) -> List[P
             if resolved not in seen:
                 seen.add(resolved)
                 matches.append(resolved)
-    matches.sort(key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
+    matches.sort(
+        key=lambda p: (_parse_version_tuple(_extract_wheel_version(p)), p.stat().st_mtime, p.name),
+        reverse=True,
+    )
     return matches
 
 
@@ -261,10 +297,12 @@ def _probe_rust_extension() -> Dict[str, Any]:
         mod = importlib.import_module("gakumas_sim_rs")
         ppo_ok = hasattr(mod, "train_ppo_from_ir") and hasattr(mod, "RustBattleEnv")
         ismcts_ok = hasattr(mod, "RustISMCTSSearcher")
+        ver = str(getattr(mod, "__version__", "") or _installed_rust_dist_version() or "").strip()
         return {
             "installed": True,
             "ppo_available": bool(ppo_ok),
             "ismcts_available": bool(ismcts_ok),
+            "version": ver,
             "module_file": str(getattr(mod, "__file__", "") or ""),
             "error": "",
         }
@@ -273,9 +311,66 @@ def _probe_rust_extension() -> Dict[str, Any]:
             "installed": False,
             "ppo_available": False,
             "ismcts_available": False,
+            "version": "",
             "module_file": "",
             "error": str(exc),
         }
+
+
+def _probe_rust_extension_subprocess() -> Dict[str, Any]:
+    """Probe `gakumas_sim_rs` in a short-lived child process so Windows never locks `.pyd` in-process."""
+    probe_code = (
+        "import importlib.metadata as m, json\n"
+        "try:\n"
+        "    import gakumas_sim_rs as mod\n"
+        "    try:\n"
+        "        dist_v = m.version('gakumas_sim_rs')\n"
+        "    except Exception:\n"
+        "        dist_v = ''\n"
+        "    print(json.dumps({\n"
+        "        'installed': True,\n"
+        "        'ppo_available': bool(hasattr(mod, 'train_ppo_from_ir') and hasattr(mod, 'RustBattleEnv')),\n"
+        "        'ismcts_available': bool(hasattr(mod, 'RustISMCTSSearcher')),\n"
+        "        'version': str(getattr(mod, '__version__', '') or dist_v or '').strip(),\n"
+        "        'module_file': str(getattr(mod, '__file__', '') or ''),\n"
+        "        'error': '',\n"
+        "    }))\n"
+        "except Exception as exc:\n"
+        "    print(json.dumps({\n"
+        "        'installed': False,\n"
+        "        'ppo_available': False,\n"
+        "        'ismcts_available': False,\n"
+        "        'version': '',\n"
+        "        'module_file': '',\n"
+        "        'error': str(exc),\n"
+        "    }))\n"
+    )
+    try:
+        rc, out = _run_subprocess([sys.executable, "-c", probe_code], timeout=20)
+        if rc == 0 and out:
+            for line in reversed(out.splitlines()):
+                line = line.strip()
+                if line.startswith("{") and line.endswith("}"):
+                    parsed = json.loads(line)
+                    if isinstance(parsed, dict) and "installed" in parsed:
+                        return parsed
+    except Exception as exc:
+        return {
+            "installed": False,
+            "ppo_available": False,
+            "ismcts_available": False,
+            "version": "",
+            "module_file": "",
+            "error": str(exc),
+        }
+    return {
+        "installed": False,
+        "ppo_available": False,
+        "ismcts_available": False,
+        "version": "",
+        "module_file": "",
+        "error": "subprocess probe failed",
+    }
 
 
 def check_environment(
@@ -283,6 +378,7 @@ def check_environment(
     *,
     log_dir: Optional[str | Path] = None,
     configs_dir: Optional[str | Path] = None,
+    _subprocess_probe: bool = False,
 ) -> Dict[str, Any]:
     """Inspect Python, runtime packages, Rust acceleration, WebView2, and logs/configs paths."""
     base_root = Path(app_root).resolve() if app_root else PROJECT_ROOT.resolve()
@@ -316,13 +412,34 @@ def check_environment(
             "spec": pip_spec,
         }
 
-    rust_info = _probe_rust_extension()
+    if _subprocess_probe and "gakumas_sim_rs" not in sys.modules:
+        rust_info = _probe_rust_extension_subprocess()
+    else:
+        rust_info = _probe_rust_extension()
     wheels = find_compatible_rust_wheels(base_root)
     cargo_exe = _find_cargo_exe()
     webview2_ok, webview2_ver = _check_webview2_installed()
 
+    bundled_wheel_version = _extract_wheel_version(wheels[0]) if wheels else ""
+    installed_rust_version = (
+        str(rust_info.get("version") or _installed_rust_dist_version() or "").strip()
+        if rust_info.get("installed")
+        else ""
+    )
+    rust_wheel_outdated = bool(
+        rust_info.get("installed")
+        and bundled_wheel_version
+        and installed_rust_version
+        and _parse_version_tuple(installed_rust_version) < _parse_version_tuple(bundled_wheel_version)
+    )
+
     ready = bool(python_ok and not missing_packages)
-    accelerated_ready = bool(ready and rust_info["ppo_available"] and rust_info["ismcts_available"])
+    accelerated_ready = bool(
+        ready
+        and rust_info["ppo_available"]
+        and rust_info["ismcts_available"]
+        and not rust_wheel_outdated
+    )
 
     warnings: List[str] = []
     if sys.version_info < (3, 12):
@@ -336,6 +453,10 @@ def check_environment(
             warnings.append("Rust 原生加速模块未安装，检测到本机 cargo，可自动编译安装。")
         else:
             warnings.append("Rust 原生加速模块未安装，当前将回退至纯 Python 引擎。")
+    elif rust_wheel_outdated and wheels:
+        warnings.append(
+            f"检测到新版 Rust 加速模块 wheel ({wheels[0].name})，当前已安装版本为 {installed_rust_version}，可自动升级。"
+        )
     if externally_managed and (not ready or not accelerated_ready):
         warnings.append(
             "当前 Python 环境受 PEP 668 外部管理保护 (EXTERNALLY-MANAGED)，请通过 setup_env.bat / scripts/setup_env.ps1 自动创建隔离 .venv 虚拟环境。"
@@ -363,6 +484,9 @@ def check_environment(
         "missing_pip_specs": missing_pip_specs,
         "rust_ppo_available": rust_info["ppo_available"],
         "rust_ismcts_available": rust_info["ismcts_available"],
+        "rust_version": installed_rust_version,
+        "bundled_wheel_version": bundled_wheel_version,
+        "rust_wheel_outdated": rust_wheel_outdated,
         "rust_extension": rust_info,
         "compatible_wheels": [str(w) for w in wheels],
         "cargo_available": bool(cargo_exe),
@@ -504,7 +628,13 @@ def ensure_environment(
         progress_callback,
     )
 
-    status = check_environment(base_root, log_dir=resolved_logs, configs_dir=resolved_configs)
+    pyd_loaded_in_caller = "gakumas_sim_rs" in sys.modules
+    status = check_environment(
+        base_root,
+        log_dir=resolved_logs,
+        configs_dir=resolved_configs,
+        _subprocess_probe=not pyd_loaded_in_caller,
+    )
     if not status["python_ok"]:
         msg = f"Python 版本过低 ({status['python_version']})，需要 Python 3.10+（推荐 3.12）。"
         errors.append(msg)
@@ -522,7 +652,7 @@ def ensure_environment(
     extra_pip_flags = ["--break-system-packages"] if break_system_packages else []
     missing_specs: List[str] = list(status["missing_pip_specs"])
     need_rust = (not (status["rust_ppo_available"] and status["rust_ismcts_available"])) or (
-        force_reinstall_wheel and "gakumas_sim_rs" not in sys.modules
+        (bool(status.get("rust_wheel_outdated")) or force_reinstall_wheel) and not pyd_loaded_in_caller
     )
     wheels_for_rust = find_compatible_rust_wheels(base_root) if need_rust else []
     rust_manifest = base_root / "rust_sim" / "Cargo.toml"

@@ -9,7 +9,7 @@ import json
 import math
 import random
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from demo.core.db import GakumasDB
 from demo.core.rules import ceil_int, has_immediate_card_uses_gain
@@ -3483,6 +3483,15 @@ class HeadlessBattleSimulator:
             for c in z
         )
 
+    def has_live_deck_or_discard_trouble_exile(self, inst: CardInstance) -> bool:
+        """Return True if playing `inst` attempts to exile a trouble card (#23 眠気) from draw_pile or discard_pile."""
+        if self.is_trouble_card(inst.cfg):
+            return False
+        return bool(
+            self.has_unused_memory_exile(inst)
+            or getattr(inst.cfg, "_exiles_deck_or_discard_trouble_dsl", False)
+        )
+
     def can_exile_deck_or_discard_trouble_on_play(
         self,
         inst: CardInstance,
@@ -3490,19 +3499,329 @@ class HeadlessBattleSimulator:
         has_deck_discard_trouble: Optional[bool] = None,
     ) -> bool:
         """Return True if playing `inst` now can exile a trouble card from draw_pile or discard_pile."""
-        if self.is_trouble_card(inst.cfg):
+        if not self.has_live_deck_or_discard_trouble_exile(inst):
             return False
         has_t = (
             self.has_trouble_in_deck_or_discard()
             if has_deck_discard_trouble is None
             else bool(has_deck_discard_trouble)
         )
-        if not has_t:
-            return False
-        return bool(
-            self.has_unused_memory_exile(inst)
-            or getattr(inst.cfg, "_exiles_deck_or_discard_trouble_dsl", False)
+        return bool(has_t)
+
+    @staticmethod
+    def _immediate_unconditional_gains(cfg: CardConfig) -> Tuple[int, int, int, int, int, int, int, int]:
+        """Extract conservative immediate literal `+=` gains:
+        (genki, fixed_genki, stamina, motivation, goodImpressionTurns, concentration, goodConditionTurns, costReduction).
+        """
+        g_genki = 0
+        g_fixed_genki = 0
+        g_stamina = 0
+        g_mot = 0
+        g_gi = 0
+        g_conc = 0
+        g_gc = 0
+        g_cr = 0
+        for blk in (cfg.parsed_effects.get("actions") or ()):
+            if not isinstance(blk, dict) or blk.get("phase") or blk.get("conditions"):
+                continue
+            for act in (blk.get("actions") or ()):
+                if not isinstance(act, dict) or act.get("type") != "assignment" or act.get("op") != "+=":
+                    continue
+                rhs = act.get("rhs", 0)
+                if isinstance(rhs, (int, float)):
+                    val = int(float(rhs))
+                elif isinstance(rhs, dict) and rhs.get("type") == "number":
+                    val = int(float(rhs.get("value") or 0))
+                else:
+                    continue
+                if val <= 0:
+                    continue
+                lhs = str(act.get("lhs") or "")
+                if lhs == "genki":
+                    g_genki += val
+                elif lhs == "fixedGenki":
+                    g_fixed_genki += val
+                elif lhs in ("stamina", "fixedStamina"):
+                    g_stamina += val
+                elif lhs == "motivation":
+                    g_mot += val
+                elif lhs == "goodImpressionTurns":
+                    g_gi += val
+                elif lhs == "concentration":
+                    g_conc += val
+                elif lhs == "goodConditionTurns":
+                    g_gc += val
+                elif lhs == "costReduction":
+                    g_cr += val
+        return (g_genki, g_fixed_genki, g_stamina, g_mot, g_gi, g_conc, g_gc, g_cr)
+
+    def _initial_post_card_resources(self) -> Tuple[int, int, int, int, int, int, int, int, int]:
+        return (
+            int(self.stamina),
+            int(self.genki),
+            int(self.buffs.get("motivation", 0) or 0),
+            int(self.buffs.get("goodImpressionTurns", 0) or 0),
+            int(self.buffs.get("concentration", 0) or 0),
+            int(self.buffs.get("goodConditionTurns", 0) or 0),
+            int(self.buffs.get("nullifyCostCards", 0) or 0),
+            int(self.buffs.get("nullifyCostActiveCards", 0) or 0),
+            0,
         )
+
+    def _project_post_card_resources(
+        self,
+        res: Tuple[int, int, int, int, int, int, int, int, int],
+        inst: CardInstance,
+        *,
+        check_hp_floor: bool = True,
+        prev_changed_stance: bool = False,
+    ) -> Optional[Tuple[int, int, int, int, int, int, int, int, int]]:
+        """Conservatively verify `inst` is playable under projected resources `res` and return updated resources."""
+        stamina, genki, mot, gi, conc, gc, nullify_all, nullify_act, cost_red_delta = res
+        cfg = inst.cfg
+        if int(self.buffs.get("noCardUseTurns", 0) or 0) > 0:
+            return None
+        if cfg.card_type == "active" and int(self.buffs.get("noActiveTurns", 0) or 0) > 0:
+            return None
+        if cfg.card_type == "mental" and int(self.buffs.get("noMentalTurns", 0) or 0) > 0:
+            return None
+
+        if cfg._conditions:
+            if prev_changed_stance:
+                return None
+            snap = self._snapshot_condition_state(card=inst, is_direct=False)
+            snap.stamina = stamina
+            snap.genki = genki
+            snap.buffs = dict(snap.buffs)
+            snap.buffs["motivation"] = mot
+            snap.buffs["goodImpressionTurns"] = gi
+            snap.buffs["concentration"] = conc
+            snap.buffs["goodConditionTurns"] = gc
+            snap.buffs["nullifyCostCards"] = nullify_all
+            snap.buffs["nullifyCostActiveCards"] = nullify_act
+            snap.buffs["costReduction"] = int(snap.buffs.get("costReduction", 0) or 0) + cost_red_delta
+            if not all(self._eval_condition(c, snap=snap) for c in cfg._conditions):
+                return None
+
+        c_var, raw_eff_amt, _ = self._effective_cost_with_nullify(cfg, owner=inst, ignore_nullify=True)
+        _, _, live_nullify = self._effective_cost_with_nullify(cfg, owner=inst, ignore_nullify=False)
+
+        next_stamina = stamina
+        next_genki = genki
+        next_mot = mot
+        next_gi = gi
+        next_conc = conc
+        next_gc = gc
+        next_nullify_all = nullify_all
+        next_nullify_act = nullify_act
+        next_cost_red_delta = cost_red_delta
+
+        if c_var in ("cost", "stamina"):
+            has_pos_base = (raw_eff_amt > 0) or (live_nullify is not None)
+            if has_pos_base and nullify_all > 0:
+                eff_amt = 0
+                next_nullify_all = nullify_all - 1
+            elif has_pos_base and cfg.card_type == "active" and nullify_act > 0:
+                eff_amt = 0
+                next_nullify_act = nullify_act - 1
+            else:
+                eff_amt = max(0, raw_eff_amt - cost_red_delta)
+
+            if c_var == "cost":
+                if next_genki + next_stamina < eff_amt:
+                    return None
+                sh = min(next_genki, eff_amt)
+                next_genki -= sh
+                next_stamina -= (eff_amt - sh)
+            else:
+                if next_stamina < eff_amt:
+                    return None
+                next_stamina -= eff_amt
+        elif raw_eff_amt > 0:
+            if c_var == "motivation":
+                if next_mot < raw_eff_amt:
+                    return None
+                next_mot -= raw_eff_amt
+            elif c_var == "goodImpressionTurns":
+                if next_gi < raw_eff_amt:
+                    return None
+                next_gi -= raw_eff_amt
+            elif c_var == "concentration":
+                if next_conc < raw_eff_amt:
+                    return None
+                next_conc -= raw_eff_amt
+            elif c_var == "goodConditionTurns":
+                if next_gc < raw_eff_amt:
+                    return None
+                next_gc -= raw_eff_amt
+            else:
+                cur_other = int(self.buffs.get(c_var, 0) or 0)
+                if cur_other < raw_eff_amt:
+                    return None
+
+        if check_hp_floor and next_stamina < stamina and self.turns_remaining > 2 and next_stamina <= 2:
+            return None
+
+        g_gk, g_fgk, g_st, g_mot, g_gi, g_conc, g_gc, g_cr = self._immediate_unconditional_gains(cfg)
+        if g_gk > 0 and int(self.buffs.get("nullifyGenkiTurns", 0) or 0) <= 0:
+            next_genki += g_gk
+        if g_fgk > 0:
+            next_genki += g_fgk
+        if g_st > 0:
+            next_stamina = min(self.max_stamina, next_stamina + g_st)
+        if g_mot > 0 and int(self.buffs.get("noMotivationTurns", 0) or 0) <= 0:
+            next_mot += g_mot
+        if g_gi > 0 and int(self.buffs.get("noGoodImpressionTurnsTurns", 0) or 0) <= 0:
+            next_gi += g_gi
+        if g_conc > 0 and int(self.buffs.get("noConcentrationTurns", 0) or 0) <= 0:
+            next_conc += g_conc
+        if g_gc > 0 and int(self.buffs.get("noGoodConditionTurnsTurns", 0) or 0) <= 0:
+            next_gc += g_gc
+        if g_cr > 0:
+            next_cost_red_delta += g_cr
+
+        return (
+            next_stamina,
+            next_genki,
+            next_mot,
+            next_gi,
+            next_conc,
+            next_gc,
+            next_nullify_all,
+            next_nullify_act,
+            next_cost_red_delta,
+        )
+
+    def can_pair_free_trouble_gen_with_exiler(
+        self,
+        gen_inst: CardInstance,
+        exile_inst: CardInstance,
+        *,
+        require_free_exiler: bool = True,
+    ) -> bool:
+        """Return True when playing free trouble-generator `gen_inst` (#711/#713/etc.) BEFORE deck/discard
+        trouble-exiler `exile_inst` (#297[mem:exile]/#585/etc.) cleanly generates and immediately exiles
+        1 `#23 眠気` while draw_pile + discard_pile currently have 0 troubles.
+        """
+        if gen_inst.uid == exile_inst.uid:
+            return False
+        if self.has_trouble_in_deck_or_discard() or self.should_preserve_active_troubles():
+            return False
+
+        g_cfg = gen_inst.cfg
+        e_cfg = exile_inst.cfg
+        if (
+            not self.can_play_card(gen_inst)
+            or not self.is_free_action_card(gen_inst)
+            or not self.generates_trouble_card(g_cfg)
+            or g_cfg._has_exchange_hand
+            or g_cfg._has_immediate_multiplicative_scaling
+        ):
+            return False
+        if not self.has_live_deck_or_discard_trouble_exile(exile_inst):
+            return False
+        # Break potential symmetry if a card both generates and exiles trouble
+        if (
+            self.generates_trouble_card(e_cfg)
+            and self.has_live_deck_or_discard_trouble_exile(gen_inst)
+            and gen_inst.uid >= exile_inst.uid
+        ):
+            return False
+        if require_free_exiler and (
+            not self.is_free_action_card(exile_inst)
+            or e_cfg._has_exchange_hand
+            or e_cfg._has_immediate_multiplicative_scaling
+        ):
+            return False
+
+        rules = self.plan_rules
+        for cfg_x in (g_cfg, e_cfg):
+            if self.double_card_effect_cards > 0 and cfg_x.rarity != "L":
+                return False
+            if self.has_armed_active_retrigger() and cfg_x.card_type == "active" and cfg_x.rarity != "L":
+                return False
+            if self.has_armed_mental_retrigger() and cfg_x.card_type == "mental" and cfg_x.rarity != "L":
+                return False
+            if rules.is_double_effect_enabler(cfg_x) or rules.is_resource_zeroing_finisher(cfg_x):
+                return False
+
+        res0 = self._initial_post_card_resources()
+        res1 = self._project_post_card_resources(res0, gen_inst, check_hp_floor=True)
+        if res1 is None:
+            return False
+        g_changed_stance = "setstance" in (g_cfg.dsl_actions or "").lower()
+        res2 = self._project_post_card_resources(
+            res1,
+            exile_inst,
+            check_hp_floor=True,
+            prev_changed_stance=g_changed_stance,
+        )
+        if res2 is None:
+            return False
+
+        if require_free_exiler:
+            other_non_free = [
+                o
+                for o in self.hand
+                if o.uid != gen_inst.uid
+                and o.uid != exile_inst.uid
+                and self.can_play_card(o)
+                and not self.is_free_action_card(o)
+            ]
+            if other_non_free and not any(
+                self._project_post_card_resources(
+                    res2,
+                    o,
+                    check_hp_floor=False,
+                    prev_changed_stance=g_changed_stance,
+                )
+                is not None
+                for o in other_non_free
+            ):
+                return False
+        return True
+
+    def is_free_trouble_gen_paired_with_free_exiler(
+        self,
+        inst: CardInstance,
+        *,
+        candidate_hand_indices: Optional[Set[int]] = None,
+    ) -> bool:
+        """Return True if free trouble-generator `inst` has a ready free trouble-exiler partner in hand."""
+        if self.has_trouble_in_deck_or_discard() or self.should_preserve_active_troubles():
+            return False
+        if not self.generates_trouble_card(inst.cfg) or not self.is_free_action_card(inst):
+            return False
+        for h_idx, other in enumerate(self.hand):
+            if other.uid == inst.uid:
+                continue
+            if candidate_hand_indices is not None and h_idx not in candidate_hand_indices:
+                continue
+            if self.can_pair_free_trouble_gen_with_exiler(inst, other, require_free_exiler=True):
+                return True
+        return False
+
+    def should_defer_exiler_for_free_trouble_generator(
+        self,
+        inst: CardInstance,
+        *,
+        candidate_hand_indices: Optional[Set[int]] = None,
+    ) -> bool:
+        """Return True when `inst` would waste a deck/discard trouble-exile on 0 troubles while a paired
+        free trouble-generator (#711/#713/etc.) is playable in hand first.
+        """
+        if self.has_trouble_in_deck_or_discard() or self.should_preserve_active_troubles():
+            return False
+        if not self.has_live_deck_or_discard_trouble_exile(inst):
+            return False
+        for h_idx, other in enumerate(self.hand):
+            if other.uid == inst.uid:
+                continue
+            if candidate_hand_indices is not None and h_idx not in candidate_hand_indices:
+                continue
+            if self.can_pair_free_trouble_gen_with_exiler(other, inst, require_free_exiler=False):
+                return True
+        return False
 
     def has_motivation_engine(self) -> bool:
         """Return True if an active trigger or #141 signature engine sustains Motivation."""
@@ -3963,9 +4282,11 @@ class HeadlessBattleSimulator:
             return False
         cfg_c = inst.cfg
         # Cards that inject #23 眠気 into the draw pile (e.g. #714/#715 成長痛, #712 気まぐれハート, #710 冒険心)
-        # carry real deck-pollution cost and must be evaluated by MCTS rather than blindly force-played.
+        # carry real deck-pollution cost UNLESS deck/discard currently have 0 troubles and a playable free
+        # trouble-exiler (#297[mem:exile], #585, etc.) in hand can immediately exile the generated trouble.
         if self.generates_trouble_card(cfg_c):
-            return False
+            if not self.is_free_trouble_gen_paired_with_free_exiler(inst):
+                return False
         # Cards that replace the current hand (`exchangeHand`, e.g. #160/#161, #474/#475, #823/#824)
         # discard every other card currently held (e.g. #782 on rem=1) and must never force-prune other plays.
         if cfg_c._has_exchange_hand:
@@ -3987,6 +4308,9 @@ class HeadlessBattleSimulator:
         if self.should_preserve_active_troubles() and (
             self.has_unused_memory_exile(inst) or self.can_exile_deck_or_discard_trouble_on_play(inst)
         ):
+            return False
+        # Do not force-play a deck/discard trouble-exiler on 0 troubles ahead of a ready free trouble-generator in hand
+        if self.should_defer_exiler_for_free_trouble_generator(inst):
             return False
         # Cards with immediate multiplicative scaling (e.g. #729/#730 `goodImpressionTurns*=1.1`)
         # depend critically on play ordering and threshold switching; let MCTS evaluate order.

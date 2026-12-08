@@ -1,4 +1,4 @@
-"""End-to-end verification suite for the standalone Windows installer (`dist/AutoGakumas-Setup-0.1.1-x64.exe`).
+"""End-to-end verification suite for the standalone Windows installer (`dist/AutoGakumas-Setup-0.1.2-x64.exe`).
 
 Verifies:
 1. Installer binary exists, has valid PE header (`MZ`), valid 32-byte `AGKMSET1` trailer footer,
@@ -26,7 +26,7 @@ import time
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-INSTALLER_EXE = REPO_ROOT / "dist" / "AutoGakumas-Setup-0.1.1-x64.exe"
+INSTALLER_EXE = REPO_ROOT / "dist" / "AutoGakumas-Setup-0.1.2-x64.exe"
 
 
 def _is_pid_alive(pid: int) -> bool:

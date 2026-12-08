@@ -490,6 +490,7 @@ mod py_bindings {
 
     #[pymodule]
     fn gakumas_sim_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add("__version__", env!("CARGO_PKG_VERSION"))?;
         m.add_function(wrap_pyfunction!(train_ppo_from_ir, m)?)?;
         m.add_function(wrap_pyfunction!(ppo_forward_backward_debug, m)?)?;
         m.add_class::<RustBattleEnv>()?;

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "gakumas_sim_rs"
-version = "0.1.0"
+version = "0.1.2"
 description = "High-performance Rust battle simulator and Maskable PPO trainer for Gakumas"
 requires-python = ">=3.12"
 

@@ -134,6 +134,9 @@ if (Test-Path $RustWheelsDir) {
         Select-Object -First 1
     if ($null -ne $LatestStagedWheel) {
         New-Item -ItemType Directory -Path $StagedWheelsDir -Force | Out-Null
+        Get-ChildItem -Path $StagedWheelsDir -Filter "gakumas_sim_rs-*.whl" -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -ne $LatestStagedWheel.Name } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
         Copy-Item -Path $LatestStagedWheel.FullName -Destination (Join-Path $StagedWheelsDir $LatestStagedWheel.Name) -Force
         Write-Host "[AutoGakumas Build] Staged wheel -> wheels\$($LatestStagedWheel.Name)"
     }

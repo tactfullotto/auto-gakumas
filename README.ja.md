@@ -126,6 +126,7 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 ### バトル — フィニッシャーコンボ & リソースゼロ化フィニッシャー規則
 - **スケール型コンボ（`#162/#163 → #813/#814`）**：追跡中の `goodConditionTurns ≥ 13` の場合のみ許可（または残り 2 ターン以内で OCR が遮蔽され #814 が視覚的にプレイ可能な場合も許可）。
 - **リソースゼロ化フィニッシャー（`#618/#619 世界一の勇気`、`#152/#153 届いて`）**：最終ターン（`turns_remaining == 1`）まで厳格に温存し、2 回目発動がゼロ化後に空振りしないよう 2 倍状態（`#162/#163` / `#25`）を消費させない。サーチも最終ターンで手札不在時のみ実施。
+- **行動消費なし眠気生成 → デッキ/捨て札眠気除外コンボ優先順序（`#711/#713 → #297[mem:exile]/#585` 等）**：山札・捨て札に `#23 眠気` が 0 枚で、手札に行動消費なしの眠気生成カードと山札/捨て札眠気除外カードが揃っている場合、除外カードを後回しにして眠気生成カードで無汚染ドロー＆バフ獲得を行い、直後に生成された眠気を除外して実質無料で 1 行動分を獲得（山札/捨て札に既に眠気がある場合は従来どおり除外を優先；2 段階リソース推演と枯渇ガードを備え Python/Rust SO-ISMCTS で 1:1 同期）。
 
 ### バトル — プレイ信頼性 & シミュレーター自己修復
 - **手札アニメーション安定待機**：カード読み取り前に手札エリアの平均ピクセル差が 6.0 未満になるまで待機（最大 3 回 × 0.85 秒）。
@@ -180,21 +181,21 @@ python -m demo.env_bootstrap --setup
 
 ## 使用方法
 
-### 方法 1：Windows インストーラー / デスクトップアプリ（`AutoGakumas-Setup-0.1.1-x64.exe` / `AutoGakumas.exe`・推奨）
+### 方法 1：Windows インストーラー / デスクトップアプリ（`AutoGakumas-Setup-0.1.2-x64.exe` / `AutoGakumas.exe`・推奨）
 
 **インストール（GUI ウィザード / サイレント実行）**：
-- **`dist\AutoGakumas-Setup-0.1.1-x64.exe`** をダブルクリックしてインストーラーを起動します（既定でユーザー領域 `%LOCALAPPDATA%\Programs\AutoGakumas` に管理者権限不要で導入し、デスクトップ／スタートメニューショートカット作成および Windows「アプリと機能」への登録を自動実施）。
+- **`dist\AutoGakumas-Setup-0.1.2-x64.exe`** をダブルクリックしてインストーラーを起動します（既定でユーザー領域 `%LOCALAPPDATA%\Programs\AutoGakumas` に管理者権限不要で導入し、デスクトップ／スタートメニューショートカット作成および Windows「アプリと機能」への登録を自動実施）。
 - `Uninstall.exe` または「アプリと機能」からのアンインストール時は**既定で `configs/` と `logs/` を保持**します（完全削除したい場合は `--purge-user-data` または GUI のチェックボックスを選択）。
 - サイレント実行オプションにも対応：
   ```powershell
-  .\dist\AutoGakumas-Setup-0.1.1-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
+  .\dist\AutoGakumas-Setup-0.1.2-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
   "D:\AutoGakumas\Uninstall.exe" --uninstall --silent | Out-Null
   ```
 
 **ソースから Windows インストーラー／アプリをビルドする場合**：
 
 ```powershell
-# ワンコマンドで Rust wheel + AutoGakumas.exe + 単体インストーラーを生成 -> dist\AutoGakumas-Setup-0.1.1-x64.exe
+# ワンコマンドで Rust wheel + AutoGakumas.exe + 単体インストーラーを生成 -> dist\AutoGakumas-Setup-0.1.2-x64.exe
 # （ルート直下の build_installer.bat をダブルクリックでも可）
 powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_installer.ps1
 

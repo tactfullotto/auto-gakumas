@@ -135,13 +135,27 @@ fn query_py_launcher(ver_flag: &str) -> Option<PathBuf> {
 }
 
 /// Fast check (<150ms) verifying whether `python_exe` already has all required runtime
-/// dependencies and the native `gakumas_sim_rs` extension importable.
+/// dependencies and an up-to-date native `gakumas_sim_rs` extension importable.
 pub fn is_python_env_ready(python_exe: &Path, app_root: &Path) -> bool {
+    let probe = "\
+import importlib.metadata as m, pathlib, sys, pydantic, numpy, PIL, cv2, rich, maa, gakumas_sim_rs
+assert hasattr(gakumas_sim_rs, 'RustISMCTSSearcher')
+p = lambda s: tuple(int(x) for x in str(s).split('.') if x.isdigit())
+try:
+    ver = getattr(gakumas_sim_rs, '__version__', '') or m.version('gakumas_sim_rs')
+except Exception:
+    ver = getattr(gakumas_sim_rs, '__version__', '0.0.0')
+iv = p(ver)
+abi = f'cp{sys.version_info[0]}{sys.version_info[1]}'
+wdir = pathlib.Path('wheels')
+whls = [
+    w for w in (wdir.glob('gakumas_sim_rs-*.whl') if wdir.is_dir() else ())
+    if (abi in w.name.lower() or 'abi3' in w.name.lower()) and 'win_amd64' in w.name.lower()
+]
+assert not any(len(w.name.split('-')) > 2 and p(w.name.split('-')[1]) > iv for w in whls)
+";
     let output = Command::new(python_exe)
-        .args([
-            "-c",
-            "import pydantic, numpy, PIL, cv2, rich, maa, gakumas_sim_rs; assert hasattr(gakumas_sim_rs, 'RustISMCTSSearcher')",
-        ])
+        .args(["-c", probe])
         .current_dir(app_root)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())

@@ -225,6 +225,19 @@ pub struct ConditionSnapshot {
     pub used_card_def_id: Option<usize>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PostCardRes {
+    stamina: i64,
+    genki: i64,
+    mot: i64,
+    gi: i64,
+    conc: i64,
+    gc: i64,
+    nullify_all: i64,
+    nullify_act: i64,
+    cost_red_delta: i64,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MotivationEconomy {
     pub spenders_count: i32,
@@ -1936,20 +1949,370 @@ impl BattleSim {
             .any(|&u| self.card_def_by_uid(u).tags.is_trouble)
     }
 
+    pub fn has_live_deck_or_discard_trouble_exile(&self, uid: i64) -> bool {
+        let cfg = self.card_def_by_uid(uid);
+        if cfg.tags.is_trouble {
+            return false;
+        }
+        self.has_unused_memory_exile(uid) || cfg.tags.exiles_deck_or_discard_trouble_dsl
+    }
+
     pub fn can_exile_deck_or_discard_trouble_on_play(
         &self,
         uid: i64,
         has_deck_discard_trouble: Option<bool>,
     ) -> bool {
+        if !self.has_live_deck_or_discard_trouble_exile(uid) {
+            return false;
+        }
+        has_deck_discard_trouble.unwrap_or_else(|| self.has_trouble_in_deck_or_discard())
+    }
+
+    fn immediate_unconditional_gains(cfg: &CardIR) -> (i64, i64, i64, i64, i64, i64, i64, i64) {
+        let mut g_genki = 0i64;
+        let mut g_fixed_genki = 0i64;
+        let mut g_stamina = 0i64;
+        let mut g_mot = 0i64;
+        let mut g_gi = 0i64;
+        let mut g_conc = 0i64;
+        let mut g_gc = 0i64;
+        let mut g_cr = 0i64;
+        for blk in &cfg.action_blocks {
+            if blk.phase.is_some() || !blk.conditions.is_empty() {
+                continue;
+            }
+            for act in &blk.actions {
+                match act {
+                    ActionIR::AssignGenki {
+                        assign_op: AssignOp::AddAssign,
+                        rhs: ExprIR::Num { value },
+                    } if *value > 0.0 => g_genki += *value as i64,
+                    ActionIR::AssignFixedGenki {
+                        rhs: ExprIR::Num { value },
+                    } if *value > 0.0 => g_fixed_genki += *value as i64,
+                    ActionIR::AssignStamina {
+                        assign_op: AssignOp::AddAssign,
+                        rhs: ExprIR::Num { value },
+                    }
+                    | ActionIR::AssignFixedStamina {
+                        assign_op: AssignOp::AddAssign,
+                        rhs: ExprIR::Num { value },
+                    } if *value > 0.0 => g_stamina += *value as i64,
+                    ActionIR::AssignBuff {
+                        key,
+                        assign_op: AssignOp::AddAssign,
+                        rhs: ExprIR::Num { value },
+                    } if *value > 0.0 => match key {
+                        BuffKey::Motivation => g_mot += *value as i64,
+                        BuffKey::GoodImpressionTurns => g_gi += *value as i64,
+                        BuffKey::Concentration => g_conc += *value as i64,
+                        BuffKey::GoodConditionTurns => g_gc += *value as i64,
+                        BuffKey::CostReduction => g_cr += *value as i64,
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+        }
+        (g_genki, g_fixed_genki, g_stamina, g_mot, g_gi, g_conc, g_gc, g_cr)
+    }
+
+    fn initial_post_card_resources(&self) -> PostCardRes {
+        PostCardRes {
+            stamina: self.stamina,
+            genki: self.genki,
+            mot: self.buffs[BuffKey::Motivation.idx()],
+            gi: self.buffs[BuffKey::GoodImpressionTurns.idx()],
+            conc: self.buffs[BuffKey::Concentration.idx()],
+            gc: self.buffs[BuffKey::GoodConditionTurns.idx()],
+            nullify_all: self.buffs[BuffKey::NullifyCostCards.idx()],
+            nullify_act: self.buffs[BuffKey::NullifyCostActiveCards.idx()],
+            cost_red_delta: 0,
+        }
+    }
+
+    fn project_post_card_resources(
+        &self,
+        res: PostCardRes,
+        uid: i64,
+        check_hp_floor: bool,
+    ) -> Option<PostCardRes> {
         let cfg = self.card_def_by_uid(uid);
-        if cfg.tags.is_trouble {
+        if self.buffs[BuffKey::NoCardUseTurns.idx()] > 0 {
+            return None;
+        }
+        if cfg.card_type == CardType::Active && self.buffs[BuffKey::NoActiveTurns.idx()] > 0 {
+            return None;
+        }
+        if cfg.card_type == CardType::Mental && self.buffs[BuffKey::NoMentalTurns.idx()] > 0 {
+            return None;
+        }
+
+        if !cfg.play_conditions.is_empty() {
+            let mut snap = self.snapshot_condition_state(Some(uid), Some(false));
+            snap.stamina = res.stamina;
+            snap.genki = res.genki;
+            snap.buffs[BuffKey::Motivation.idx()] = res.mot;
+            snap.buffs[BuffKey::GoodImpressionTurns.idx()] = res.gi;
+            snap.buffs[BuffKey::Concentration.idx()] = res.conc;
+            snap.buffs[BuffKey::GoodConditionTurns.idx()] = res.gc;
+            snap.buffs[BuffKey::NullifyCostCards.idx()] = res.nullify_all;
+            snap.buffs[BuffKey::NullifyCostActiveCards.idx()] = res.nullify_act;
+            snap.buffs[BuffKey::CostReduction.idx()] += res.cost_red_delta;
+            if !cfg
+                .play_conditions
+                .iter()
+                .all(|c| self.eval_cond(c, Some(&snap), None, Some(uid)))
+            {
+                return None;
+            }
+        }
+
+        let (c_var, raw_eff_amt, _) = self.effective_cost_with_nullify(uid, true);
+        let (_, _, live_nullify) = self.effective_cost_with_nullify(uid, false);
+
+        let mut next = res;
+        if c_var == CostVar::Cost || c_var == CostVar::Stamina {
+            let has_pos_base = raw_eff_amt > 0 || live_nullify.is_some();
+            let eff_amt = if has_pos_base && res.nullify_all > 0 {
+                next.nullify_all -= 1;
+                0
+            } else if has_pos_base && cfg.card_type == CardType::Active && res.nullify_act > 0 {
+                next.nullify_act -= 1;
+                0
+            } else {
+                (raw_eff_amt - res.cost_red_delta).max(0)
+            };
+
+            if c_var == CostVar::Cost {
+                if next.genki + next.stamina < eff_amt {
+                    return None;
+                }
+                let sh = next.genki.min(eff_amt);
+                next.genki -= sh;
+                next.stamina -= eff_amt - sh;
+            } else {
+                if next.stamina < eff_amt {
+                    return None;
+                }
+                next.stamina -= eff_amt;
+            }
+        } else if raw_eff_amt > 0 {
+            match c_var {
+                CostVar::Motivation => {
+                    if next.mot < raw_eff_amt {
+                        return None;
+                    }
+                    next.mot -= raw_eff_amt;
+                }
+                CostVar::GoodImpressionTurns => {
+                    if next.gi < raw_eff_amt {
+                        return None;
+                    }
+                    next.gi -= raw_eff_amt;
+                }
+                CostVar::Concentration => {
+                    if next.conc < raw_eff_amt {
+                        return None;
+                    }
+                    next.conc -= raw_eff_amt;
+                }
+                CostVar::GoodConditionTurns => {
+                    if next.gc < raw_eff_amt {
+                        return None;
+                    }
+                    next.gc -= raw_eff_amt;
+                }
+                other => {
+                    if let Some(bk) = other.as_buff_key() {
+                        if self.buffs[bk.idx()] < raw_eff_amt {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+
+        if check_hp_floor && next.stamina < res.stamina && self.turns_remaining > 2 && next.stamina <= 2 {
+            return None;
+        }
+
+        let (g_gk, g_fgk, g_st, g_mot, g_gi, g_conc, g_gc, g_cr) =
+            Self::immediate_unconditional_gains(cfg);
+        if g_gk > 0 && self.buffs[BuffKey::NullifyGenkiTurns.idx()] <= 0 {
+            next.genki += g_gk;
+        }
+        if g_fgk > 0 {
+            next.genki += g_fgk;
+        }
+        if g_st > 0 {
+            next.stamina = (next.stamina + g_st).min(self.max_stamina);
+        }
+        if g_mot > 0 && self.buffs[BuffKey::NoMotivationTurns.idx()] <= 0 {
+            next.mot += g_mot;
+        }
+        if g_gi > 0 && self.buffs[BuffKey::NoGoodImpressionTurnsTurns.idx()] <= 0 {
+            next.gi += g_gi;
+        }
+        if g_conc > 0 && self.buffs[BuffKey::NoConcentrationTurns.idx()] <= 0 {
+            next.conc += g_conc;
+        }
+        if g_gc > 0 && self.buffs[BuffKey::NoGoodConditionTurnsTurns.idx()] <= 0 {
+            next.gc += g_gc;
+        }
+        if g_cr > 0 {
+            next.cost_red_delta += g_cr;
+        }
+
+        Some(next)
+    }
+
+    pub fn can_pair_free_trouble_gen_with_exiler(
+        &self,
+        gen_uid: i64,
+        exile_uid: i64,
+        require_free_exiler: bool,
+    ) -> bool {
+        if gen_uid == exile_uid {
             return false;
         }
-        let has_t = has_deck_discard_trouble.unwrap_or_else(|| self.has_trouble_in_deck_or_discard());
-        if !has_t {
+        if self.has_trouble_in_deck_or_discard() || self.should_preserve_active_troubles() {
             return false;
         }
-        self.has_unused_memory_exile(uid) || cfg.tags.exiles_deck_or_discard_trouble_dsl
+
+        let g_cfg = self.card_def_by_uid(gen_uid);
+        let e_cfg = self.card_def_by_uid(exile_uid);
+        if !self.can_play_card(gen_uid)
+            || !self.is_free_action_card(gen_uid)
+            || !g_cfg.tags.generates_trouble
+            || g_cfg.tags.has_exchange_hand
+            || g_cfg.tags.has_immediate_multiplicative_scaling
+        {
+            return false;
+        }
+        if !self.has_live_deck_or_discard_trouble_exile(exile_uid) {
+            return false;
+        }
+        if e_cfg.tags.generates_trouble
+            && self.has_live_deck_or_discard_trouble_exile(gen_uid)
+            && gen_uid >= exile_uid
+        {
+            return false;
+        }
+        if require_free_exiler
+            && (!self.is_free_action_card(exile_uid)
+                || e_cfg.tags.has_exchange_hand
+                || e_cfg.tags.has_immediate_multiplicative_scaling)
+        {
+            return false;
+        }
+
+        for cfg_x in [g_cfg, e_cfg] {
+            if self.double_card_effect_cards > 0 && cfg_x.rarity != Rarity::L {
+                return false;
+            }
+            if self.has_armed_active_retrigger(false)
+                && cfg_x.card_type == CardType::Active
+                && cfg_x.rarity != Rarity::L
+            {
+                return false;
+            }
+            if self.has_armed_mental_retrigger(false)
+                && cfg_x.card_type == CardType::Mental
+                && cfg_x.rarity != Rarity::L
+            {
+                return false;
+            }
+            if (self.ir.battle.plan == Plan::Sense && cfg_x.tags.is_double_effect_enabler)
+                || cfg_x.tags.is_resource_zeroing_finisher
+            {
+                return false;
+            }
+        }
+
+        let res0 = self.initial_post_card_resources();
+        let Some(res1) = self.project_post_card_resources(res0, gen_uid, true) else {
+            return false;
+        };
+        let Some(res2) = self.project_post_card_resources(res1, exile_uid, true) else {
+            return false;
+        };
+
+        if require_free_exiler {
+            let mut has_other_non_free = false;
+            let mut any_other_ok = false;
+            for &o in &self.hand {
+                if o == gen_uid || o == exile_uid {
+                    continue;
+                }
+                if self.can_play_card(o) && !self.is_free_action_card(o) {
+                    has_other_non_free = true;
+                    if self.project_post_card_resources(res2, o, false).is_some() {
+                        any_other_ok = true;
+                        break;
+                    }
+                }
+            }
+            if has_other_non_free && !any_other_ok {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn is_free_trouble_gen_paired_with_free_exiler(
+        &self,
+        uid: i64,
+        cand_mask: Option<&[bool]>,
+    ) -> bool {
+        if self.has_trouble_in_deck_or_discard() || self.should_preserve_active_troubles() {
+            return false;
+        }
+        let cfg = self.card_def_by_uid(uid);
+        if !cfg.tags.generates_trouble || !self.is_free_action_card(uid) {
+            return false;
+        }
+        for (h_idx, &other) in self.hand.iter().enumerate() {
+            if other == uid {
+                continue;
+            }
+            if let Some(mask) = cand_mask {
+                if !mask.get(h_idx).copied().unwrap_or(false) {
+                    continue;
+                }
+            }
+            if self.can_pair_free_trouble_gen_with_exiler(uid, other, true) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn should_defer_exiler_for_free_trouble_generator(
+        &self,
+        uid: i64,
+        cand_mask: Option<&[bool]>,
+    ) -> bool {
+        if self.has_trouble_in_deck_or_discard() || self.should_preserve_active_troubles() {
+            return false;
+        }
+        if !self.has_live_deck_or_discard_trouble_exile(uid) {
+            return false;
+        }
+        for (h_idx, &other) in self.hand.iter().enumerate() {
+            if other == uid {
+                continue;
+            }
+            if let Some(mask) = cand_mask {
+                if !mask.get(h_idx).copied().unwrap_or(false) {
+                    continue;
+                }
+            }
+            if self.can_pair_free_trouble_gen_with_exiler(other, uid, false) {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn has_motivation_engine(&self) -> bool {
@@ -2689,7 +3052,9 @@ impl BattleSim {
         }
         let cfg = self.card_def_by_uid(uid);
         if cfg.tags.generates_trouble {
-            return false;
+            if !self.is_free_trouble_gen_paired_with_free_exiler(uid, None) {
+                return false;
+            }
         }
         if cfg.tags.has_exchange_hand {
             return false;
@@ -2718,6 +3083,9 @@ impl BattleSim {
             && (self.has_unused_memory_exile(uid)
                 || self.can_exile_deck_or_discard_trouble_on_play(uid, None))
         {
+            return false;
+        }
+        if self.should_defer_exiler_for_free_trouble_generator(uid, None) {
             return false;
         }
         if cfg.tags.has_immediate_multiplicative_scaling {
