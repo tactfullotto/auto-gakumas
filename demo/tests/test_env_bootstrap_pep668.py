@@ -340,3 +340,107 @@ def test_check_and_ensure_upgrade_outdated_rust_wheel(tmp_path, monkeypatch):
     assert res_loaded["ok"] is True
     assert captured_cmds == []
     assert res_loaded["actions_taken"] == []
+
+
+def test_sanitize_path_str_strips_bidi_bom_and_quotes():
+    raw = '\u202a"D:\\AutoGakumas\\logs"\ufeff\u200b'
+    assert env_bootstrap._sanitize_path_str(raw) == r"D:\AutoGakumas\logs"
+    assert env_bootstrap._sanitize_path_str("  'C:\\Tools' \r\n") == r"C:\Tools"
+    assert env_bootstrap._sanitize_path_str("\u202a  ") == ""
+
+
+def test_pip_install_with_mirrors_bypasses_dead_proxy_via_isolated_no_proxy(tmp_path, monkeypatch):
+    log_file = tmp_path / "env_setup.log"
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append((list(cmd), dict(kw.get("env") or {})))
+        if len(calls) == 1:
+            return (
+                1,
+                "WARNING: Retrying after connection broken by 'ProxyError('Cannot connect to proxy.', "
+                "NewConnectionError('Failed to establish a new connection: [WinError 10061]'))'",
+            )
+        return 0, "Successfully installed rich"
+
+    monkeypatch.setattr(env_bootstrap, "_run_subprocess", fake_run)
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:7890")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
+    monkeypatch.setenv("PIP_USER", "1")
+
+    ok, out = env_bootstrap._pip_install_with_mirrors(
+        ["rich>=13.0.0"],
+        cwd=tmp_path,
+        log_file=log_file,
+    )
+    assert ok is True
+    assert "Successfully installed" in out
+    assert len(calls) == 2
+
+    cmd0, env0 = calls[0]
+    assert "--no-input" in cmd0
+    assert "--isolated" not in cmd0
+    assert "PIP_USER" not in env0
+
+    cmd1, env1 = calls[1]
+    assert "--isolated" in cmd1
+    assert "--no-input" in cmd1
+    assert env1.get("NO_PROXY") == "*"
+    assert env1.get("no_proxy") == "*"
+    assert "HTTP_PROXY" not in env1
+    assert "HTTPS_PROXY" not in env1
+
+
+def test_setup_env_ps1_survives_poisoned_path_with_bidi_and_missing_drives(tmp_path):
+    """Direct regression test for IMG_2530.PNG: invisible U+202A before D:\\ and unmounted drives in PATH."""
+    if sys.platform != "win32":
+        return
+
+    import os
+    import subprocess
+
+    repo_root = Path(__file__).resolve().parents[2]
+    script = repo_root / "scripts" / "setup_env.ps1"
+    assert script.is_file()
+
+    logs_dir = tmp_path / "logs"
+    configs_dir = tmp_path / "configs"
+    env = os.environ.copy()
+    poison_entries = [
+        "\u202aD:\\NonExistentBidiDir",
+        '"Q:\\UnmountedDrive\\bin"',
+        "%UNEXPANDED_TEST_VAR%\\bin",
+        r"\\127.0.0.1\nonexistent_share",
+        "C:\\Bad*Wildcard",
+        "\ufeffZ:\\AnotherMissingDrive",
+    ]
+    env["PATH"] = ";".join(poison_entries) + ";" + env.get("PATH", "")
+    env["AUTOGAKUMAS_LOGS_DIR"] = f'\u202a"{logs_dir}"'
+    env["AUTOGAKUMAS_CONFIGS_DIR"] = f'\ufeff"{configs_dir}"'
+
+    proc = subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(script),
+            "-CheckOnly",
+            "-NonInteractive",
+        ],
+        cwd=str(repo_root),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        creationflags=int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)),
+        check=False,
+    )
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    assert "DriveNotFoundException" not in combined, combined
+    assert "Join-Path" not in combined, combined
+    assert proc.returncode == 0, f"setup_env.ps1 failed (rc={proc.returncode}):\n{combined}"
+    assert (logs_dir / "env_setup.log").is_file()

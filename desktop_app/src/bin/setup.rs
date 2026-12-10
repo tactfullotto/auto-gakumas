@@ -89,6 +89,80 @@ const ID_BTN_CANCEL: usize = 111;
 
 const WM_WORKER_TICK: u32 = WM_APP + 10;
 
+#[link(name = "kernel32")]
+extern "system" {
+    fn MultiByteToWideChar(
+        code_page: u32,
+        dw_flags: u32,
+        lp_multi_byte_str: *const u8,
+        cb_multi_byte: i32,
+        lp_wide_char_str: *mut u16,
+        cch_wide_char: i32,
+    ) -> i32;
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn SHGetFolderPathW(
+        hwnd: *mut core::ffi::c_void,
+        csidl: i32,
+        htoken: *mut core::ffi::c_void,
+        dwflags: u32,
+        pszpath: *mut u16,
+    ) -> i32;
+}
+
+fn decode_process_bytes(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    const CP_ACP: u32 = 0;
+    unsafe {
+        let len = MultiByteToWideChar(
+            CP_ACP,
+            0,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            null_mut(),
+            0,
+        );
+        if len > 0 {
+            let mut wide = vec![0u16; len as usize];
+            let written = MultiByteToWideChar(
+                CP_ACP,
+                0,
+                bytes.as_ptr(),
+                bytes.len() as i32,
+                wide.as_mut_ptr(),
+                len,
+            );
+            if written > 0 {
+                wide.truncate(written as usize);
+                return String::from_utf16_lossy(&wide);
+            }
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn query_shell_folder(csidl: i32) -> Option<PathBuf> {
+    let mut buf = vec![0u16; (MAX_PATH as usize) + 1];
+    let hr = unsafe { SHGetFolderPathW(null_mut(), csidl, null_mut(), 0, buf.as_mut_ptr()) };
+    if hr != 0 {
+        return None;
+    }
+    let nul_pos = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let path_str = String::from_utf16_lossy(&buf[..nul_pos]).trim().to_string();
+    if path_str.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(path_str))
+    }
+}
+
 fn to_wide_null(s: &str) -> Vec<u16> {
     OsStr::new(s)
         .encode_wide()
@@ -243,6 +317,10 @@ fn app_data_dir() -> PathBuf {
 }
 
 fn desktop_shortcut_path() -> Option<PathBuf> {
+    const CSIDL_DESKTOPDIRECTORY: i32 = 0x0010;
+    if let Some(desk) = query_shell_folder(CSIDL_DESKTOPDIRECTORY) {
+        return Some(desk.join("AutoGakumas.lnk"));
+    }
     let profile = std::env::var("USERPROFILE").ok()?;
     let trimmed = profile.trim();
     if trimmed.is_empty() {
@@ -252,6 +330,10 @@ fn desktop_shortcut_path() -> Option<PathBuf> {
 }
 
 fn start_menu_folder_path() -> Option<PathBuf> {
+    const CSIDL_PROGRAMS: i32 = 0x0002;
+    if let Some(programs) = query_shell_folder(CSIDL_PROGRAMS) {
+        return Some(programs.join("AutoGakumas"));
+    }
     let appdata = std::env::var("APPDATA").ok()?;
     let trimmed = appdata.trim();
     if trimmed.is_empty() {
@@ -420,7 +502,7 @@ Make-Lnk $env:AG_START_UNINS_LNK $env:AG_UNINSTALL_EXE '--uninstall' $env:AG_WOR
     if !out.status.success() {
         return Err(format!(
             "创建快捷方式失败: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            decode_process_bytes(&out.stderr).trim()
         ));
     }
 
@@ -434,7 +516,14 @@ Make-Lnk $env:AG_START_UNINS_LNK $env:AG_UNINSTALL_EXE '--uninstall' $env:AG_WOR
 
 fn remove_shortcuts() {
     if let Some(desk) = desktop_shortcut_path() {
-        let _ = fs::remove_file(desk);
+        let _ = fs::remove_file(&desk);
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let trimmed = profile.trim();
+        if !trimmed.is_empty() {
+            let legacy_desk = PathBuf::from(trimmed).join("Desktop").join("AutoGakumas.lnk");
+            let _ = fs::remove_file(legacy_desk);
+        }
     }
     if let Some(start_dir) = start_menu_folder_path() {
         let _ = fs::remove_dir_all(start_dir);
@@ -601,7 +690,7 @@ where
                 return Err(format!(
                     "自动配置运行环境失败 (exit={:?}): {}",
                     out.status.code(),
-                    String::from_utf8_lossy(&out.stderr).trim()
+                    decode_process_bytes(&out.stderr).trim()
                 ));
             }
             env_setup_ran = true;

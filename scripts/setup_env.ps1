@@ -22,15 +22,115 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+try {
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    $OutputEncoding = [System.Text.Encoding]::UTF8
+} catch {
+    # Non-fatal when console handle is unavailable
+}
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
+function Clean-EnvPath {
+    param([string]$Raw)
+    if ([string]::IsNullOrWhiteSpace($Raw)) { return "" }
+    # Strip invisible Unicode format/control chars (e.g. U+202A LRE copied from Explorer Security tab, U+FEFF BOM)
+    $s = [regex]::Replace($Raw, '[\p{Cf}\p{Cc}]', '')
+    $s = $s.Trim().Trim('"', "'").Trim()
+    if ([string]::IsNullOrWhiteSpace($s)) { return "" }
+    if ($s.Contains("%")) {
+        try {
+            $s = [Environment]::ExpandEnvironmentVariables($s)
+        } catch {
+            return ""
+        }
+        $s = $s.Trim().Trim('"', "'").Trim()
+    }
+    if ([string]::IsNullOrWhiteSpace($s) -or $s.Contains("%")) { return "" }
+    if ($s.IndexOfAny([System.IO.Path]::GetInvalidPathChars()) -ge 0) { return "" }
+    if ($s -match '[*?"<>|]') { return "" }
+    return $s
+}
+
+function Join-CandidateExe {
+    param([string]$Dir, [string]$ExeName)
+    $clean = Clean-EnvPath $Dir
+    if ([string]::IsNullOrWhiteSpace($clean)) { return "" }
+    # Skip UNC network shares in PATH so offline SMB paths never hang discovery
+    if ($clean.StartsWith("\\")) { return "" }
+    $clean = $clean.TrimEnd("\", "/")
+    if ([string]::IsNullOrWhiteSpace($clean)) { return "" }
+    # For drive-rooted paths, verify the drive exists via .NET (never via PSDrive-dependent Join-Path)
+    if ($clean -match '^([A-Za-z]):(\\|/|$)') {
+        $driveRoot = "$($Matches[1]):\"
+        try {
+            if (-not [System.IO.Directory]::Exists($driveRoot)) { return "" }
+        } catch {
+            return ""
+        }
+    } elseif ($clean.Contains(":")) {
+        # Reject malformed/non-standard colon prefixes (e.g. stray characters before drive letter)
+        return ""
+    }
+    return "$clean\$ExeName"
+}
+
+function Refresh-ProcessPathFromRegistry {
+    try {
+        $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+        $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+        $parts = @()
+        if (-not [string]::IsNullOrWhiteSpace($machinePath)) { $parts += $machinePath }
+        if (-not [string]::IsNullOrWhiteSpace($userPath)) { $parts += $userPath }
+        if ($parts.Count -gt 0) {
+            $env:PATH = ($parts -join ";")
+        }
+    } catch {
+        # Best-effort PATH refresh
+    }
+}
+
+function Test-HasCompatiblePrebuiltWheel {
+    param([int]$Major, [int]$Minor)
+    $wheelsDir = Join-Path $RepoRoot "wheels"
+    try {
+        if (-not [System.IO.Directory]::Exists($wheelsDir)) { return $false }
+        $abi = "cp$Major$Minor"
+        $whls = Get-ChildItem -LiteralPath $wheelsDir -Filter "gakumas_sim_rs-*.whl" -ErrorAction SilentlyContinue
+        foreach ($w in $whls) {
+            $n = $w.Name.ToLowerInvariant()
+            if ($n.Contains("win_amd64") -and ($n.Contains($abi) -or $n.Contains("abi3"))) {
+                return $true
+            }
+        }
+    } catch {
+        return $false
+    }
+    return $false
+}
+
+function Test-CargoAvailable {
+    try {
+        $c = Get-Command cargo.exe -ErrorAction SilentlyContinue
+        if ($null -ne $c) { return $true }
+        $prof = Clean-EnvPath $env:USERPROFILE
+        if (-not [string]::IsNullOrWhiteSpace($prof)) {
+            if ([System.IO.File]::Exists("$prof\.cargo\bin\cargo.exe")) { return $true }
+        }
+    } catch {
+        return $false
+    }
+    return $false
+}
+
 function Test-DirWritable {
     param([string]$DirPath)
-    if ([string]::IsNullOrWhiteSpace($DirPath)) { return $false }
+    $clean = Clean-EnvPath $DirPath
+    if ([string]::IsNullOrWhiteSpace($clean)) { return $false }
     try {
-        New-Item -ItemType Directory -Path $DirPath -Force | Out-Null
-        $probe = Join-Path $DirPath ".write_probe_$PID"
+        New-Item -ItemType Directory -Path $clean -Force | Out-Null
+        $probe = [System.IO.Path]::Combine($clean, ".write_probe_$PID")
         Set-Content -Path $probe -Value "ok" -Encoding ASCII -Force
         Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
         return $true
@@ -39,26 +139,30 @@ function Test-DirWritable {
     }
 }
 
-$AppDataFallback = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-    Join-Path $env:LOCALAPPDATA "AutoGakumas"
+$CleanLocalAppData = Clean-EnvPath $env:LOCALAPPDATA
+$CleanTemp = Clean-EnvPath $env:TEMP
+$AppDataFallback = if (-not [string]::IsNullOrWhiteSpace($CleanLocalAppData)) {
+    [System.IO.Path]::Combine($CleanLocalAppData, "AutoGakumas")
 } else {
-    Join-Path $env:TEMP "AutoGakumas"
+    [System.IO.Path]::Combine($CleanTemp, "AutoGakumas")
 }
 
-$LogsDir = if (-not [string]::IsNullOrWhiteSpace($env:AUTOGAKUMAS_LOGS_DIR)) {
-    $env:AUTOGAKUMAS_LOGS_DIR.Trim()
+$CleanEnvLogs = Clean-EnvPath $env:AUTOGAKUMAS_LOGS_DIR
+$LogsDir = if (-not [string]::IsNullOrWhiteSpace($CleanEnvLogs)) {
+    $CleanEnvLogs
 } elseif (Test-DirWritable (Join-Path $RepoRoot "logs")) {
     Join-Path $RepoRoot "logs"
 } else {
-    Join-Path $AppDataFallback "logs"
+    [System.IO.Path]::Combine($AppDataFallback, "logs")
 }
 
-$ConfigsDir = if (-not [string]::IsNullOrWhiteSpace($env:AUTOGAKUMAS_CONFIGS_DIR)) {
-    $env:AUTOGAKUMAS_CONFIGS_DIR.Trim()
+$CleanEnvConfigs = Clean-EnvPath $env:AUTOGAKUMAS_CONFIGS_DIR
+$ConfigsDir = if (-not [string]::IsNullOrWhiteSpace($CleanEnvConfigs)) {
+    $CleanEnvConfigs
 } elseif (Test-DirWritable (Join-Path $RepoRoot "configs")) {
     Join-Path $RepoRoot "configs"
 } else {
-    Join-Path $AppDataFallback "configs"
+    [System.IO.Path]::Combine($AppDataFallback, "configs")
 }
 
 New-Item -ItemType Directory -Path $LogsDir -Force | Out-Null
@@ -79,17 +183,18 @@ function Write-SetupLog {
 
 function Test-UsablePython {
     param([string]$Candidate)
-    if ([string]::IsNullOrWhiteSpace($Candidate)) { return $null }
-    if (-not (Test-Path -LiteralPath $Candidate)) { return $null }
+    $clean = Clean-EnvPath $Candidate
+    if ([string]::IsNullOrWhiteSpace($clean)) { return $null }
     try {
-        $verOut = & $Candidate -c "import sys; print(sys.version_info[0], sys.version_info[1])" 2>$null
+        if (-not [System.IO.File]::Exists($clean)) { return $null }
+        $verOut = & $clean -c "import sys; print(sys.version_info[0], sys.version_info[1])" 2>$null
         if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($verOut)) { return $null }
         $parts = ($verOut.Trim() -split "\s+")
         if ($parts.Count -lt 2) { return $null }
         $maj = [int]$parts[0]
         $min = [int]$parts[1]
         if ($maj -gt 3 -or ($maj -eq 3 -and $min -ge 11)) {
-            return @{ Path = (Resolve-Path -LiteralPath $Candidate).Path; Major = $maj; Minor = $min }
+            return @{ Path = [System.IO.Path]::GetFullPath($clean); Major = $maj; Minor = $min }
         }
     } catch {
         return $null
@@ -100,26 +205,28 @@ function Test-UsablePython {
 function Find-BestPython {
     param([string]$ExplicitPath)
 
-    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
-        $info = Test-UsablePython $ExplicitPath
+    $cleanExplicit = Clean-EnvPath $ExplicitPath
+    if (-not [string]::IsNullOrWhiteSpace($cleanExplicit)) {
+        $info = Test-UsablePython $cleanExplicit
         if ($null -eq $info) {
-            throw "Specified -PythonExe is not a usable Python 3.11+ interpreter: $ExplicitPath"
+            throw "Specified -PythonExe is not a usable Python 3.11+ interpreter: $cleanExplicit"
         }
         return $info.Path
     }
 
     $candidates = New-Object System.Collections.Generic.List[string]
-    if (-not [string]::IsNullOrWhiteSpace($env:AUTOGAKUMAS_PYTHON)) {
-        $candidates.Add($env:AUTOGAKUMAS_PYTHON.Trim())
+    $cleanEnvPy = Clean-EnvPath $env:AUTOGAKUMAS_PYTHON
+    if (-not [string]::IsNullOrWhiteSpace($cleanEnvPy)) {
+        $candidates.Add($cleanEnvPy)
     }
     $candidates.Add((Join-Path $RepoRoot "runtime\python\python.exe"))
     $candidates.Add((Join-Path $RepoRoot ".venv\Scripts\python.exe"))
-    $candidates.Add((Join-Path $AppDataFallback ".venv\Scripts\python.exe"))
+    $candidates.Add(([System.IO.Path]::Combine($AppDataFallback, ".venv\Scripts\python.exe")))
 
-    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-        $candidates.Add((Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"))
-        $candidates.Add((Join-Path $env:LOCALAPPDATA "Programs\Python\Python313\python.exe"))
-        $candidates.Add((Join-Path $env:LOCALAPPDATA "Programs\Python\Python311\python.exe"))
+    if (-not [string]::IsNullOrWhiteSpace($CleanLocalAppData)) {
+        $candidates.Add(([System.IO.Path]::Combine($CleanLocalAppData, "Programs\Python\Python312\python.exe")))
+        $candidates.Add(([System.IO.Path]::Combine($CleanLocalAppData, "Programs\Python\Python313\python.exe")))
+        $candidates.Add(([System.IO.Path]::Combine($CleanLocalAppData, "Programs\Python\Python311\python.exe")))
     }
 
     $pyLauncher = Get-Command py.exe -ErrorAction SilentlyContinue
@@ -128,7 +235,10 @@ function Find-BestPython {
             try {
                 $resolved = & $pyLauncher.Source $verFlag -c "import sys; print(sys.executable)" 2>$null
                 if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($resolved)) {
-                    $candidates.Add($resolved.Trim())
+                    $cleanRes = Clean-EnvPath $resolved
+                    if (-not [string]::IsNullOrWhiteSpace($cleanRes)) {
+                        $candidates.Add($cleanRes)
+                    }
                 }
             } catch {
                 # Ignore launcher lookup errors
@@ -136,14 +246,18 @@ function Find-BestPython {
         }
     }
 
-    if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
-        $candidates.Add((Join-Path $env:USERPROFILE ".local\bin\python.exe"))
+    $cleanUserProfile = Clean-EnvPath $env:USERPROFILE
+    if (-not [string]::IsNullOrWhiteSpace($cleanUserProfile)) {
+        $candidates.Add(([System.IO.Path]::Combine($cleanUserProfile, ".local\bin\python.exe")))
     }
 
     $pathDirs = ($env:PATH -split ";") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
     foreach ($dir in $pathDirs) {
         if ($dir -like "*WindowsApps*") { continue }
-        $candidates.Add((Join-Path $dir "python.exe"))
+        $candExe = Join-CandidateExe $dir "python.exe"
+        if (-not [string]::IsNullOrWhiteSpace($candExe)) {
+            $candidates.Add($candExe)
+        }
     }
 
     $seen = @{}
@@ -175,31 +289,78 @@ function Find-BestPython {
 }
 
 function Install-Python312UserScoped {
-    Write-SetupLog "No usable Python 3.11+ found; attempting automatic user-scoped CPython 3.12 installation..."
+    Write-SetupLog "Attempting automatic user-scoped CPython 3.12 installation..."
 
     $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
     if ($null -ne $winget) {
-        Write-SetupLog "Trying winget install Python.Python.3.12 (--scope user)..."
-        & $winget.Source install -e --id Python.Python.3.12 --scope user --accept-package-agreements --accept-source-agreements --silent
-        if ($LASTEXITCODE -eq 0) {
-            $found = Find-BestPython ""
-            if ($null -ne $found) { return $found }
-        } else {
-            Write-SetupLog "winget install exited with code $LASTEXITCODE; falling back to official python.org installer."
+        Write-SetupLog "Trying winget install Python.Python.3.12 (--source winget --scope user)..."
+        try {
+            & $winget.Source install -e --id Python.Python.3.12 --source winget --scope user --accept-package-agreements --accept-source-agreements --silent
+            if ($LASTEXITCODE -eq 0) {
+                Refresh-ProcessPathFromRegistry
+                $found = Find-BestPython ""
+                if ($null -ne $found) {
+                    $fInfo = Test-UsablePython $found
+                    if ($null -ne $fInfo -and $fInfo.Major -eq 3 -and $fInfo.Minor -eq 12) {
+                        return $found
+                    }
+                }
+            } else {
+                Write-SetupLog "winget install exited with code $LASTEXITCODE; falling back to verified CPython 3.12.10 installer."
+            }
+        } catch {
+            Write-SetupLog "winget install error: $($_.Exception.Message); falling back to verified CPython 3.12.10 installer."
         }
     }
 
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    $installerUrl = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe"
-    $installerPath = Join-Path $env:TEMP "python-3.12.10-amd64.exe"
-    Write-SetupLog "Downloading CPython 3.12.10 installer from $installerUrl ..."
-    Invoke-WebRequest -Uri $installerUrl -OutFile $installerPath -UseBasicParsing
+    $installerUrls = @(
+        "https://registry.npmmirror.com/-/binary/python/3.12.10/python-3.12.10-amd64.exe",
+        "https://mirrors.huaweicloud.com/python/3.12.10/python-3.12.10-amd64.exe",
+        "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe"
+    )
+    $installerPath = [System.IO.Path]::Combine($CleanTemp, "python-3.12.10-amd64.exe")
+    $downloadedOk = $false
+    foreach ($installerUrl in $installerUrls) {
+        try {
+            if ([System.IO.File]::Exists($installerPath)) {
+                Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+            }
+            Write-SetupLog "Downloading CPython 3.12.10 installer from $installerUrl ..."
+            Invoke-WebRequest -Uri $installerUrl -OutFile $installerPath -UseBasicParsing -TimeoutSec 90
+            if (-not [System.IO.File]::Exists($installerPath)) { continue }
+            $fileLen = (Get-Item -LiteralPath $installerPath).Length
+            if ($fileLen -lt 15MB) {
+                Write-SetupLog "WARN: Downloaded file too small ($fileLen bytes) from $installerUrl; trying next mirror."
+                Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+                continue
+            }
+            $sig = Get-AuthenticodeSignature -FilePath $installerPath
+            if ($sig.Status -ne "Valid" -or -not ($sig.SignerCertificate.Subject -like "*Python Software Foundation*")) {
+                Write-SetupLog "WARN: Authenticode signature verification failed (status=$($sig.Status)) for $installerUrl; trying next mirror."
+                Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+                continue
+            }
+            Write-SetupLog "Verified Authenticode signature (Python Software Foundation, $fileLen bytes)."
+            $downloadedOk = $true
+            break
+        } catch {
+            Write-SetupLog "WARN: Download failed from $installerUrl : $($_.Exception.Message)"
+            Remove-Item -LiteralPath $installerPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    if (-not $downloadedOk) {
+        throw "Failed to download a verified CPython 3.12.10 installer from all mirrors."
+    }
+
     Write-SetupLog "Running silent user-scoped CPython 3.12.10 installation..."
     $proc = Start-Process -FilePath $installerPath -ArgumentList "/quiet InstallAllUsers=0 PrependPath=1 Include_test=0 Include_pip=1" -Wait -PassThru
     if ($proc.ExitCode -ne 0) {
         throw "CPython 3.12.10 installer exited with code $($proc.ExitCode)"
     }
 
+    Refresh-ProcessPathFromRegistry
     $foundAfter = Find-BestPython ""
     if ($null -eq $foundAfter) {
         throw "Python 3.12 installation finished, but python.exe could not be located."
@@ -243,19 +404,23 @@ function Ensure-WebView2Runtime {
     $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
     if ($null -ne $winget) {
         Write-SetupLog "Installing Microsoft Edge WebView2 Runtime via winget..."
-        & $winget.Source install -e --id Microsoft.EdgeWebView2Runtime --accept-package-agreements --accept-source-agreements --silent
-        if ($LASTEXITCODE -eq 0) {
-            Write-SetupLog "Edge WebView2 Runtime installed via winget."
-            return
+        try {
+            & $winget.Source install -e --id Microsoft.EdgeWebView2Runtime --source winget --accept-package-agreements --accept-source-agreements --silent
+            if ($LASTEXITCODE -eq 0) {
+                Write-SetupLog "Edge WebView2 Runtime installed via winget."
+                return
+            }
+        } catch {
+            Write-SetupLog "WARN: winget WebView2 install error: $($_.Exception.Message)"
         }
     }
 
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $wvUrl = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
-        $wvExe = Join-Path $env:TEMP "MicrosoftEdgeWebview2Setup.exe"
+        $wvExe = [System.IO.Path]::Combine($CleanTemp, "MicrosoftEdgeWebview2Setup.exe")
         Write-SetupLog "Downloading Edge WebView2 Evergreen Bootstrapper..."
-        Invoke-WebRequest -Uri $wvUrl -OutFile $wvExe -UseBasicParsing
+        Invoke-WebRequest -Uri $wvUrl -OutFile $wvExe -UseBasicParsing -TimeoutSec 60
         $p = Start-Process -FilePath $wvExe -ArgumentList "/silent /install" -Wait -PassThru
         Write-SetupLog "WebView2 Bootstrapper exited with code $($p.ExitCode)."
     } catch {
@@ -280,9 +445,14 @@ function Check-WinRtJapaneseOcr {
 }
 
 # Prepend cargo bin if installed so env_bootstrap can find cargo when needed
-$CargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
-if (Test-Path $CargoBin) {
-    $pathEntries = ($env:PATH -split ";") | Where-Object { $_ -ne "" }
+$CleanUserProf = Clean-EnvPath $env:USERPROFILE
+$CargoBin = if (-not [string]::IsNullOrWhiteSpace($CleanUserProf)) {
+    [System.IO.Path]::Combine($CleanUserProf, ".cargo\bin")
+} else {
+    ""
+}
+if (-not [string]::IsNullOrWhiteSpace($CargoBin) -and [System.IO.Directory]::Exists($CargoBin)) {
+    $pathEntries = ($env:PATH -split ";") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
     if ($pathEntries -notcontains $CargoBin) {
         $env:PATH = "$CargoBin;$env:PATH"
     }
@@ -292,6 +462,7 @@ Write-SetupLog "RepoRoot   : $RepoRoot"
 Write-SetupLog "LogsDir    : $LogsDir"
 Write-SetupLog "ConfigsDir : $ConfigsDir"
 
+$BundledPython = Join-Path $RepoRoot "runtime\python\python.exe"
 $BasePython = Find-BestPython $PythonExe
 if ($null -eq $BasePython) {
     if ($CheckOnly) {
@@ -299,14 +470,29 @@ if ($null -eq $BasePython) {
         exit 1
     }
     $BasePython = Install-Python312UserScoped
+} elseif ([string]::IsNullOrWhiteSpace((Clean-EnvPath $PythonExe)) -and -not $CheckOnly -and -not $UseSystemPython -and -not [System.IO.File]::Exists($BundledPython)) {
+    $baseInfo = Test-UsablePython $BasePython
+    if ($null -ne $baseInfo -and -not ($baseInfo.Major -eq 3 -and $baseInfo.Minor -eq 12)) {
+        if (-not (Test-HasCompatiblePrebuiltWheel $baseInfo.Major $baseInfo.Minor) -and (Test-HasCompatiblePrebuiltWheel 3 12) -and -not (Test-CargoAvailable)) {
+            Write-SetupLog "Discovered Python $($baseInfo.Major).$($baseInfo.Minor) has no matching prebuilt Rust wheel (cp312 bundled) and cargo is unavailable; attempting user-scoped CPython 3.12 installation..."
+            try {
+                $installed312 = Install-Python312UserScoped
+                $instInfo = Test-UsablePython $installed312
+                if ($null -ne $instInfo -and $instInfo.Major -eq 3 -and $instInfo.Minor -eq 12) {
+                    $BasePython = $installed312
+                }
+            } catch {
+                Write-SetupLog "WARN: Automatic CPython 3.12 install failed ($($_.Exception.Message)); falling back to $BasePython."
+            }
+        }
+    }
 }
 Write-SetupLog "Discovered Python: $BasePython"
 
 $TargetPython = $BasePython
-$BundledPython = Join-Path $RepoRoot "runtime\python\python.exe"
 $LocalVenvDir = Join-Path $RepoRoot ".venv"
-$AppDataVenvDir = Join-Path $AppDataFallback ".venv"
-$VenvDir = if (Test-Path (Join-Path $LocalVenvDir "Scripts\python.exe")) {
+$AppDataVenvDir = [System.IO.Path]::Combine($AppDataFallback, ".venv")
+$VenvDir = if ([System.IO.File]::Exists((Join-Path $LocalVenvDir "Scripts\python.exe"))) {
     $LocalVenvDir
 } elseif (Test-DirWritable $RepoRoot) {
     $LocalVenvDir
@@ -325,12 +511,21 @@ try {
     Pop-Location
 }
 
-if (-not $CheckOnly -and -not $UseSystemPython -and -not $BaseAlreadyReady -and -not (Test-Path $BundledPython)) {
+if (-not $CheckOnly -and -not $UseSystemPython -and -not $BaseAlreadyReady -and -not [System.IO.File]::Exists($BundledPython)) {
     $VenvUsable = ($null -ne (Test-UsablePython $VenvPython))
+    if ($VenvUsable) {
+        # Ensure existing .venv matches BasePython major.minor (e.g. upgrade old 3.13 .venv to 3.12)
+        $bInfo = Test-UsablePython $BasePython
+        $vInfo = Test-UsablePython $VenvPython
+        if ($null -ne $bInfo -and $null -ne $vInfo -and ($bInfo.Major -ne $vInfo.Major -or $bInfo.Minor -ne $vInfo.Minor)) {
+            Write-SetupLog "Existing .venv Python ($($vInfo.Major).$($vInfo.Minor)) differs from target ($($bInfo.Major).$($bInfo.Minor)); recreating .venv..."
+            $VenvUsable = $false
+        }
+    }
     if (-not $VenvUsable) {
         Write-SetupLog "Creating isolated virtual environment at $VenvDir ..."
         $venvArgs = @("-m", "venv")
-        if (Test-Path $VenvDir) {
+        if (Test-Path -LiteralPath $VenvDir) {
             $venvArgs += "--clear"
         }
         $venvArgs += $VenvDir
@@ -348,9 +543,9 @@ if (-not $CheckOnly -and -not $UseSystemPython -and -not $BaseAlreadyReady -and 
             $uvCmd = Get-Command uv.exe -ErrorAction SilentlyContinue
             if ($null -ne $uvCmd) {
                 $uvExe = $uvCmd.Source
-            } elseif (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {
-                $uvLocal = Join-Path $env:USERPROFILE ".local\bin\uv.exe"
-                if (Test-Path -LiteralPath $uvLocal) {
+            } elseif (-not [string]::IsNullOrWhiteSpace($CleanUserProf)) {
+                $uvLocal = [System.IO.Path]::Combine($CleanUserProf, ".local\bin\uv.exe")
+                if ([System.IO.File]::Exists($uvLocal)) {
                     $uvExe = $uvLocal
                 }
             }
@@ -380,8 +575,24 @@ try {
             $setupArgs += "--break-system-packages"
         }
         & $TargetPython @setupArgs
+        $BootstrapExit = $LASTEXITCODE
+        # Self-heal once if an interrupted previous run left a corrupted .venv
+        if ($BootstrapExit -ne 0 -and $TargetPython -eq $VenvPython -and -not $UseSystemPython) {
+            Write-SetupLog "WARN: env_bootstrap failed inside existing .venv (exit=$BootstrapExit); recreating .venv and retrying once..."
+            try {
+                & $BasePython -m venv --clear $VenvDir
+                if ($LASTEXITCODE -eq 0 -and $null -ne (Test-UsablePython $VenvPython)) {
+                    & $TargetPython @setupArgs
+                    $BootstrapExit = $LASTEXITCODE
+                }
+            } catch {
+                Write-SetupLog "WARN: .venv recreation retry failed: $($_.Exception.Message)"
+            }
+        }
     }
-    $BootstrapExit = $LASTEXITCODE
+    if ($CheckOnly) {
+        $BootstrapExit = $LASTEXITCODE
+    }
 } finally {
     Pop-Location
 }

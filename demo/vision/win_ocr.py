@@ -135,8 +135,9 @@ class PersistentWinOCR:
         try:
             env = os.environ.copy()
             env["GAKUMAS_OCR_LANG"] = self.language
+            creationflags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)) if os.name == "nt" else 0
             self._proc = subprocess.Popen(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script_path],
+                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script_path],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
@@ -144,6 +145,7 @@ class PersistentWinOCR:
                 encoding="utf-8",
                 errors="replace",
                 env=env,
+                creationflags=creationflags,
             )
             assert self._proc.stdout is not None
             ready_line = self._proc.stdout.readline().strip()

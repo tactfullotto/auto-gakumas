@@ -264,6 +264,7 @@ def discover_mumu_instances(mumu_path: Optional[str] = None, timeout: float = 3.
 
     if mgr_path is not None:
         try:
+            creationflags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)) if os.name == "nt" else 0
             res = subprocess.run(
                 [str(mgr_path), "info", "-v", "all"],
                 capture_output=True,
@@ -271,6 +272,7 @@ def discover_mumu_instances(mumu_path: Optional[str] = None, timeout: float = 3.
                 encoding="utf-8",
                 errors="replace",
                 timeout=timeout,
+                creationflags=creationflags,
             )
             raw_out = (res.stdout or "").strip()
             if raw_out:

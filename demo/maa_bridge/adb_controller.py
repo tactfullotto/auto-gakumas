@@ -17,6 +17,12 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image
 
+
+def _win_no_window_kwargs() -> Dict[str, Any]:
+    if os.name == "nt":
+        return {"creationflags": int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))}
+    return {}
+
 from demo.maa_bridge.base_controller import (
     BaseController,
     ControllerConnectionError,
@@ -150,6 +156,7 @@ class AdbController(BaseController):
                 capture_output=True,
                 text=True,
                 timeout=self.config.connect_timeout + 2.0,
+                **_win_no_window_kwargs(),
             )
             stdout_lower = (res.stdout or "").lower()
             if "connected" not in stdout_lower and "already connected" not in stdout_lower:
@@ -184,9 +191,9 @@ class AdbController(BaseController):
     def _setup_root(self) -> None:
         """Attempt root privilege elevation via adb root or su password."""
         try:
-            subprocess.run([self.adb_path, "-s", self.address, "root"], capture_output=True, timeout=3.0)
+            subprocess.run([self.adb_path, "-s", self.address, "root"], capture_output=True, timeout=3.0, **_win_no_window_kwargs())
             time.sleep(0.5)
-            subprocess.run([self.adb_path, "connect", self.address], capture_output=True, timeout=2.0)
+            subprocess.run([self.adb_path, "connect", self.address], capture_output=True, timeout=2.0, **_win_no_window_kwargs())
         except Exception:
             pass
 
@@ -210,6 +217,7 @@ class AdbController(BaseController):
                 capture_output=True,
                 text=True,
                 timeout=self.config.connect_timeout + 2.0,
+                **_win_no_window_kwargs(),
             )
             out = (res.stdout or "").lower()
             return "connected" in out or "already connected" in out
@@ -234,6 +242,7 @@ class AdbController(BaseController):
                     cmd,
                     capture_output=True,
                     timeout=self.config.command_timeout,
+                    **_win_no_window_kwargs(),
                 )
                 if res.returncode == 0:
                     return True
@@ -277,6 +286,7 @@ class AdbController(BaseController):
                     [self.adb_path, "-s", self.address, "exec-out", "screencap", "-p"],
                     capture_output=True,
                     timeout=self.config.command_timeout,
+                    **_win_no_window_kwargs(),
                 )
                 if res.returncode == 0 and len(res.stdout) > 0:
                     img = Image.open(io.BytesIO(res.stdout)).convert("RGB")

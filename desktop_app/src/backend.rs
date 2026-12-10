@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::win_lifecycle::{generate_hex_token, JobObject, CREATE_NO_WINDOW};
+use crate::win_lifecycle::{
+    decode_process_bytes, generate_hex_token, sanitize_env_path_str, JobObject, CREATE_NO_WINDOW,
+};
 
 const MAX_ROOT_PARENT_LEVELS: usize = 4;
 
@@ -135,24 +137,29 @@ fn query_py_launcher(ver_flag: &str) -> Option<PathBuf> {
 }
 
 /// Fast check (<150ms) verifying whether `python_exe` already has all required runtime
-/// dependencies and an up-to-date native `gakumas_sim_rs` extension importable.
+/// dependencies and an up-to-date native `gakumas_sim_rs` extension importable (when a
+/// compatible prebuilt wheel exists for this Python ABI or `gakumas_sim_rs` is installed).
 pub fn is_python_env_ready(python_exe: &Path, app_root: &Path) -> bool {
     let probe = "\
-import importlib.metadata as m, pathlib, sys, pydantic, numpy, PIL, cv2, rich, maa, gakumas_sim_rs
-assert hasattr(gakumas_sim_rs, 'RustISMCTSSearcher')
+import importlib.metadata as m, pathlib, sys, pydantic, numpy, PIL, cv2, rich, maa
 p = lambda s: tuple(int(x) for x in str(s).split('.') if x.isdigit())
-try:
-    ver = getattr(gakumas_sim_rs, '__version__', '') or m.version('gakumas_sim_rs')
-except Exception:
-    ver = getattr(gakumas_sim_rs, '__version__', '0.0.0')
-iv = p(ver)
 abi = f'cp{sys.version_info[0]}{sys.version_info[1]}'
 wdir = pathlib.Path('wheels')
 whls = [
     w for w in (wdir.glob('gakumas_sim_rs-*.whl') if wdir.is_dir() else ())
     if (abi in w.name.lower() or 'abi3' in w.name.lower()) and 'win_amd64' in w.name.lower()
 ]
-assert not any(len(w.name.split('-')) > 2 and p(w.name.split('-')[1]) > iv for w in whls)
+try:
+    import gakumas_sim_rs
+    assert hasattr(gakumas_sim_rs, 'RustISMCTSSearcher')
+    try:
+        ver = getattr(gakumas_sim_rs, '__version__', '') or m.version('gakumas_sim_rs')
+    except Exception:
+        ver = getattr(gakumas_sim_rs, '__version__', '0.0.0')
+    iv = p(ver)
+    assert not any(len(w.name.split('-')) > 2 and p(w.name.split('-')[1]) > iv for w in whls)
+except ImportError:
+    assert not whls
 ";
     let output = Command::new(python_exe)
         .args(["-c", probe])
@@ -170,9 +177,9 @@ fn collect_python_candidates(app_root: &Path) -> Vec<PathBuf> {
     let mut raw: Vec<PathBuf> = Vec::new();
 
     if let Ok(env_py) = std::env::var("AUTOGAKUMAS_PYTHON") {
-        let trimmed = env_py.trim();
-        if !trimmed.is_empty() {
-            raw.push(PathBuf::from(trimmed));
+        let cleaned = sanitize_env_path_str(&env_py);
+        if !cleaned.is_empty() {
+            raw.push(PathBuf::from(cleaned));
         }
     }
 
@@ -186,9 +193,12 @@ fn collect_python_candidates(app_root: &Path) -> Vec<PathBuf> {
     );
 
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        let base = PathBuf::from(local_app_data.trim()).join("Programs").join("Python");
-        for ver_dir in ["Python312", "Python313", "Python311"] {
-            raw.push(base.join(ver_dir).join("python.exe"));
+        let cleaned = sanitize_env_path_str(&local_app_data);
+        if !cleaned.is_empty() {
+            let base = PathBuf::from(cleaned).join("Programs").join("Python");
+            for ver_dir in ["Python312", "Python313", "Python311"] {
+                raw.push(base.join(ver_dir).join("python.exe"));
+            }
         }
     }
 
@@ -198,13 +208,29 @@ fn collect_python_candidates(app_root: &Path) -> Vec<PathBuf> {
         }
     }
 
+    if let Ok(user_profile) = std::env::var("USERPROFILE") {
+        let cleaned = sanitize_env_path_str(&user_profile);
+        if !cleaned.is_empty() {
+            raw.push(
+                PathBuf::from(cleaned)
+                    .join(".local")
+                    .join("bin")
+                    .join("python.exe"),
+            );
+        }
+    }
+
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            let dir_str = dir.to_string_lossy().to_ascii_lowercase();
-            if dir_str.contains("windowsapps") {
+            let cleaned = sanitize_env_path_str(&dir.to_string_lossy());
+            if cleaned.is_empty() || cleaned.starts_with(r"\\") {
                 continue;
             }
-            raw.push(dir.join("python.exe"));
+            let lower = cleaned.to_ascii_lowercase();
+            if lower.contains("windowsapps") {
+                continue;
+            }
+            raw.push(PathBuf::from(cleaned).join("python.exe"));
         }
     }
 
@@ -229,10 +255,11 @@ fn collect_python_candidates(app_root: &Path) -> Vec<PathBuf> {
 /// 4. `<app_root>\.venv\Scripts\python.exe`
 /// 5. `%LOCALAPPDATA%\Programs\Python\Python312\python.exe` (and 313/311)
 /// 6. `py.exe -3.12` (Windows Python Launcher)
-/// 7. `python.exe` on `PATH` (skipping WindowsApps stub)
+/// 7. `%USERPROFILE%\.local\bin\python.exe` & `python.exe` on `PATH` (skipping WindowsApps stub)
 ///
 /// Among candidates 2..7, prefers the first interpreter that already has all runtime packages
-/// and `gakumas_sim_rs` ready; otherwise returns the best Python 3.12+ (or 3.10+) interpreter.
+/// and `gakumas_sim_rs` ready; otherwise prefers exact CPython 3.12 (matching prebuilt cp312 wheel)
+/// before 3.13+ or 3.10+.
 pub fn discover_python(cli_python: Option<&Path>, app_root: &Path) -> Result<PathBuf, String> {
     if let Some(explicit) = cli_python {
         if explicit.is_file() {
@@ -245,7 +272,8 @@ pub fn discover_python(cli_python: Option<&Path>, app_root: &Path) -> Result<Pat
     }
 
     let candidates = collect_python_candidates(app_root);
-    let mut best_312: Option<PathBuf> = None;
+    let mut best_exact_312: Option<PathBuf> = None;
+    let mut best_312_plus: Option<PathBuf> = None;
     let mut first_valid: Option<PathBuf> = None;
 
     for cand in candidates {
@@ -256,8 +284,11 @@ pub fn discover_python(cli_python: Option<&Path>, app_root: &Path) -> Result<Pat
             if is_python_env_ready(&cand, app_root) {
                 return Ok(cand);
             }
-            if (major, minor) >= (3, 12) && best_312.is_none() {
-                best_312 = Some(cand.clone());
+            if (major, minor) == (3, 12) && best_exact_312.is_none() {
+                best_exact_312 = Some(cand.clone());
+            }
+            if (major, minor) >= (3, 12) && best_312_plus.is_none() {
+                best_312_plus = Some(cand.clone());
             }
             if first_valid.is_none() {
                 first_valid = Some(cand);
@@ -265,7 +296,7 @@ pub fn discover_python(cli_python: Option<&Path>, app_root: &Path) -> Result<Pat
         }
     }
 
-    if let Some(py) = best_312.or(first_valid) {
+    if let Some(py) = best_exact_312.or(best_312_plus).or(first_valid) {
         return Ok(py);
     }
 
@@ -346,7 +377,7 @@ where
                 }
                 Ok(out) => {
                     let tail = read_tail_of_file(&logs_dir.join("env_setup.log"), 20);
-                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let stderr = decode_process_bytes(&out.stderr);
                     return Err(format!(
                         "自动配置运行环境失败 (setup_env.ps1 退出码 {:?})。\n{}\n--- env_setup.log ---\n{}",
                         out.status.code(),
@@ -382,8 +413,8 @@ where
             let tail = read_tail_of_file(&logs_dir.join("env_setup.log"), 20);
             let combined = format!(
                 "{}\n{}",
-                String::from_utf8_lossy(&out.stdout).trim(),
-                String::from_utf8_lossy(&out.stderr).trim()
+                decode_process_bytes(&out.stdout).trim(),
+                decode_process_bytes(&out.stderr).trim()
             );
             return Err(format!(
                 "自动安装 Python 依赖失败 (退出码 {:?}):\n{}\n--- env_setup.log ---\n{}",
@@ -421,9 +452,11 @@ where
 
     if !out.status.success() {
         let tail = read_tail_of_file(&logs_dir.join("env_setup.log"), 20);
+        let stderr = decode_process_bytes(&out.stderr);
         return Err(format!(
-            "自动安装 Python 运行环境失败 (退出码 {:?})。\n--- env_setup.log ---\n{}",
+            "自动安装 Python 运行环境失败 (退出码 {:?})。\n{}\n--- env_setup.log ---\n{}",
             out.status.code(),
+            stderr.trim(),
             tail
         ));
     }
@@ -498,6 +531,8 @@ impl BackendHandle {
         .current_dir(&app_root)
         .env("PYTHONUTF8", "1")
         .env("PYTHONIOENCODING", "utf-8")
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .env("no_proxy", "127.0.0.1,localhost")
         .env("AUTOGAKUMAS_LOGS_DIR", &log_dir_str)
         .env("AUTOGAKUMAS_CONFIGS_DIR", &configs_dir_str)
         .creation_flags(CREATE_NO_WINDOW)

@@ -20,10 +20,26 @@ $ErrorActionPreference = "Stop"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
+function Clean-EnvPath {
+    param([string]$Raw)
+    if ([string]::IsNullOrWhiteSpace($Raw)) { return "" }
+    $s = [regex]::Replace($Raw, '[\p{Cf}\p{Cc}]', '')
+    $s = $s.Trim().Trim('"', "'").Trim()
+    if ([string]::IsNullOrWhiteSpace($s)) { return "" }
+    if ($s.Contains("%")) {
+        try { $s = [Environment]::ExpandEnvironmentVariables($s).Trim().Trim('"', "'").Trim() } catch { return "" }
+    }
+    if ([string]::IsNullOrWhiteSpace($s) -or $s.Contains("%")) { return "" }
+    if ($s.IndexOfAny([System.IO.Path]::GetInvalidPathChars()) -ge 0) { return "" }
+    if ($s -match '[*?"<>|]') { return "" }
+    return $s
+}
+
 # 1. Prepend Cargo bin directory to PATH
-$CargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
-if (Test-Path $CargoBin) {
-    $pathEntries = ($env:PATH -split ";") | Where-Object { $_ -ne "" }
+$CleanProfile = Clean-EnvPath $env:USERPROFILE
+$CargoBin = if (-not [string]::IsNullOrWhiteSpace($CleanProfile)) { [System.IO.Path]::Combine($CleanProfile, ".cargo\bin") } else { "" }
+if (-not [string]::IsNullOrWhiteSpace($CargoBin) -and [System.IO.Directory]::Exists($CargoBin)) {
+    $pathEntries = ($env:PATH -split ";") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
     if ($pathEntries -notcontains $CargoBin) {
         $env:PATH = "$CargoBin;$env:PATH"
     }
@@ -31,42 +47,50 @@ if (Test-Path $CargoBin) {
 
 # 2. Resolve Python 3.12+ executable dynamically (no hardcoded username)
 $CandidatePythons = New-Object System.Collections.Generic.List[string]
-if (-not [string]::IsNullOrWhiteSpace($PythonExe)) {
-    if (-not (Test-Path $PythonExe)) {
-        throw "Specified -PythonExe does not exist: $PythonExe"
+$CleanPythonExe = Clean-EnvPath $PythonExe
+if (-not [string]::IsNullOrWhiteSpace($CleanPythonExe)) {
+    if (-not [System.IO.File]::Exists($CleanPythonExe)) {
+        throw "Specified -PythonExe does not exist: $CleanPythonExe"
     }
-    $CandidatePythons.Add((Resolve-Path $PythonExe).Path)
+    $CandidatePythons.Add([System.IO.Path]::GetFullPath($CleanPythonExe))
 } else {
-    if (-not [string]::IsNullOrWhiteSpace($env:AUTOGAKUMAS_PYTHON)) {
-        $CandidatePythons.Add($env:AUTOGAKUMAS_PYTHON.Trim())
+    $CleanEnvPy = Clean-EnvPath $env:AUTOGAKUMAS_PYTHON
+    if (-not [string]::IsNullOrWhiteSpace($CleanEnvPy)) {
+        $CandidatePythons.Add($CleanEnvPy)
     }
     $CandidatePythons.Add((Join-Path $RepoRoot "runtime\python\python.exe"))
     $CandidatePythons.Add((Join-Path $RepoRoot ".venv\Scripts\python.exe"))
-    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-        $CandidatePythons.Add((Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"))
-        $CandidatePythons.Add((Join-Path $env:LOCALAPPDATA "Programs\Python\Python313\python.exe"))
+    $CleanLocal = Clean-EnvPath $env:LOCALAPPDATA
+    if (-not [string]::IsNullOrWhiteSpace($CleanLocal)) {
+        $CandidatePythons.Add(([System.IO.Path]::Combine($CleanLocal, "Programs\Python\Python312\python.exe")))
+        $CandidatePythons.Add(([System.IO.Path]::Combine($CleanLocal, "Programs\Python\Python313\python.exe")))
     }
     $pyLauncher = Get-Command py.exe -ErrorAction SilentlyContinue
     if ($null -ne $pyLauncher) {
         try {
             $pyRes = & $pyLauncher.Source -3.12 -c "import sys; print(sys.executable)" 2>$null
-            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($pyRes)) {
-                $CandidatePythons.Add($pyRes.Trim())
+            $cleanPyRes = Clean-EnvPath $pyRes
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($cleanPyRes)) {
+                $CandidatePythons.Add($cleanPyRes)
             }
         } catch { }
     }
     $pyCmd = Get-Command python -ErrorAction SilentlyContinue
     if ($null -ne $pyCmd -and $pyCmd.Source -notlike "*WindowsApps*") {
-        $CandidatePythons.Add($pyCmd.Source)
+        $cleanCmd = Clean-EnvPath $pyCmd.Source
+        if (-not [string]::IsNullOrWhiteSpace($cleanCmd)) {
+            $CandidatePythons.Add($cleanCmd)
+        }
     }
 }
 
 $ResolvedPython = ""
 foreach ($cand in $CandidatePythons) {
-    if (-not [string]::IsNullOrWhiteSpace($cand) -and (Test-Path -LiteralPath $cand)) {
-        & $cand -c "import sys; assert sys.version_info >= (3, 11)" 2>$null
+    $cleanCand = Clean-EnvPath $cand
+    if (-not [string]::IsNullOrWhiteSpace($cleanCand) -and [System.IO.File]::Exists($cleanCand)) {
+        & $cleanCand -c "import sys; assert sys.version_info >= (3, 11)" 2>$null
         if ($LASTEXITCODE -eq 0) {
-            $ResolvedPython = (Resolve-Path -LiteralPath $cand).Path
+            $ResolvedPython = [System.IO.Path]::GetFullPath($cleanCand)
             break
         }
     }

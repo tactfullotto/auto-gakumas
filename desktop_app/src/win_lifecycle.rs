@@ -30,6 +30,77 @@ pub const WINDOW_TITLE: &str = "AutoGakumas — 学园偶像大师 H.I.F 桌面�
 pub const SINGLETON_MUTEX_NAME: &str = "Local\\AutoGakumasDesktopSingleton";
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[link(name = "kernel32")]
+extern "system" {
+    fn MultiByteToWideChar(
+        code_page: u32,
+        dw_flags: u32,
+        lp_multi_byte_str: *const u8,
+        cb_multi_byte: i32,
+        lp_wide_char_str: *mut u16,
+        cch_wide_char: i32,
+    ) -> i32;
+}
+
+/// Decodes subprocess stdout/stderr bytes: prefers UTF-8, and falls back to the Windows
+/// system ANSI codepage (`CP_ACP`, e.g. GBK/CP936 or Shift-JIS/CP932) to prevent mojibake.
+pub fn decode_process_bytes(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    const CP_ACP: u32 = 0;
+    unsafe {
+        let len = MultiByteToWideChar(
+            CP_ACP,
+            0,
+            bytes.as_ptr(),
+            bytes.len() as i32,
+            null_mut(),
+            0,
+        );
+        if len > 0 {
+            let mut wide = vec![0u16; len as usize];
+            let written = MultiByteToWideChar(
+                CP_ACP,
+                0,
+                bytes.as_ptr(),
+                bytes.len() as i32,
+                wide.as_mut_ptr(),
+                len,
+            );
+            if written > 0 {
+                wide.truncate(written as usize);
+                return String::from_utf16_lossy(&wide);
+            }
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Strips invisible Unicode format/bidi/control characters (such as U+202A copied from
+/// Windows Explorer's Security tab or U+FEFF BOM) and wrapping quotes from env path strings.
+pub fn sanitize_env_path_str(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{feff}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                )
+        })
+        .collect();
+    cleaned
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim()
+        .to_string()
+}
+
 fn to_wide_null(s: &str) -> Vec<u16> {
     OsStr::new(s)
         .encode_wide()
@@ -303,5 +374,27 @@ mod tests {
         assert_eq!(b.len(), 32);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn sanitize_env_path_str_strips_bidi_bom_and_quotes() {
+        assert_eq!(
+            sanitize_env_path_str("\u{202a}D:\\Python312\u{202c}"),
+            r"D:\Python312"
+        );
+        assert_eq!(
+            sanitize_env_path_str("  \u{feff}\"C:\\Program Files\\Python312\"  "),
+            r"C:\Program Files\Python312"
+        );
+        assert_eq!(sanitize_env_path_str("\u{200b}  "), "");
+    }
+
+    #[test]
+    fn decode_process_bytes_handles_utf8_and_non_utf8() {
+        assert_eq!(decode_process_bytes("中文 UTF-8 OK".as_bytes()), "中文 UTF-8 OK");
+        // Non-UTF-8 bytes must decode cleanly without panicking or returning empty
+        let non_utf8: &[u8] = &[0xD5, 0xD2, 0xB2, 0xBB, 0xB5, 0xBD];
+        let decoded = decode_process_bytes(non_utf8);
+        assert!(!decoded.is_empty());
     }
 }

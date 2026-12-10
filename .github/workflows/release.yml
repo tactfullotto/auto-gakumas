@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build & publish (e.g. v0.1.2)'
+        description: 'Release tag to build & publish (e.g. v0.1.3)'
         required: true
-        default: 'v0.1.2'
+        default: 'v0.1.3'
 
 permissions:
   contents: write
@@ -146,11 +146,16 @@ jobs:
             "## AutoGakumas $ver — Windows 安装包发布",
             "",
             "### 本次更新说明 ($tag)",
-            "- **战斗决策算法优化 — 免行动产眠気卡（${bt}#711 冒険心+${bt} / ${bt}#713 気まぐれハート+${bt} 等）→ 除外眠気卡（${bt}#297${bt} 回忆除外 / ${bt}#585 夏夜に咲く思い出+${bt} 等）零消耗白嫖联动**：",
-            "  - **优化场景**：当抽牌堆与弃牌堆中尚无 ${bt}#23 眠気${bt}，且手牌同时持有免行动产眠気过牌卡与牌堆/弃牌除外眠気卡时，旧版优先级可能先打出除外卡导致白白浪费除外机会。",
-            "  - **优化内容**：Python 模拟器/规划器与原生 Rust 加速引擎（${bt}rust_sim${bt} SO-ISMCTS）1:1 同步新增联动顺序裁剪与双步资源推演：牌堆/弃牌无眠気时自动延后除外卡、优先打出免行动产眠気卡无污染抽牌并获取属性，随后立即打出除外卡将新生成的 ${bt}眠気${bt} 精准放逐至除外区，净赚一次免行动收益；若抽牌堆/弃牌堆已有 ${bt}眠気${bt}，则维持先除外排雷再抽牌；同时内置体力/费用防断档护栏与两步资源解锁推演（如 ${bt}#713${bt} 产干劲解锁 ${bt}#299${bt}）。",
-            "- **原生 Rust 加速模块（${bt}gakumas_sim_rs${bt} 0.1.2）覆盖安装自动热升级**：",
-            "  - 旧版（${bt}v0.1.0${bt} / ${bt}v0.1.1${bt}）用户直接运行新版安装包覆盖安装后，${bt}AutoGakumas.exe${bt} 与 ${bt}demo/env_bootstrap.py${bt} 会自动检测 ${bt}.venv${bt} 内旧版 ${bt}0.1.0${bt} 模块并离线热升级至新版 ${bt}0.1.2${bt} wheel（通过子进程探测避免 Windows ${bt}.pyd${bt} 文件锁）。",
+            "- **修复客户机 ${bt}PATH${bt} 含隐藏 Unicode 控制字符（如 ${bt}U+202A${bt}）或失效盘符导致首次自动配环境报错退出（${bt}Join-Path : DriveNotFoundException (?D:String)${bt}）**：",
+            "  - ${bt}scripts/setup_env.ps1${bt}、桌面端与 ${bt}demo/env_bootstrap.py${bt} 全面清洗环境变量中的不可见控制字符（${bt}[\p{Cf}\p{Cc}]${bt}）、多余引号与未展开变量，跳过离线 ${bt}\\UNC${bt} 共享路径，并改用 .NET 盘符存在性检测替代 PowerShell ${bt}Join-Path${bt}，彻底免疫脏 ${bt}PATH${bt} 与已拔除盘符。",
+            "- **消除中/日文 Windows 子进程报错弹窗乱码**：",
+            "  - ${bt}setup_env.ps1${bt} 启动即强制 UTF-8 输出，桌面端与安装器新增 Win32 ${bt}MultiByteToWideChar(CP_ACP)${bt} 自动回退解码，杜绝弹窗中的乱码字符。",
+            "- **Python 3.12 ABI 自动对齐、多镜像签名校验下载与 ${bt}.venv${bt} 损坏自愈**：",
+            "  - 目标机仅安装 Python 3.13/3.11 且无 ${bt}cargo${bt} 时，自动拉取并安装用户级 CPython 3.12（支持 npmmirror / 华为云 / python.org 镜像顺序回退 + 微软 Authenticode ${bt}Python Software Foundation${bt} 数字签名校验）以启用完整 28–36x Rust 加速；离线回退场景防重复重跑循环；中断损坏的 ${bt}.venv${bt} 自动重建自愈。",
+            "- **残余失活系统代理与异常 ${bt}pip.ini${bt} 自动绕过**：",
+            "  - ${bt}pip${bt} 遭遇失活本地代理（如未正常退出 Clash/v2rayN 残留的 ${bt}127.0.0.1:7890${bt} ${bt}ProxyError${bt}）或 ${bt}pip.ini${bt} ${bt}user = true${bt} / GBK 编码冲突时，自动切换 ${bt}--isolated${bt} + ${bt}NO_PROXY=*${bt} 直连国内镜像；后端固定注入 ${bt}NO_PROXY=127.0.0.1,localhost${bt}。",
+            "- **Windows 11 OneDrive 桌面快捷方式兼容 & 消除无窗桌面端黑框闪屏**：",
+            "  - 安装器改用 Win32 ${bt}SHGetFolderPathW${bt} 解析真实桌面/开始菜单路径（兼容 OneDrive 备份桌面与迁移桌面）；WinRT OCR、${bt}MuMuManager${bt} 与 ${bt}adb${bt} 子进程全部补齐 ${bt}CREATE_NO_WINDOW${bt}。",
             "",
             "### 下载与安装",
             "- 下载下方 **$bt$installerName$bt**（约 $sizeMb MB）并双击运行原生 Windows 安装向导。",

@@ -162,10 +162,10 @@ On the final shop visit (`W8 インターバル`), fills all drink slots first, 
 Double-click **`setup_env.bat`** in the repository root, or run in PowerShell:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\setup_env.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup_env.ps1
 
 # Check-only mode or direct Python check/repair:
-powershell -ExecutionPolicy Bypass -File .\scripts\setup_env.ps1 -CheckOnly
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup_env.ps1 -CheckOnly
 python -m demo.env_bootstrap --setup
 ```
 
@@ -181,21 +181,21 @@ The bootstrapper automatically (logging to `logs/env_setup.log`):
 
 ## Usage Guide
 
-### Option 1: Windows Installer / Native Desktop App (`AutoGakumas-Setup-0.1.2-x64.exe` / `AutoGakumas.exe`, Recommended)
+### Option 1: Windows Installer / Native Desktop App (`AutoGakumas-Setup-0.1.3-x64.exe` / `AutoGakumas.exe`, Recommended)
 
 **Installing (GUI Wizard / Unattended CLI)**:
-- Double-click **`dist\AutoGakumas-Setup-0.1.2-x64.exe`** to launch the native Windows Setup Wizard (installs per-user to `%LOCALAPPDATA%\Programs\AutoGakumas` by default with no UAC admin prompt, creates Desktop & Start Menu shortcuts, and registers in Windows "Apps & Features").
+- Double-click **`dist\AutoGakumas-Setup-0.1.3-x64.exe`** to launch the native Windows Setup Wizard (installs per-user to `%LOCALAPPDATA%\Programs\AutoGakumas` by default with no UAC admin prompt, creates Desktop & Start Menu shortcuts, and registers in Windows "Apps & Features").
 - Uninstalling via "Apps & Features" or `Uninstall.exe` **preserves your `configs/` and `logs/` by default** (pass `--purge-user-data` or check the purge box in the GUI to remove them too).
 - Supports unattended silent CLI flags:
   ```powershell
-  .\dist\AutoGakumas-Setup-0.1.2-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
+  .\dist\AutoGakumas-Setup-0.1.3-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
   "D:\AutoGakumas\Uninstall.exe" --uninstall --silent | Out-Null
   ```
 
 **Building the Windows Installer / Desktop App from source**:
 
 ```powershell
-# One-command build: Rust wheel + AutoGakumas.exe + standalone installer -> dist\AutoGakumas-Setup-0.1.2-x64.exe
+# One-command build: Rust wheel + AutoGakumas.exe + standalone installer -> dist\AutoGakumas-Setup-0.1.3-x64.exe
 # (Or double-click build_installer.bat in the repo root)
 powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_installer.ps1
 

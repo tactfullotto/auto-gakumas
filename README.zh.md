@@ -162,10 +162,10 @@ python -m demo.web.server --host 127.0.0.1 --port 8765 --open
 直接双击根目录的 **`setup_env.bat`**，或在 PowerShell 中运行：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\setup_env.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup_env.ps1
 
 # 仅检测当前环境状态 / 使用 Python 直接检查并自动修复：
-powershell -ExecutionPolicy Bypass -File .\scripts\setup_env.ps1 -CheckOnly
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup_env.ps1 -CheckOnly
 python -m demo.env_bootstrap --setup
 ```
 
@@ -181,21 +181,21 @@ python -m demo.env_bootstrap --setup
 
 ## 使用指南
 
-### 方式一：Windows 安装包 / 原生桌面端（`AutoGakumas-Setup-0.1.2-x64.exe` / `AutoGakumas.exe`，推荐）
+### 方式一：Windows 安装包 / 原生桌面端（`AutoGakumas-Setup-0.1.3-x64.exe` / `AutoGakumas.exe`，推荐）
 
 **直接安装（图形向导 / 静默安装）**：
-- 双击 **`dist\AutoGakumas-Setup-0.1.2-x64.exe`** 启动 Windows 原生安装向导（默认安装至 `%LOCALAPPDATA%\Programs\AutoGakumas`，无需管理员权限，自动创建桌面/开始菜单快捷方式并注册到系统「应用和功能」）。
+- 双击 **`dist\AutoGakumas-Setup-0.1.3-x64.exe`** 启动 Windows 原生安装向导（默认安装至 `%LOCALAPPDATA%\Programs\AutoGakumas`，无需管理员权限，自动创建桌面/开始菜单快捷方式并注册到系统「应用和功能」）。
 - 卸载时通过系统「应用和功能」或安装目录内 `Uninstall.exe` 卸载，**默认保留您的 `configs/` 配置与 `logs/` 日志**（勾选「同时删除个人配置与运行日志」或传入 `--purge-user-data` 才会一并清理）。
 - 支持静默安装/卸载参数（适合自动化部署）：
   ```powershell
-  .\dist\AutoGakumas-Setup-0.1.2-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
+  .\dist\AutoGakumas-Setup-0.1.3-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
   "D:\AutoGakumas\Uninstall.exe" --uninstall --silent | Out-Null
   ```
 
 **从源码一键打包 Windows 安装包 / 桌面端**：
 
 ```powershell
-# 一键构建 Rust 加速轮子 + AutoGakumas.exe + Windows 安装包 -> dist\AutoGakumas-Setup-0.1.2-x64.exe
+# 一键构建 Rust 加速轮子 + AutoGakumas.exe + Windows 安装包 -> dist\AutoGakumas-Setup-0.1.3-x64.exe
 # （也可直接双击根目录 build_installer.bat）
 powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_installer.ps1
 

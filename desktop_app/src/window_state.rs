@@ -3,6 +3,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::win_lifecycle::sanitize_env_path_str;
+
 pub const DEFAULT_WIDTH: u32 = 1360;
 pub const DEFAULT_HEIGHT: u32 = 880;
 pub const MIN_WIDTH: u32 = 900;
@@ -108,15 +110,15 @@ impl WindowState {
 
 pub fn app_data_dir() -> PathBuf {
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        let trimmed = local.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed).join("AutoGakumas");
+        let cleaned = sanitize_env_path_str(&local);
+        if !cleaned.is_empty() {
+            return PathBuf::from(cleaned).join("AutoGakumas");
         }
     }
     if let Ok(profile) = std::env::var("USERPROFILE") {
-        let trimmed = profile.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed)
+        let cleaned = sanitize_env_path_str(&profile);
+        if !cleaned.is_empty() {
+            return PathBuf::from(cleaned)
                 .join("AppData")
                 .join("Local")
                 .join("AutoGakumas");
@@ -150,9 +152,9 @@ pub fn resolve_logs_dir(app_root: Option<&Path>, explicit_override: Option<&Path
         }
     }
     if let Ok(env_dir) = std::env::var("AUTOGAKUMAS_LOGS_DIR") {
-        let trimmed = env_dir.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
+        let cleaned = sanitize_env_path_str(&env_dir);
+        if !cleaned.is_empty() {
+            return PathBuf::from(cleaned);
         }
     }
     if let Some(root) = app_root {
@@ -171,9 +173,9 @@ pub fn resolve_configs_dir(app_root: Option<&Path>, explicit_override: Option<&P
         }
     }
     if let Ok(env_dir) = std::env::var("AUTOGAKUMAS_CONFIGS_DIR") {
-        let trimmed = env_dir.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
+        let cleaned = sanitize_env_path_str(&env_dir);
+        if !cleaned.is_empty() {
+            return PathBuf::from(cleaned);
         }
     }
     if let Some(root) = app_root {

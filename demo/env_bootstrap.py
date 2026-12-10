@@ -39,6 +39,7 @@ import sys
 import sysconfig
 import tempfile
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+import unicodedata
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -69,11 +70,19 @@ def _creation_flags() -> int:
     return 0
 
 
+def _sanitize_path_str(raw: Optional[str | Path]) -> str:
+    """Strip invisible Unicode format/control chars (e.g. U+202A LRE, U+FEFF BOM) and wrapping quotes."""
+    if raw is None:
+        return ""
+    cleaned = "".join(ch for ch in str(raw) if unicodedata.category(ch) not in ("Cf", "Cc"))
+    return cleaned.strip().strip('"').strip("'").strip()
+
+
 def _fallback_appdata_subdir(subdir: str) -> Path:
-    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    local_app_data = _sanitize_path_str(os.environ.get("LOCALAPPDATA", ""))
     if local_app_data:
         return (Path(local_app_data) / "AutoGakumas" / subdir).resolve()
-    user_profile = os.environ.get("USERPROFILE", "").strip()
+    user_profile = _sanitize_path_str(os.environ.get("USERPROFILE", ""))
     if user_profile:
         return (Path(user_profile) / "AppData" / "Local" / "AutoGakumas" / subdir).resolve()
     return (Path(tempfile.gettempdir()) / "AutoGakumas" / subdir).resolve()
@@ -100,20 +109,22 @@ def get_logs_dir(
     create: bool = True,
 ) -> Path:
     """Return the dedicated runtime logs directory (`<app_root>/logs` by default)."""
-    if override is not None and str(override).strip():
-        resolved = Path(override).expanduser().resolve()
+    clean_override = _sanitize_path_str(override)
+    if clean_override:
+        resolved = Path(clean_override).expanduser().resolve()
         if create:
             resolved.mkdir(parents=True, exist_ok=True)
         return resolved
 
-    env_override = os.environ.get("AUTOGAKUMAS_LOGS_DIR", "").strip()
+    env_override = _sanitize_path_str(os.environ.get("AUTOGAKUMAS_LOGS_DIR", ""))
     if env_override:
         resolved = Path(env_override).expanduser().resolve()
         if create:
             resolved.mkdir(parents=True, exist_ok=True)
         return resolved
 
-    base_root = Path(app_root).resolve() if app_root else PROJECT_ROOT.resolve()
+    clean_root = _sanitize_path_str(app_root)
+    base_root = Path(clean_root).resolve() if clean_root else PROJECT_ROOT.resolve()
     primary = (base_root / "logs").resolve()
     if create:
         if _is_dir_writable(primary):
@@ -131,20 +142,22 @@ def get_configs_dir(
     create: bool = True,
 ) -> Path:
     """Return the dedicated configuration files directory (`<app_root>/configs` by default)."""
-    if override is not None and str(override).strip():
-        resolved = Path(override).expanduser().resolve()
+    clean_override = _sanitize_path_str(override)
+    if clean_override:
+        resolved = Path(clean_override).expanduser().resolve()
         if create:
             resolved.mkdir(parents=True, exist_ok=True)
         return resolved
 
-    env_override = os.environ.get("AUTOGAKUMAS_CONFIGS_DIR", "").strip()
+    env_override = _sanitize_path_str(os.environ.get("AUTOGAKUMAS_CONFIGS_DIR", ""))
     if env_override:
         resolved = Path(env_override).expanduser().resolve()
         if create:
             resolved.mkdir(parents=True, exist_ok=True)
         return resolved
 
-    base_root = Path(app_root).resolve() if app_root else PROJECT_ROOT.resolve()
+    clean_root = _sanitize_path_str(app_root)
+    base_root = Path(clean_root).resolve() if clean_root else PROJECT_ROOT.resolve()
     primary = (base_root / "configs").resolve()
     if create:
         if _is_dir_writable(primary):
@@ -260,7 +273,8 @@ def _installed_rust_dist_version() -> str:
 
 def find_compatible_rust_wheels(app_root: Optional[str | Path] = None) -> List[Path]:
     """Return compatible prebuilt `gakumas_sim_rs-*.whl` paths sorted highest-version then newest-first."""
-    base_root = Path(app_root).resolve() if app_root else PROJECT_ROOT.resolve()
+    clean_root = _sanitize_path_str(app_root)
+    base_root = Path(clean_root).resolve() if clean_root else PROJECT_ROOT.resolve()
     abi_tag = _current_abi_tag().lower()
     plat_tag = "win_amd64" if (sys.platform == "win32" and platform.machine().lower() in ("amd64", "x86_64")) else ""
 
@@ -381,7 +395,8 @@ def check_environment(
     _subprocess_probe: bool = False,
 ) -> Dict[str, Any]:
     """Inspect Python, runtime packages, Rust acceleration, WebView2, and logs/configs paths."""
-    base_root = Path(app_root).resolve() if app_root else PROJECT_ROOT.resolve()
+    clean_root = _sanitize_path_str(app_root)
+    base_root = Path(clean_root).resolve() if clean_root else PROJECT_ROOT.resolve()
     resolved_logs = get_logs_dir(log_dir, app_root=base_root, create=False)
     resolved_configs = get_configs_dir(configs_dir, app_root=base_root, create=False)
 
@@ -540,6 +555,38 @@ def _run_subprocess(
     return int(proc.returncode), combined
 
 
+def _pip_subprocess_env(*, bypass_proxy: bool = False) -> Dict[str, str]:
+    env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+    env["PIP_NO_INPUT"] = "1"
+    # Prevent user-level PIP_USER / PIP_REQUIRE_VIRTUALENV from breaking venv or wheel installs
+    for k in list(env.keys()):
+        if k.upper() in ("PIP_USER", "PIP_REQUIRE_VIRTUALENV"):
+            env.pop(k, None)
+    if bypass_proxy:
+        for k in list(env.keys()):
+            if k.upper() in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "PIP_PROXY"):
+                env.pop(k, None)
+        env["NO_PROXY"] = "*"
+        env["no_proxy"] = "*"
+    return env
+
+
+def _is_proxy_or_pip_config_error(output: str) -> bool:
+    low = (output or "").lower()
+    markers = (
+        "proxyerror",
+        "cannot connect to proxy",
+        "can not perform a '--user' install",
+        "configuration file could not be loaded",
+        "unicodedecodeerror",
+        "require-virtualenv",
+    )
+    return any(m in low for m in markers)
+
+
 def _pip_install_with_mirrors(
     pip_args: Sequence[str],
     *,
@@ -554,6 +601,7 @@ def _pip_install_with_mirrors(
         "-m",
         "pip",
         "install",
+        "--no-input",
         "--disable-pip-version-check",
         "--timeout",
         "25",
@@ -563,19 +611,23 @@ def _pip_install_with_mirrors(
         *pip_args,
     ]
     _append_setup_log(log_file, f"Running: {' '.join(base_cmd)}", callback)
-    rc, out = _run_subprocess(base_cmd, cwd=cwd, timeout=360)
+    rc, out = _run_subprocess(base_cmd, cwd=cwd, env=_pip_subprocess_env(bypass_proxy=False), timeout=360)
     if rc == 0:
         return True, out
     if _is_pep668_error(out) and not break_system_packages:
         return False, out
 
     last_out = out
+    direct_isolated = _is_proxy_or_pip_config_error(out)
     for index_url, trusted_host in PYPI_FALLBACK_MIRRORS:
+        iso_flags = ["--isolated"] if direct_isolated else []
         mirror_cmd = [
             sys.executable,
             "-m",
             "pip",
             "install",
+            *iso_flags,
+            "--no-input",
             "--disable-pip-version-check",
             "--timeout",
             "30",
@@ -588,8 +640,56 @@ def _pip_install_with_mirrors(
             *extra_flags,
             *pip_args,
         ]
-        _append_setup_log(log_file, f"Default PyPI failed (rc={rc}); retrying mirror {trusted_host}...", callback)
-        rc, out = _run_subprocess(mirror_cmd, cwd=cwd, timeout=360)
+        mode_note = " (direct isolated, bypassing proxy/pip.ini)" if direct_isolated else ""
+        _append_setup_log(
+            log_file,
+            f"Default PyPI failed (rc={rc}); retrying mirror {trusted_host}{mode_note}...",
+            callback,
+        )
+        rc, out = _run_subprocess(
+            mirror_cmd,
+            cwd=cwd,
+            env=_pip_subprocess_env(bypass_proxy=direct_isolated),
+            timeout=360,
+        )
+        if rc == 0:
+            return True, out
+        last_out = out
+        if not direct_isolated and _is_proxy_or_pip_config_error(out):
+            direct_isolated = True
+
+    if not direct_isolated and PYPI_FALLBACK_MIRRORS:
+        index_url, trusted_host = PYPI_FALLBACK_MIRRORS[0]
+        direct_cmd = [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--isolated",
+            "--no-input",
+            "--disable-pip-version-check",
+            "--timeout",
+            "30",
+            "--retries",
+            "2",
+            "-i",
+            index_url,
+            "--trusted-host",
+            trusted_host,
+            *extra_flags,
+            *pip_args,
+        ]
+        _append_setup_log(
+            log_file,
+            f"Mirrors failed; retrying {trusted_host} in direct isolated mode (NO_PROXY=*)...",
+            callback,
+        )
+        rc, out = _run_subprocess(
+            direct_cmd,
+            cwd=cwd,
+            env=_pip_subprocess_env(bypass_proxy=True),
+            timeout=360,
+        )
         if rc == 0:
             return True, out
         last_out = out
@@ -613,7 +713,8 @@ def ensure_environment(
     Windows safety: never reinstalls an already-loaded `gakumas_sim_rs` `.pyd`
     in-process unless `force_reinstall_wheel=True` is explicitly requested offline.
     """
-    base_root = Path(app_root).resolve() if app_root else PROJECT_ROOT.resolve()
+    clean_root = _sanitize_path_str(app_root)
+    base_root = Path(clean_root).resolve() if clean_root else PROJECT_ROOT.resolve()
     resolved_logs = get_logs_dir(log_dir, app_root=base_root, create=True)
     resolved_configs = get_configs_dir(configs_dir, app_root=base_root, create=True)
     setup_log = resolved_logs / "env_setup.log"
@@ -661,7 +762,12 @@ def ensure_environment(
 
     if need_pip and importlib.util.find_spec("pip") is None:
         _append_setup_log(setup_log, "pip not found; bootstrapping via ensurepip...", progress_callback)
-        rc_ep, out_ep = _run_subprocess([sys.executable, "-m", "ensurepip", "--upgrade"], cwd=base_root, timeout=180)
+        rc_ep, out_ep = _run_subprocess(
+            [sys.executable, "-m", "ensurepip", "--upgrade"],
+            cwd=base_root,
+            env=_pip_subprocess_env(bypass_proxy=True),
+            timeout=180,
+        )
         if rc_ep == 0:
             actions_taken.append("ensurepip")
         else:
@@ -699,8 +805,20 @@ def ensure_environment(
             target_whl = wheels[0]
             _append_setup_log(setup_log, f"Installing prebuilt Rust wheel: {target_whl.name}", progress_callback)
             rc_w, out_w = _run_subprocess(
-                [sys.executable, "-m", "pip", "install", "--no-deps", "--force-reinstall", *extra_pip_flags, str(target_whl)],
+                [
+                    sys.executable,
+                    "-m",
+                    "pip",
+                    "install",
+                    "--isolated",
+                    "--no-input",
+                    "--no-deps",
+                    "--force-reinstall",
+                    *extra_pip_flags,
+                    str(target_whl),
+                ],
                 cwd=base_root,
+                env=_pip_subprocess_env(bypass_proxy=True),
                 timeout=180,
             )
             if rc_w == 0:
@@ -760,8 +878,20 @@ def ensure_environment(
                     new_wheels = find_compatible_rust_wheels(base_root)
                     if new_wheels:
                         rc_i, out_i = _run_subprocess(
-                            [sys.executable, "-m", "pip", "install", "--no-deps", "--force-reinstall", *extra_pip_flags, str(new_wheels[0])],
+                            [
+                                sys.executable,
+                                "-m",
+                                "pip",
+                                "install",
+                                "--isolated",
+                                "--no-input",
+                                "--no-deps",
+                                "--force-reinstall",
+                                *extra_pip_flags,
+                                str(new_wheels[0]),
+                            ],
                             cwd=base_root,
+                            env=_pip_subprocess_env(bypass_proxy=True),
                             timeout=180,
                         )
                         if rc_i == 0:

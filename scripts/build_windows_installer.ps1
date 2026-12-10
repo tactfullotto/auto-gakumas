@@ -9,13 +9,13 @@
     2. Compiles desktop_app release binaries (AutoGakumas, AutoGakumasSetup, pack_installer)
        with embedded multi-DPI .ico, VS_VERSION_INFO, and asInvoker Win32 manifest.
     3. Packs dist\AutoGakumas-win64\ onto AutoGakumasSetup.exe via pack_installer.exe
-       to produce dist\AutoGakumas-Setup-0.1.2-x64.exe with CRC32 integrity verification.
+       to produce dist\AutoGakumas-Setup-0.1.3-x64.exe with CRC32 integrity verification.
     4. Prints final size + SHA-256 checksum and asserts demo/state does not exist.
 #>
 param(
     [switch]$SkipWheel,
     [string]$PythonExe = "",
-    [string]$OutputName = "AutoGakumas-Setup-0.1.2-x64.exe"
+    [string]$OutputName = "AutoGakumas-Setup-0.1.3-x64.exe"
 )
 
 $ErrorActionPreference = "Stop"
