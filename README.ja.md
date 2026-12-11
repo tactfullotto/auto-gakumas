@@ -181,21 +181,21 @@ python -m demo.env_bootstrap --setup
 
 ## 使用方法
 
-### 方法 1：Windows インストーラー / デスクトップアプリ（`AutoGakumas-Setup-0.1.3-x64.exe` / `AutoGakumas.exe`・推奨）
+### 方法 1：Windows インストーラー / デスクトップアプリ（`AutoGakumas-Setup-0.1.4-x64.exe` / `AutoGakumas.exe`・推奨）
 
 **インストール（GUI ウィザード / サイレント実行）**：
-- **`dist\AutoGakumas-Setup-0.1.3-x64.exe`** をダブルクリックしてインストーラーを起動します（既定でユーザー領域 `%LOCALAPPDATA%\Programs\AutoGakumas` に管理者権限不要で導入し、デスクトップ／スタートメニューショートカット作成および Windows「アプリと機能」への登録を自動実施）。
+- **`dist\AutoGakumas-Setup-0.1.4-x64.exe`** をダブルクリックしてインストーラーを起動します（既定でユーザー領域 `%LOCALAPPDATA%\Programs\AutoGakumas` に管理者権限不要で導入し、デスクトップ／スタートメニューショートカット作成および Windows「アプリと機能」への登録を自動実施）。
 - `Uninstall.exe` または「アプリと機能」からのアンインストール時は**既定で `configs/` と `logs/` を保持**します（完全削除したい場合は `--purge-user-data` または GUI のチェックボックスを選択）。
 - サイレント実行オプションにも対応：
   ```powershell
-  .\dist\AutoGakumas-Setup-0.1.3-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
+  .\dist\AutoGakumas-Setup-0.1.4-x64.exe --silent --dir "D:\AutoGakumas" | Out-Null
   "D:\AutoGakumas\Uninstall.exe" --uninstall --silent | Out-Null
   ```
 
 **ソースから Windows インストーラー／アプリをビルドする場合**：
 
 ```powershell
-# ワンコマンドで Rust wheel + AutoGakumas.exe + 単体インストーラーを生成 -> dist\AutoGakumas-Setup-0.1.3-x64.exe
+# ワンコマンドで Rust wheel + AutoGakumas.exe + 単体インストーラーを生成 -> dist\AutoGakumas-Setup-0.1.4-x64.exe
 # （ルート直下の build_installer.bat をダブルクリックでも可）
 powershell -ExecutionPolicy Bypass -File .\scripts\build_windows_installer.ps1
 

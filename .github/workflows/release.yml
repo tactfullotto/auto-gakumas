@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build & publish (e.g. v0.1.3)'
+        description: 'Release tag to build & publish (e.g. v0.1.4)'
         required: true
-        default: 'v0.1.3'
+        default: 'v0.1.4'
 
 permissions:
   contents: write
@@ -146,16 +146,11 @@ jobs:
             "## AutoGakumas $ver — Windows 安装包发布",
             "",
             "### 本次更新说明 ($tag)",
-            "- **修复客户机 ${bt}PATH${bt} 含隐藏 Unicode 控制字符（如 ${bt}U+202A${bt}）或失效盘符导致首次自动配环境报错退出（${bt}Join-Path : DriveNotFoundException (?D:String)${bt}）**：",
-            "  - ${bt}scripts/setup_env.ps1${bt}、桌面端与 ${bt}demo/env_bootstrap.py${bt} 全面清洗环境变量中的不可见控制字符（${bt}[\p{Cf}\p{Cc}]${bt}）、多余引号与未展开变量，跳过离线 ${bt}\\UNC${bt} 共享路径，并改用 .NET 盘符存在性检测替代 PowerShell ${bt}Join-Path${bt}，彻底免疫脏 ${bt}PATH${bt} 与已拔除盘符。",
-            "- **消除中/日文 Windows 子进程报错弹窗乱码**：",
-            "  - ${bt}setup_env.ps1${bt} 启动即强制 UTF-8 输出，桌面端与安装器新增 Win32 ${bt}MultiByteToWideChar(CP_ACP)${bt} 自动回退解码，杜绝弹窗中的乱码字符。",
-            "- **Python 3.12 ABI 自动对齐、多镜像签名校验下载与 ${bt}.venv${bt} 损坏自愈**：",
-            "  - 目标机仅安装 Python 3.13/3.11 且无 ${bt}cargo${bt} 时，自动拉取并安装用户级 CPython 3.12（支持 npmmirror / 华为云 / python.org 镜像顺序回退 + 微软 Authenticode ${bt}Python Software Foundation${bt} 数字签名校验）以启用完整 28–36x Rust 加速；离线回退场景防重复重跑循环；中断损坏的 ${bt}.venv${bt} 自动重建自愈。",
-            "- **残余失活系统代理与异常 ${bt}pip.ini${bt} 自动绕过**：",
-            "  - ${bt}pip${bt} 遭遇失活本地代理（如未正常退出 Clash/v2rayN 残留的 ${bt}127.0.0.1:7890${bt} ${bt}ProxyError${bt}）或 ${bt}pip.ini${bt} ${bt}user = true${bt} / GBK 编码冲突时，自动切换 ${bt}--isolated${bt} + ${bt}NO_PROXY=*${bt} 直连国内镜像；后端固定注入 ${bt}NO_PROXY=127.0.0.1,localhost${bt}。",
-            "- **Windows 11 OneDrive 桌面快捷方式兼容 & 消除无窗桌面端黑框闪屏**：",
-            "  - 安装器改用 Win32 ${bt}SHGetFolderPathW${bt} 解析真实桌面/开始菜单路径（兼容 OneDrive 备份桌面与迁移桌面）；WinRT OCR、${bt}MuMuManager${bt} 与 ${bt}adb${bt} 子进程全部补齐 ${bt}CREATE_NO_WINDOW${bt}。",
+            "- **修复开启 MuMu「后台挂机时保活运行」（多标签页独立显示 ${bt}app_keptlive=true${bt}）时 IPC 始终抓取到虚拟机 ${bt}[M]${bt} 系统桌面的问题**：",
+            "  - 在 MuMu 多标签保活模式下，${bt}display_id=0${bt} 固定为 Android 桌面，应用标签页（${bt}[学マス ×]${bt}）分配在独立的 ${bt}display_id >= 1${bt} 虚拟屏幕上。",
+            "  - ${bt}MuMuIpcController${bt} 现默认绑定学マス包名（${bt}com.bandainamcoent.idolmaster_gakuen${bt}），在连接、实时截图与触控注入全链路通过 ${bt}nemu_get_display_id${bt}（兼容主包与分身 ${bt}app_index 0..2${bt}）+ 竖屏副屏（${bt}display_id 1..4${bt}）存活探测双保险自动锁定游戏画面，无需手动修改 ${bt}display_id${bt} 或关闭后台保活。",
+            "  - 支持运行中途才打开游戏标签或标签关闭重开（如 ${bt}0 -> 1 -> 2${bt}）时的动态自愈，并在横屏桌面与竖屏游戏切换时自动重分配帧缓冲；WebUI 预览栏与「探测本机 MuMu」同步显示实际命中的 ${bt}display #N${bt} 与后台保活状态。",
+            "- **包含 v0.1.1 – v0.1.3 全部环境自愈增强**：免疫脏 ${bt}PATH${bt} 隐藏字符/失效盘符、PEP 668 / ${bt}uv${bt} 隔离 ${bt}.venv${bt}、Python 3.12 自动镜像签名下载、失活代理自动绕过、OneDrive 桌面快捷方式兼容及无黑框闪屏。",
             "",
             "### 下载与安装",
             "- 下载下方 **$bt$installerName$bt**（约 $sizeMb MB）并双击运行原生 Windows 安装向导。",

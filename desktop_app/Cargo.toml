@@ -1,6 +1,6 @@
 [package]
 name = "auto_gakumas_desktop"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 description = "AutoGakumas native Windows WebView2 desktop launcher, lifecycle host, and Windows installer"
 build = "build.rs"

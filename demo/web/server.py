@@ -1601,14 +1601,19 @@ class WebSessionManager:
                 }
             frame = ctrl.screencap()
             h, w = frame.shape[:2]
+            resolved_did = int(getattr(ctrl, "display_id", did))
+            disp_src = str(getattr(ctrl, "display_source", ""))
             return {
                 "ok": True,
                 "width": w,
                 "height": h,
+                "display_id": resolved_did,
+                "display_source": disp_src,
+                "app_keptlive": getattr(ctrl, "app_keptlive", None),
                 "dll_path": ctrl.dll_path or "",
                 "connect_root": ctrl.connect_root or "",
                 "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
-                "message": f"MuMu IPC 连接成功 (实例 #{idx})，截图分辨率 {w}x{h}",
+                "message": f"MuMu IPC 连接成功 (实例 #{idx}, display #{resolved_did})，截图分辨率 {w}x{h}",
             }
         except Exception as exc:
             return {

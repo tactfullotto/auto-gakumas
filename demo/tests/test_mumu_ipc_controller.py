@@ -352,3 +352,169 @@ def test_webui_defaults_to_mumu_ipc_and_switches_modes():
         httpd.shutdown()
         httpd.server_close()
         th.join(timeout=2.0)
+
+
+class _MultiDisplayNemuDll:
+    """Simulates MuMu 12 / MuMu 5 (NX) with `app_keptlive=true` (Desktop on display 0, app tabs on display >= 1)."""
+
+    def __init__(self):
+        self.connected_handles: dict[int, tuple[str, int]] = {}
+        self.next_handle = 201
+        self.events: list[tuple] = []
+        self.pkg_display_map: dict[tuple[bytes, int], int] = {}
+        self.displays: dict[int, tuple[int, int, np.ndarray, np.ndarray]] = {}
+
+    def set_display(self, display_id: int, width: int, height: int, rgb_color: tuple[int, int, int]) -> np.ndarray:
+        top_rgb = np.empty((height, width, 3), dtype=np.uint8)
+        top_rgb[:, :, 0] = rgb_color[0]
+        top_rgb[:, :, 1] = rgb_color[1]
+        top_rgb[:, :, 2] = rgb_color[2]
+        rgba_top = np.concatenate(
+            [top_rgb, np.full((height, width, 1), 255, dtype=np.uint8)],
+            axis=2,
+        )
+        bottom_up = np.ascontiguousarray(rgba_top[::-1])
+        self.displays[int(display_id)] = (width, height, bottom_up, top_rgb)
+        return top_rgb
+
+    def remove_display(self, display_id: int) -> None:
+        self.displays.pop(int(display_id), None)
+
+    def nemu_connect(self, path: str, index: int) -> int:
+        h = self.next_handle
+        self.next_handle += 1
+        self.connected_handles[h] = (path, index)
+        self.events.append(("connect", path, index))
+        return h
+
+    def nemu_disconnect(self, handle: int) -> None:
+        self.connected_handles.pop(handle, None)
+        self.events.append(("disconnect", handle))
+
+    def nemu_get_display_id(self, handle: int, pkg: bytes, app_index: int) -> int:
+        self.events.append(("get_display_id", handle, pkg, app_index))
+        return int(self.pkg_display_map.get((pkg, int(app_index)), -1))
+
+    def nemu_capture_display(self, handle, display_id, buffer_size, w_ptr, h_ptr, pixels_ptr) -> int:
+        if handle not in self.connected_handles:
+            return -1
+        did = int(display_id)
+        if did not in self.displays:
+            return -1
+        w, h, bottom_up, _ = self.displays[did]
+        w_ptr._obj.value = w
+        h_ptr._obj.value = h
+        if buffer_size == 0 or pixels_ptr is None:
+            return 0
+        expected_bytes = w * h * 4
+        if buffer_size < expected_bytes:
+            return -2
+        addr = pixels_ptr.value if isinstance(pixels_ptr, ctypes.c_void_p) else int(pixels_ptr)
+        ctypes.memmove(addr, bottom_up.ctypes.data, expected_bytes)
+        return 0
+
+    def nemu_input_event_touch_down(self, handle: int, display_id: int, x: int, y: int) -> int:
+        self.events.append(("down", handle, int(display_id), int(x), int(y)))
+        return 0 if (handle in self.connected_handles and int(display_id) in self.displays) else -1
+
+    def nemu_input_event_touch_up(self, handle: int, display_id: int) -> int:
+        self.events.append(("up", handle, int(display_id)))
+        return 0 if (handle in self.connected_handles and int(display_id) in self.displays) else -1
+
+
+def test_mumu_ipc_multi_tab_keepalive_auto_selects_game_display_and_self_heals(tmp_path: Path, monkeypatch):
+    """
+    Reproduce the multi-tab `app_keptlive=true` bug where Android Desktop stays on display 0
+    while Gakumas runs in its own tab on display 1 (or reopens on display 2):
+    - Default MuMuIpcConfig(display_id=0) must capture & click display 1 (Gakumas), NEVER display 0 (Desktop).
+    - Dynamic launch (0 -> 1) with landscape-to-portrait resolution switch reallocates buffer cleanly.
+    - Tab close/reopen (1 -> 2) self-heals on screencap without raising errors.
+    - Custom/cloned APK package (nemu_get_display_id == -1) falls back to probing active portrait VirtualDisplay.
+    """
+    dll_file = tmp_path / "MuMu" / "nx_main" / "sdk" / "external_renderer_ipc.dll"
+    dll_file.parent.mkdir(parents=True)
+    dll_file.write_bytes(b"MZ")
+
+    multi = _MultiDisplayNemuDll()
+    # Display 0 = Android Launcher Desktop (landscape 1600x900, gray)
+    desktop_rgb = multi.set_display(0, 1600, 900, (40, 50, 65))
+
+    ctrl = MuMuIpcController(
+        config=MuMuIpcConfig(
+            mumu_path=str(tmp_path / "MuMu"),
+            instance_index=0,
+            display_id=0,
+            humanize=False,
+            display_refresh_interval_s=0.0,
+        ),
+        dll_loader=lambda _p: multi,
+        sleep_fn=lambda _s: None,
+    )
+
+    # 1. Before Gakumas opens: stays on display 0 (Desktop)
+    assert ctrl.connect() is True
+    assert ctrl.display_id == 0
+    f0 = ctrl.screencap()
+    assert f0.shape == (900, 1600, 3)
+    assert np.array_equal(f0, desktop_rgb)
+
+    # 2. User opens Gakumas in Tab 2 -> MuMu allocates portrait display 1 (720x1600)
+    game_rgb_1 = multi.set_display(1, 720, 1600, (245, 110, 155))
+    multi.pkg_display_map[(b"com.bandainamcoent.idolmaster_gakuen", 0)] = 1
+
+    f1 = ctrl.screencap()
+    assert ctrl.display_id == 1
+    assert "pkg:com.bandainamcoent.idolmaster_gakuen#0" in ctrl.display_source
+    assert f1.shape == (1600, 720, 3)
+    assert np.array_equal(f1, game_rgb_1)
+
+    assert ctrl.click(360, 1200) is True
+    last_down = [e for e in multi.events if e[0] == "down"][-1]
+    assert last_down == ("down", 201, 1, 360, 1200)
+
+    # 3. Tab 1 closes and Gakumas reopens on display 2 mid-session -> self-heals immediately
+    multi.remove_display(1)
+    game_rgb_2 = multi.set_display(2, 720, 1600, (120, 210, 250))
+    multi.pkg_display_map[(b"com.bandainamcoent.idolmaster_gakuen", 0)] = 2
+
+    f2 = ctrl.screencap()
+    assert ctrl.display_id == 2
+    assert np.array_equal(f2, game_rgb_2)
+
+    # 4. Custom/modded package name (nemu_get_display_id returns -1) -> Tier 2 portrait VirtualDisplay probe
+    multi.pkg_display_map.clear()
+    multi.set_display(1, 1600, 900, (80, 80, 80))  # e.g. landscape browser tab on display 1
+    ctrl.refresh_display_id(force=True)
+    assert ctrl.display_id == 2
+    assert ctrl.display_source == "probe:portrait-720x1600"
+
+    # 5. Old MuMu quirk where app_keptlive=True yet nemu_get_display_id returned 0 -> still prefers portrait display 2
+    multi.pkg_display_map[(b"com.bandainamcoent.idolmaster_gakuen", 0)] = 0
+    ctrl._instance_app_keptlive = True
+    ctrl.refresh_display_id(force=True)
+    assert ctrl.display_id == 2
+
+    ctrl.disconnect()
+
+    # 6. Verify HifWorkbenchSession.capture_preview reports resolved display #2 in frame_source & logs
+    multi.pkg_display_map[(b"com.bandainamcoent.idolmaster_gakuen", 0)] = 2
+    orig_init = MuMuIpcController.__init__
+
+    def _patched_init(self_ctrl, *a, **kw):
+        kw.setdefault("dll_loader", lambda _p: multi)
+        orig_init(self_ctrl, *a, **kw)
+
+    monkeypatch.setattr(MuMuIpcController, "__init__", _patched_init)
+    db = GakumasDB("gakumas_library.db")
+    try:
+        sess = HifWorkbenchSession(db=db, broadcast_fn=lambda *_a, **_kw: None)
+        sess.run_config["mumu_path"] = str(tmp_path / "MuMu")
+        sess.run_config["mumu_display_id"] = 0
+        res = sess.capture_preview()
+        assert res["ok"] is True
+        assert res["display_id"] == 2
+        assert sess.frame_source == "mumu-ipc://instance-0/display-2"
+        assert any("display #2" in lg["message"] for lg in sess.logs)
+    finally:
+        db.close()
+

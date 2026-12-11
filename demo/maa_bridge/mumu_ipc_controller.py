@@ -34,6 +34,12 @@ from demo.maa_bridge.base_controller import (
 logger = logging.getLogger(__name__)
 
 
+DEFAULT_GAKUMAS_APP_PKG: str = "com.bandainamcoent.idolmaster_gakuen"
+CANDIDATE_GAKUMAS_APP_PKGS: Tuple[str, ...] = (
+    DEFAULT_GAKUMAS_APP_PKG,
+)
+
+
 @dataclass
 class MuMuIpcConfig:
     """Configuration for MuMu Player host-side IPC controller."""
@@ -41,7 +47,10 @@ class MuMuIpcConfig:
     mumu_path: Optional[str] = None
     instance_index: int = 0
     display_id: int = 0
-    app_pkg: Optional[str] = None
+    app_pkg: Optional[str] = DEFAULT_GAKUMAS_APP_PKG
+    app_index: int = 0
+    auto_display_id: bool = True
+    display_refresh_interval_s: float = 0.8
     humanize: bool = True
     click_jitter_px: float = 3.0
     tap_hold_ms_min: int = 45
@@ -249,6 +258,54 @@ def resolve_mumu_manager_path(user_path: Optional[str] = None) -> Optional[Path]
     return None
 
 
+def query_mumu_instance_app_keptlive(
+    instance_index: int = 0,
+    *,
+    mumu_path: Optional[str] = None,
+    mgr_path: Optional[Path] = None,
+    timeout: float = 1.8,
+) -> Optional[bool]:
+    """
+    Query `MuMuManager.exe setting -v <index> -k app_keptlive` to detect whether
+    MuMu's multi-tab background keep-alive mode ("后台挂机时保活运行") is enabled.
+    When enabled, Android Desktop stays on `display_id=0` while opened app tabs
+    render on independent VirtualDisplays (`display_id >= 1`).
+    """
+    resolved_mgr = mgr_path if mgr_path is not None else resolve_mumu_manager_path(mumu_path)
+    if resolved_mgr is None or not resolved_mgr.is_file():
+        return None
+    try:
+        creationflags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)) if os.name == "nt" else 0
+        res = subprocess.run(
+            [str(resolved_mgr), "setting", "-v", str(int(instance_index)), "-k", "app_keptlive"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            creationflags=creationflags,
+        )
+        raw = (res.stdout or "").strip()
+        if not raw:
+            return None
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            val = parsed.get("app_keptlive")
+            if isinstance(val, dict):
+                val = val.get("value")
+            if isinstance(val, bool):
+                return val
+            if isinstance(val, str):
+                low = val.strip().lower()
+                if low in ("true", "1", "yes", "on"):
+                    return True
+                if low in ("false", "0", "no", "off"):
+                    return False
+    except Exception:
+        return None
+    return None
+
+
 def discover_mumu_instances(mumu_path: Optional[str] = None, timeout: float = 3.5) -> Dict[str, Any]:
     """
     Inspect local MuMu Player installation and query `MuMuManager.exe info -v all`
@@ -293,6 +350,9 @@ def discover_mumu_instances(mumu_path: Optional[str] = None, timeout: float = 3.
                             adb_port_val = int(adb_port_raw) if adb_port_raw not in (None, "", 0) else None
                         except (TypeError, ValueError):
                             adb_port_val = None
+                        keptlive = query_mumu_instance_app_keptlive(
+                            idx_i, mgr_path=mgr_path, timeout=min(1.5, timeout)
+                        )
                         instances.append(
                             {
                                 "index": idx_i,
@@ -302,6 +362,7 @@ def discover_mumu_instances(mumu_path: Optional[str] = None, timeout: float = 3.
                                 "android_version": str(item.get("android_version") or ""),
                                 "adb_host": str(item.get("adb_host_ip") or "127.0.0.1"),
                                 "adb_port": adb_port_val,
+                                "app_keptlive": keptlive,
                             }
                         )
                     instances.sort(key=lambda x: x["index"])
@@ -408,6 +469,9 @@ class MuMuIpcController(BaseController):
         self._lib: Optional[Any] = None
         self._handle: int = 0
         self._display_id: int = int(self.config.display_id)
+        self._display_source: str = "init"
+        self._last_display_check_ts: float = 0.0
+        self._instance_app_keptlive: Optional[bool] = None
         self._dll_path: Optional[str] = None
         self._connect_root: Optional[str] = None
         self._connected: bool = False
@@ -415,6 +479,18 @@ class MuMuIpcController(BaseController):
         self._rgba_buf: Optional[np.ndarray] = None
         self._mock_delegate: Optional[Any] = None
         self._last_error: str = ""
+
+    @property
+    def display_id(self) -> int:
+        return self._display_id
+
+    @property
+    def display_source(self) -> str:
+        return self._display_source
+
+    @property
+    def app_keptlive(self) -> Optional[bool]:
+        return self._instance_app_keptlive
 
     @property
     def is_live_controller(self) -> bool:
@@ -501,25 +577,25 @@ class MuMuIpcController(BaseController):
                     self._dll_path = str(dll_p)
                     self._connect_root = str(conn_root)
                     self._display_id = int(self.config.display_id)
-                    if self.config.app_pkg and hasattr(lib, "nemu_get_display_id"):
-                        try:
-                            did = int(
-                                lib.nemu_get_display_id(
-                                    self._handle,
-                                    self.config.app_pkg.encode("utf-8"),
-                                    0,
-                                )
-                            )
-                            if did >= 0:
-                                self._display_id = did
-                        except Exception:
-                            pass
+                    self._display_source = "config"
+                    self._last_display_check_ts = 0.0
+                    if self._dll_loader is ctypes.CDLL:
+                        self._instance_app_keptlive = query_mumu_instance_app_keptlive(
+                            self.config.instance_index,
+                            mumu_path=self.config.mumu_path or str(conn_root),
+                        )
+                    else:
+                        self._instance_app_keptlive = None
                     self._connected = True
+                    self._last_frame_size = None
                     self._rgba_buf = None
+                    self.refresh_display_id(force=True)
                     logger.info(
-                        "MuMuIpcController connected: instance=%d display=%d handle=%d root=%s dll=%s",
+                        "MuMuIpcController connected: instance=%d display=%d (src=%s, keptlive=%s) handle=%d root=%s dll=%s",
                         self.config.instance_index,
                         self._display_id,
+                        self._display_source,
+                        self._instance_app_keptlive,
                         self._handle,
                         self._connect_root,
                         self._dll_path,
@@ -548,6 +624,8 @@ class MuMuIpcController(BaseController):
                 except Exception:
                     pass
             self._handle = 0
+            self._last_display_check_ts = 0.0
+            self._last_frame_size = None
             self._rgba_buf = None
             if self._mock_delegate is not None:
                 try:
@@ -559,6 +637,142 @@ class MuMuIpcController(BaseController):
     def _reconnect_once(self) -> bool:
         self.disconnect()
         return self.connect()
+
+    def _probe_display_size(self, display_id: int) -> Optional[Tuple[int, int]]:
+        """Return `(width, height)` if `display_id` currently exists and is capturable, else `None`."""
+        if self._lib is None or self._handle <= 0:
+            return None
+        w = ctypes.c_int(0)
+        h = ctypes.c_int(0)
+        try:
+            ret = int(
+                self._lib.nemu_capture_display(
+                    self._handle,
+                    int(display_id),
+                    0,
+                    ctypes.byref(w),
+                    ctypes.byref(h),
+                    None,
+                )
+            )
+        except Exception:
+            return None
+        if ret == 0 and w.value > 0 and h.value > 0:
+            return int(w.value), int(h.value)
+        return None
+
+    def _candidate_app_packages(self) -> List[str]:
+        pkgs: List[str] = []
+        raw = str(self.config.app_pkg or "").strip()
+        if raw:
+            for part in raw.replace(";", ",").split(","):
+                cleaned = part.strip()
+                if cleaned and cleaned not in pkgs:
+                    pkgs.append(cleaned)
+        return pkgs
+
+    def _probe_secondary_displays(self, max_display_id: int = 4) -> Optional[Tuple[int, str]]:
+        """
+        Probe non-zero VirtualDisplays (`1..max_display_id`) created by MuMu's
+        multi-tab `app_keptlive` mode. Prefers portrait game displays (`h > w`).
+        """
+        portrait_hits: List[Tuple[int, int, int]] = []
+        other_hits: List[Tuple[int, int, int]] = []
+        for cand_did in range(1, max_display_id + 1):
+            sz = self._probe_display_size(cand_did)
+            if sz is None:
+                continue
+            w, h = sz
+            if h > w:
+                portrait_hits.append((cand_did, w, h))
+            else:
+                other_hits.append((cand_did, w, h))
+        if portrait_hits:
+            did, w, h = portrait_hits[-1]
+            return did, f"probe:portrait-{w}x{h}"
+        if other_hits:
+            did, w, h = other_hits[-1]
+            return did, f"probe:{w}x{h}"
+        return None
+
+    def _apply_display_id(self, new_did: int, source: str) -> int:
+        new_did_i = max(0, int(new_did))
+        prev = self._display_id
+        self._display_source = source
+        if new_did_i != prev:
+            self._display_id = new_did_i
+            self._last_frame_size = None
+            self._rgba_buf = None
+            logger.info(
+                "MuMuIpcController switched display_id: %d -> %d (instance=%d, source=%s)",
+                prev,
+                new_did_i,
+                self.config.instance_index,
+                source,
+            )
+        return self._display_id
+
+    def refresh_display_id(self, *, force: bool = False) -> int:
+        """
+        Resolve the active MuMu VirtualDisplay ID for Gakumas.
+
+        In MuMu 12 / MuMu 5 (NX) with "后台挂机时保活运行" (`app_keptlive=true`),
+        the Android Launcher Desktop stays permanently on `display_id=0` while each
+        opened app tab renders on its own VirtualDisplay (`display_id >= 1`).
+        """
+        with self._lock:
+            if self._lib is None or self._handle <= 0 or self._mock_delegate is not None:
+                return self._display_id
+
+            configured_did = max(0, int(self.config.display_id))
+            if configured_did > 0:
+                if self._probe_display_size(configured_did) is not None:
+                    self._last_display_check_ts = time.monotonic()
+                    return self._apply_display_id(configured_did, f"manual:{configured_did}")
+                # Explicit display_id closed or invalid -> fall through to auto recovery
+
+            if configured_did == 0 and not self.config.auto_display_id:
+                self._last_display_check_ts = time.monotonic()
+                return self._apply_display_id(0, "fixed:0")
+
+            now = time.monotonic()
+            interval = max(0.0, float(self.config.display_refresh_interval_s))
+            if not force and self._last_display_check_ts > 0.0 and (now - self._last_display_check_ts) < interval:
+                return self._display_id
+            self._last_display_check_ts = now
+
+            # Tier 1: Official nemu_get_display_id(handle, pkg, app_index)
+            saw_zero_source: Optional[str] = None
+            pkgs = self._candidate_app_packages()
+            if pkgs and hasattr(self._lib, "nemu_get_display_id"):
+                base_aidx = max(0, int(self.config.app_index))
+                app_indices = [base_aidx] + [i for i in (0, 1, 2) if i != base_aidx]
+                for pkg in pkgs:
+                    pkg_bytes = pkg.encode("utf-8")
+                    for aidx in app_indices:
+                        try:
+                            did = int(self._lib.nemu_get_display_id(self._handle, pkg_bytes, int(aidx)))
+                        except Exception:
+                            continue
+                        if did > 0 and self._probe_display_size(did) is not None:
+                            return self._apply_display_id(did, f"pkg:{pkg}#{aidx}")
+                        if did == 0 and saw_zero_source is None:
+                            saw_zero_source = f"pkg:{pkg}#{aidx}"
+
+            # If nemu_get_display_id returned 0 and app_keptlive is NOT enabled, Gakumas is on main display 0.
+            # (If app_keptlive IS explicitly True, Android Desktop owns display 0 so we still check 1..4 first!)
+            if saw_zero_source is not None and self._instance_app_keptlive is not True:
+                return self._apply_display_id(0, saw_zero_source)
+
+            # Tier 2: Probe active secondary VirtualDisplays (1..4) for custom/cloned package names
+            # or older MuMu builds with app_keptlive=true.
+            probed = self._probe_secondary_displays(max_display_id=4)
+            if probed is not None:
+                return self._apply_display_id(probed[0], probed[1])
+
+            if saw_zero_source is not None:
+                return self._apply_display_id(0, saw_zero_source)
+            return self._apply_display_id(0, "default:0")
 
     def _query_display_size(self) -> Tuple[int, int]:
         assert self._lib is not None
@@ -576,7 +790,7 @@ class MuMuIpcController(BaseController):
         )
         if ret != 0 or w.value <= 0 or h.value <= 0:
             raise ControllerExecutionError(
-                f"nemu_capture_display resolution query failed (ret={ret}, size={w.value}x{h.value})"
+                f"nemu_capture_display resolution query failed on display={self._display_id} (ret={ret}, size={w.value}x{h.value})"
             )
         return int(w.value), int(h.value)
 
@@ -659,6 +873,7 @@ class MuMuIpcController(BaseController):
             if self._lib is None or self._handle <= 0:
                 raise ControllerExecutionError("MuMu IPC handle is invalid")
 
+            self.refresh_display_id(force=False)
             last_err: Optional[Exception] = None
             attempts = max(1, int(self.config.retry_count) + 1)
             for attempt in range(attempts):
@@ -666,6 +881,13 @@ class MuMuIpcController(BaseController):
                     return self._capture_once()
                 except Exception as exc:
                     last_err = exc
+                    # Tab may have closed/reopened on a different display_id; force display refresh before reconnect
+                    prev_did = self._display_id
+                    if self.refresh_display_id(force=True) != prev_did:
+                        try:
+                            return self._capture_once()
+                        except Exception as exc2:
+                            last_err = exc2
                     if attempt + 1 < attempts and self._reconnect_once():
                         continue
                     break
@@ -745,6 +967,8 @@ class MuMuIpcController(BaseController):
             if self._mock_delegate is not None:
                 return self._mock_delegate.click(int(x), int(y))
 
+            if self._last_display_check_ts == 0.0:
+                self.refresh_display_id(force=True)
             nx, ny = self._normalize_point(x, y)
             if jitter:
                 jx, jy = self._jitter_point(nx, ny, float(self.config.click_jitter_px))
@@ -775,6 +999,8 @@ class MuMuIpcController(BaseController):
             if self._mock_delegate is not None:
                 return self._mock_delegate.swipe(int(x1), int(y1), int(x2), int(y2), int(duration_ms))
 
+            if self._last_display_check_ts == 0.0:
+                self.refresh_display_id(force=True)
             sx, sy = self._normalize_point(x1, y1)
             ex, ey = self._normalize_point(x2, y2)
 
@@ -831,6 +1057,8 @@ class MuMuIpcController(BaseController):
             if self._mock_delegate is not None:
                 return self._mock_delegate.long_press(int(x), int(y), int(duration_ms))
 
+            if self._last_display_check_ts == 0.0:
+                self.refresh_display_id(force=True)
             nx, ny = self._normalize_point(x, y)
             if jitter:
                 jx, jy = self._jitter_point(nx, ny, min(2.0, float(self.config.click_jitter_px)))

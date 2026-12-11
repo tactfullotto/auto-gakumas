@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const TRAILER_MAGIC: [u8; 8] = *b"AGKMSET1";
 pub const TRAILER_SIZE: usize = 32;
-pub const APP_VERSION: &str = "0.1.3";
+pub const APP_VERSION: &str = "0.1.4";
 
 const COMP_STORE: u8 = 0;
 const COMP_DEFLATE: u8 = 1;

@@ -1298,7 +1298,14 @@ class HifWorkbenchSession:
     def _current_frame_source_label(self) -> str:
         cm = str(self.run_config.get("controller_mode") or "mumu_ipc").lower()
         if cm == "mumu_ipc":
-            return f"mumu-ipc://instance-{int(self.run_config.get('mumu_instance_index') or 0)}"
+            runner = getattr(self, "_active_runner", None)
+            ctrl = getattr(runner, "controller", None) if runner is not None else None
+            target_lbl = getattr(ctrl, "target_label", "") if ctrl is not None else ""
+            if target_lbl:
+                return str(target_lbl)
+            idx = int(self.run_config.get("mumu_instance_index") or 0)
+            did = int(self.run_config.get("mumu_display_id") or 0)
+            return f"mumu-ipc://instance-{idx}/display-{did}"
         return f"adb://{self.run_config['adb_host']}:{self.run_config['adb_port']}"
 
     def capture_preview(self) -> Dict[str, Any]:
@@ -1319,7 +1326,7 @@ class HifWorkbenchSession:
                 )
             )
             mode_label = f"MuMu IPC (实例 #{idx})"
-            src_label = f"mumu-ipc://instance-{idx}"
+            src_label = f"mumu-ipc://instance-{idx}/display-{did}"
         else:
             host = str(cfg["adb_host"])
             port = int(cfg["adb_port"])
@@ -1349,6 +1356,11 @@ class HifWorkbenchSession:
                 return {"ok": False, "message": detail}
             frame = ctrl.screencap()
             png, w, h = encode_png(frame)
+            if cm == "mumu_ipc":
+                resolved_did = int(getattr(ctrl, "display_id", did))
+                src_label = str(getattr(ctrl, "target_label", "") or f"mumu-ipc://instance-{idx}/display-{resolved_did}")
+                auto_tag = " · 多标签保活已自动定位游戏画面" if (did == 0 and resolved_did > 0) else ""
+                mode_label = f"MuMu IPC (实例 #{idx}, display #{resolved_did}{auto_tag})"
             with self.lock:
                 self._frame_png_bytes = png
                 self.frame_width = w
@@ -1358,7 +1370,21 @@ class HifWorkbenchSession:
                 self.last_error = ""
             self.add_log("info", f"{mode_label} 实机画面抓取成功 ({w}x{h})")
             self._broadcast("hif_state", {"ts": time.time()})
-            return {"ok": True, "width": w, "height": h, "source": src_label, "message": f"{mode_label} 截图成功 ({w}x{h})"}
+            return {
+                "ok": True,
+                "width": w,
+                "height": h,
+                "source": src_label,
+                "message": f"{mode_label} 截图成功 ({w}x{h})",
+                **(
+                    {
+                        "display_id": int(getattr(ctrl, "display_id", 0)),
+                        "display_source": str(getattr(ctrl, "display_source", "")),
+                    }
+                    if cm == "mumu_ipc"
+                    else {}
+                ),
+            }
         except Exception as exc:
             with self.lock:
                 self.last_error = str(exc)

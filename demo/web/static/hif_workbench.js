@@ -2132,7 +2132,11 @@ function bindHifEvents() {
         const started = insts.filter((it) => it.is_android_started || it.is_process_started);
         const instSummary = insts.length
           ? insts
-              .map((it) => `#${it.index} ${it.name}(${it.is_android_started ? "运行中" : "未启动"})`)
+              .map((it) => {
+                const st = it.is_android_started ? "运行中" : "未启动";
+                const kl = it.app_keptlive === true ? " · 后台保活已开启" : "";
+                return `#${it.index} ${it.name}(${st}${kl})`;
+              })
               .join(" / ")
           : "未查到实例列表（可直接尝试实例 0）";
         const msg = `已定位 IPC DLL (${res.mumu_root}) · 实例: ${instSummary}`;
