@@ -103,8 +103,8 @@ class GakumasActionCodec:
                 extra_keys.append((ekey, extra_name))
 
         plan_l = str(getattr(config, "plan", "logic") or "logic").lower()
-        # Register cards dynamically spawned by deck cards or stage P-items (e.g. #755/#756 -> #757 私を超えて（翔）, #286/#287 -> addCardToHand(N))
-        gen_re = re.compile(r"addCardTo(?:Hand|Deck|TopOfDeck|DeckAtRandom)\(\s*(\d+)")
+        # Register cards dynamically spawned by deck cards or stage P-items (e.g. #755/#756 -> #757 私を超えて（翔）, #286/#287 -> addCardToHand(N), Anomaly holdCard(N))
+        gen_re = re.compile(r"(?:addCardTo(?:Hand|Deck|TopOfDeck|DeckAtRandom)|holdCard)\(\s*(\d+)")
         gen_ids: set[int] = set()
         for cfg in config.deck:
             for dsl_s in (cfg.dsl_actions or "", cfg.dsl_effects or ""):
@@ -484,13 +484,18 @@ class GakumasFeatureEncoder:
     """Strictly information-set-safe state encoder (invariant to draw_pile order)."""
 
     SCALAR_DIMS = 17 + 22 + 29 + 8 + 7 + 7 + 5 + 5 + 3 + 3 + 6 + 6 + 3 + 2 + 3 + 3 + 4 + 6 + 6 + 6 + 7 + 4
+    ANOMALY_EXTRA_SCALAR_DIMS = 24
 
     def __init__(self, codec: GakumasActionCodec):
         self.codec = codec
         self._num_cards = codec.num_card_slots
         self._num_drinks = codec.num_drink_slots
         self._drink_idx = {did: i for i, did in enumerate(codec.drink_slots)}
-        self._obs_dim = self.SCALAR_DIMS + self._num_drinks + 5 * self._num_cards
+        self._is_anomaly = str(getattr(codec.config, "plan", "") or "").strip().lower() == "anomaly"
+        if self._is_anomaly:
+            self._obs_dim = self.SCALAR_DIMS + self.ANOMALY_EXTRA_SCALAR_DIMS + self._num_drinks + 6 * self._num_cards
+        else:
+            self._obs_dim = self.SCALAR_DIMS + self._num_drinks + 5 * self._num_cards
 
     @property
     def obs_dim(self) -> int:
@@ -1312,6 +1317,38 @@ class GakumasFeatureEncoder:
             slot = self.codec.card_slot_index(c.cfg)
             if 0 <= slot < nc:
                 obs[ex_off + slot] += 1.0
+
+        if self._is_anomaly:
+            he_off = idx + 5 * nc
+            for c in sim.held_pile:
+                slot = self.codec.card_slot_index(c.cfg)
+                if 0 <= slot < nc:
+                    obs[he_off + slot] += 1.0
+
+            a_off = idx + 6 * nc
+            st = str(getattr(sim, "stance", "none") or "none")
+            for s_i, s_nm in enumerate(
+                ("none", "preservation", "preservation2", "leisure", "strength", "strength2", "fullPower")
+            ):
+                obs[a_off + s_i] = 1.0 if st == s_nm else 0.0
+            obs[a_off + 7] = 1.0 if getattr(sim, "prev_stance", "none") == "fullPower" else 0.0
+            fp_chg = int(buffs.get("fullPowerCharge", 0) or 0)
+            obs[a_off + 8] = fp_chg / 25.0
+            obs[a_off + 9] = 1.0 if fp_chg >= 10 else 0.0
+            obs[a_off + 10] = float(fp_chg % 10) / 10.0
+            obs[a_off + 11] = float(getattr(sim, "cumulative_full_power_charge", 0) or 0) / 60.0
+            obs[a_off + 12] = float(getattr(sim, "enthusiasm", 0) or 0) / 40.0
+            obs[a_off + 13] = float(sim.total_enthusiasm_bonus()) / 20.0
+            obs[a_off + 14] = float(sim.total_enthusiasm_buff())
+            obs[a_off + 15] = 1.0 if int(getattr(sim, "enthusiasm_extension_turns", 0) or 0) > 0 else 0.0
+            obs[a_off + 16] = float(sim.total_fp_charge_buff())
+            obs[a_off + 17] = float(sim.total_fp_effect_buff())
+            obs[a_off + 18] = float(sim.total_strength_effect_buff())
+            obs[a_off + 19] = float(int(buffs.get("lockStanceTurns", 0) or 0)) / 3.0
+            obs[a_off + 20] = float(len(sim.held_pile)) / 2.0
+            obs[a_off + 21] = float(getattr(sim, "preservation_times", 0) or 0) / 8.0
+            obs[a_off + 22] = float(getattr(sim, "strength_times", 0) or 0) / 8.0
+            obs[a_off + 23] = float(getattr(sim, "full_power_times", 0) or 0) / 6.0
 
         return obs
 

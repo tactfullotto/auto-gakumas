@@ -75,7 +75,11 @@ def _tokenize(src: str) -> List[_Token]:
             continue
         if ch.isalpha() or ch == "_":
             start = i
-            while i < n and (src[i].isalnum() or src[i] == "_"):
+            while i < n and (
+                src[i].isalnum()
+                or src[i] == "_"
+                or (src[i] == "." and i + 1 < n and src[i + 1].isalpha())
+            ):
                 i += 1
             tokens.append(_Token("IDENT", src[start:i], start))
             continue
@@ -134,15 +138,38 @@ class _PItemDSLParser:
         self._consume("COLON")
         phase_tok = self._consume("IDENT")
         phase = str(phase_tok.value)
+        base_conds: List[Dict[str, Any]] = []
         if self._peek().kind == "LBRACK":
             self._consume("LBRACK")
-            sub = str(self._consume("IDENT").value)
+            filt = self._parse_expr()
             self._consume("RBRACK")
-            phase = _PHASE_BRACKET_MAP.get((phase, sub), f"{sub}{phase[0].upper()}{phase[1:]}")
+            if filt.get("type") == "identifier":
+                sub = str(filt.get("name") or "")
+                phase = _PHASE_BRACKET_MAP.get((phase, sub), f"{sub}{phase[0].upper()}{phase[1:]}")
+            elif filt.get("type") == "call" and filt.get("name") == "baseId" and filt.get("args"):
+                base_conds.append(
+                    {
+                        "type": "comparison",
+                        "op": "==",
+                        "left": {"type": "identifier", "name": "usedCardBaseId"},
+                        "right": filt["args"][0],
+                    }
+                )
+            elif filt.get("type") == "call" and filt.get("name") == "id" and filt.get("args"):
+                base_conds.append(
+                    {
+                        "type": "comparison",
+                        "op": "==",
+                        "left": {"type": "identifier", "name": "usedCardId"},
+                        "right": filt["args"][0],
+                    }
+                )
+            else:
+                raise ValueError(f"Unsupported at-phase bracket filter {filt!r} in {self.src!r}")
         self._consume("LBRACE")
         body = self._parse_body()
         self._consume("RBRACE")
-        return self._compile_trigger_body(phase, [], body)
+        return self._compile_trigger_body(phase, base_conds, body)
 
     def _parse_body(self) -> _ParsedBody:
         seq: List[Tuple[str, Any]] = []
@@ -170,6 +197,24 @@ class _PItemDSLParser:
                 inner = self._parse_body()
                 self._consume("RBRACE")
                 seq.append(("if", (cond, inner)))
+                continue
+            if tok.kind == "IDENT" and tok.value == "target" and nxt.kind == "COLON":
+                self._consume("IDENT", "target")
+                self._consume("COLON")
+                tgt_expr = self._parse_expr()
+                self._consume("LBRACE")
+                inner_tgt = self._parse_body()
+                self._consume("RBRACE")
+                seq.append(
+                    (
+                        "action",
+                        {
+                            "type": "target_growth",
+                            "targets": [tgt_expr],
+                            "actions": [item[1] for item in inner_tgt.seq if item[0] == "action"],
+                        },
+                    )
+                )
                 continue
             if tok.kind == "IDENT" and tok.value in _DIRECTIVE_NAMES and nxt.kind == "COLON":
                 dname = str(self._consume("IDENT").value)
@@ -2328,6 +2373,783 @@ LOGIC_DEFAULT_P_ITEM_BY_PID: Dict[int, int] = {
 }
 
 
+
+ANOMALY_DSL_P_ITEM_SPECS: Tuple[Dict[str, Any], ...] = (
+    {
+        "item_id": 168,
+        "p_idol_id": 59,
+        "name": "ティーキャディー",
+        "rarity": "R",
+        "upgraded": False,
+        "effects_dsl": "at:afterCardUsed[active] { if:isStrength { score+=5; fixedStamina+=1 }; limit:1 }",
+        "description": "アクティブスキルカード使用後、強気の場合、パラメータ+5・体力回復1・（レッスン内1回）",
+    },
+    {
+        "item_id": 169,
+        "p_idol_id": 59,
+        "name": "ティーキャディー+",
+        "rarity": "R",
+        "upgraded": True,
+        "effects_dsl": "at:afterCardUsed[active] { if:isStrength { score+=7; fixedStamina+=3 }; limit:1 }",
+        "description": "アクティブスキルカード使用後、強気の場合、パラメータ+7・体力回復3・（レッスン内1回）",
+    },
+    {
+        "item_id": 170,
+        "p_idol_id": 60,
+        "name": "みんなの憧れ",
+        "rarity": "SR",
+        "upgraded": False,
+        "effects_dsl": "at:cardUsed { if:isFullPower { score+=9; genki+=9 }; limit:1 }",
+        "description": "スキルカード使用時、全力の場合、パラメータ+9・元気+9・（レッスン内1回）",
+    },
+    {
+        "item_id": 171,
+        "p_idol_id": 60,
+        "name": "みんなの憧れ+",
+        "rarity": "SR",
+        "upgraded": True,
+        "effects_dsl": "at:cardUsed { if:isFullPower { score+=18; genki+=9 }; limit:1 }",
+        "description": "スキルカード使用時、全力の場合、パラメータ+18・元気+9・（レッスン内1回）",
+    },
+    {
+        "item_id": 172,
+        "p_idol_id": 61,
+        "name": "新しい、私",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:afterCardUsed[active] { if:isStrength { score+=8; fixedStamina+=4 }; limit:1 }",
+        "description": "アクティブスキルカード使用後、強気の場合、パラメータ+8・体力回復4・（レッスン内1回）",
+    },
+    {
+        "item_id": 173,
+        "p_idol_id": 61,
+        "name": "新しい、私+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:afterCardUsed[active] { if:isStrength { score+=12; fixedStamina+=6 }; limit:1 }",
+        "description": "アクティブスキルカード使用後、強気の場合、パラメータ+12・体力回復6・（レッスン内1回）",
+    },
+    {
+        "item_id": 184,
+        "p_idol_id": 65,
+        "name": "あの日のビニール傘",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:startOfTurn { if:cumulativeFullPowerCharge>=5 { fullPowerCharge+=5; holdCard(466) }; limit:1 }",
+        "description": "ターン開始時、このレッスン中の累計全力値が5以上の場合、全力値+5・踏切の先にを保留に移動・（レッスン内1回）",
+    },
+    {
+        "item_id": 185,
+        "p_idol_id": 65,
+        "name": "あの日のビニール傘+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:startOfTurn { if:cumulativeFullPowerCharge>=5 { fullPowerCharge+=8; holdCard(466) }; limit:1 }",
+        "description": "ターン開始時、このレッスン中の累計全力値が5以上の場合、全力値+8・踏切の先にを保留に移動・（レッスン内1回）",
+    },
+    {
+        "item_id": 202,
+        "p_idol_id": 69,
+        "name": "ボクの一部",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:cardUsed { if:usedCardBaseId==382 & isPreservation { drawCard; halfCostTurns+=1; fixedStamina-=1; target:382 { g.score+=10 } }; limit:3 }",
+        "description": "スターライト使用時、温存の場合、スキルカードを引く・消費体力減少1ターン・スターライトのパラメータ値増加+10・固定体力消費1・（レッスン内3回）",
+    },
+    {
+        "item_id": 203,
+        "p_idol_id": 69,
+        "name": "ボクの一部+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:cardUsed { if:usedCardBaseId==382 & isPreservation { drawCard(2); halfCostTurns+=1; fixedStamina-=1; target:382 { g.score+=10 } }; limit:3 }",
+        "description": "スターライト使用時、温存の場合、スキルカードを2枚引く・消費体力減少1ターン・スターライトのパラメータ値増加+10・固定体力消費1・（レッスン内3回）",
+    },
+    {
+        "item_id": 206,
+        "p_idol_id": 71,
+        "name": "きみが見つけた私",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:afterCardUsed { if:usedCardBaseId==394 { setScoreBuff(0.6,2); fullPowerCharge+=10; fixedStamina-=1 }; limit:1 }",
+        "description": "嬉しい誤算使用後、パラメータ上昇量増加60%（2ターン）・全力値+10・固定体力消費1・（レッスン内1回）",
+    },
+    {
+        "item_id": 207,
+        "p_idol_id": 71,
+        "name": "きみが見つけた私+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:afterCardUsed { if:usedCardBaseId==394 { setScoreBuff(0.6,2); fullPowerCharge+=15; fixedStamina-=1 }; limit:1 }",
+        "description": "嬉しい誤算使用後、パラメータ上昇量増加60%（2ターン）・全力値+15・固定体力消費1・（レッスン内1回）",
+    },
+    {
+        "item_id": 212,
+        "p_idol_id": 74,
+        "name": "叶える覚悟",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:afterCardUsed { if:usedCardBaseId==380 & countCards[held]>=1 { setStance(preservation); fullPowerCharge+=2; target:held { g.scoreTimes+=1; g.cost-=2 } } limit:1 }",
+        "description": "ジャストアピール使用後、保留にあるスキルカードが1枚以上の場合、温存に変更・全力値+2・保留にあるスキルカードのパラメータ上昇回数増加+1・コスト値増加+2・（レッスン内1回）",
+    },
+    {
+        "item_id": 213,
+        "p_idol_id": 74,
+        "name": "叶える覚悟+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:afterCardUsed { if:usedCardBaseId==380 & countCards[held]>=1 { setStance(preservation2); fullPowerCharge+=4; target:held { g.scoreTimes+=1; g.cost-=1 } } limit:1 }",
+        "description": "ジャストアピール使用後、保留にあるスキルカードが1枚以上の場合、温存2段階目に変更・全力値+4・保留にあるスキルカードのパラメータ上昇回数増加+1・コスト値増加+1・（レッスン内1回）",
+    },
+    {
+        "item_id": 222,
+        "p_idol_id": 77,
+        "name": "れんしゅーのしるし",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:cardUsed { if:cardHasEffect(fullPowerCharge) { genki+=10 }; limit:1 }",
+        "description": "全力効果のスキルカード使用時、元気+10・（レッスン内1回）",
+    },
+    {
+        "item_id": 223,
+        "p_idol_id": 77,
+        "name": "れんしゅーのしるし+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:cardUsed { if:cardHasEffect(fullPowerCharge) { genki+=13 }; limit:1 }",
+        "description": "全力効果のスキルカード使用時、元気+13・（レッスン内1回）",
+    },
+    {
+        "item_id": 224,
+        "p_idol_id": 78,
+        "name": "あまいくちどけ",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:endOfTurn { if:isStrength { setStance(preservation); genki+=2 }; limit:2 }",
+        "description": "ターン終了時、強気の場合、温存に変更・元気+2・（レッスン内2回）",
+    },
+    {
+        "item_id": 225,
+        "p_idol_id": 78,
+        "name": "あまいくちどけ+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:endOfTurn { if:isStrength { setStance(preservation); genki+=5 }; limit:2 }",
+        "description": "ターン終了時、強気の場合、温存に変更・元気+5・（レッスン内2回）",
+    },
+    {
+        "item_id": 229,
+        "p_idol_id": 80,
+        "name": "勝利の1枚",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:afterStartOfTurn { if:isStrength { genki+=6 }; limit:2 }",
+        "description": "ターン開始後、強気の場合、元気+6・（レッスン内2回）",
+    },
+    {
+        "item_id": 230,
+        "p_idol_id": 80,
+        "name": "勝利の1枚+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:afterStartOfTurn { if:isStrength { genki+=8 }; limit:2 }",
+        "description": "ターン開始後、強気の場合、元気+8・（レッスン内2回）",
+    },
+    {
+        "item_id": 234,
+        "p_idol_id": 82,
+        "name": "まあるい春色",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:stanceChanged { if:isFullPower & strengthTimes>=1 { target:effect(fullPowerCharge) & active { g.score+=11 }; fixedStamina-=2; at:turn { setStance(preservation2); limit:1 } } limit:2 }",
+        "description": "全力になった時、強気になった回数が1回以上の場合、全力効果のアクティブスキルカードのパラメータ値増加+11・次のターン、温存2段階目に変更・固定体力消費2・（レッスン内2回）",
+    },
+    {
+        "item_id": 235,
+        "p_idol_id": 82,
+        "name": "まあるい春色+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:stanceChanged { if:isFullPower & strengthTimes>=1 { target:effect(fullPowerCharge) & active { g.score+=11 }; at:turn { setStance(preservation2); limit:1 } } limit:2 }",
+        "description": "全力になった時、強気になった回数が1回以上の場合、全力効果のアクティブスキルカードのパラメータ値増加+11・次のターン、温存2段階目に変更・（レッスン内2回）",
+    },
+    {
+        "item_id": 237,
+        "p_idol_id": 83,
+        "name": "小さな銀河",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:cardUsed[mental] { if:stance==strength2 { target:mental { g.genki+=4 }; fixedStamina-=2 } limit:3 }",
+        "description": "メンタルスキルカード使用時、強気2段階目の場合、メンタルスキルカードの元気値増加+4・固定体力消費2・（レッスン内3回）",
+    },
+    {
+        "item_id": 238,
+        "p_idol_id": 83,
+        "name": "小さな銀河+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:cardUsed[mental] { if:stance==strength2 { target:mental { g.genki+=4 }; fixedStamina-=1 } limit:3 }",
+        "description": "メンタルスキルカード使用時、強気2段階目の場合、メンタルスキルカードの元気値増加+4・固定体力消費1・（レッスン内3回）",
+    },
+    {
+        "item_id": 240,
+        "p_idol_id": 84,
+        "name": "積み重ねた努力",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:startOfTurn { if:cumulativeFullPowerCharge>=5 { genki+=6 }; limit:2 }",
+        "description": "ターン開始時、このレッスン中の累計全力値が5以上の場合、元気+6・（レッスン内2回）",
+    },
+    {
+        "item_id": 241,
+        "p_idol_id": 84,
+        "name": "積み重ねた努力+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:startOfTurn { if:cumulativeFullPowerCharge>=5 { genki+=8 }; limit:2 }",
+        "description": "ターン開始時、このレッスン中の累計全力値が5以上の場合、元気+8・（レッスン内2回）",
+    },
+    {
+        "item_id": 246,
+        "p_idol_id": 86,
+        "name": "運命の出逢い",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:afterStartOfTurn { if:isFullPower { genki+=10; fullPowerCharge+=3; fixedStamina-=3; target:hand { g.score+=10 }; at:turn { setStance(preservation); limit:1 } } limit:1 }",
+        "description": "ターン開始後、全力の場合、元気+10・全力値+3・手札のパラメータ値増加+10・次のターン、温存に変更・固定体力消費3・（レッスン内1回）",
+    },
+    {
+        "item_id": 247,
+        "p_idol_id": 86,
+        "name": "運命の出逢い+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:afterStartOfTurn { if:isFullPower { genki+=10; fullPowerCharge+=3; target:hand { g.score+=10 }; at:turn { setStance(preservation); limit:1 } } limit:1 }",
+        "description": "ターン開始後、全力の場合、元気+10・全力値+3・手札のパラメータ値増加+10・次のターン、温存に変更・（レッスン内1回）",
+    },
+    {
+        "item_id": 257,
+        "p_idol_id": 90,
+        "name": "雨上がりの虹",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:afterCardUsed[mental] { if:stance==preservation2 { setEnthusiasmBonus(4); fixedStamina-=1 }; limit:4 }",
+        "description": "メンタルスキルカード使用後、温存2段階目の場合、熱意追加+4・固定体力消費1・（レッスン内4回）",
+    },
+    {
+        "item_id": 258,
+        "p_idol_id": 90,
+        "name": "雨上がりの虹+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:afterCardUsed[mental] { if:stance==preservation2 { setEnthusiasmBonus(4) }; limit:4 }",
+        "description": "メンタルスキルカード使用後、温存2段階目の場合、熱意追加+4・（レッスン内4回）",
+    },
+    {
+        "item_id": 261,
+        "p_idol_id": 91,
+        "name": "休憩中のおやつ",
+        "rarity": "R",
+        "upgraded": False,
+        "effects_dsl": "at:afterCardUsed { if:cardHasEffect(preservation) & isFullPower { score+=floor(cumulativeFullPowerCharge*0.6) }; limit:3 }",
+        "description": "温存効果のスキルカード使用後、全力の場合、累積全力値の60%分パラメータ上昇・（レッスン内3回）",
+    },
+    {
+        "item_id": 262,
+        "p_idol_id": 91,
+        "name": "休憩中のおやつ+",
+        "rarity": "R",
+        "upgraded": True,
+        "effects_dsl": "at:afterCardUsed { if:cardHasEffect(preservation) & isFullPower { score+=floor(cumulativeFullPowerCharge*0.6) } }",
+        "description": "温存効果のスキルカード使用後、全力の場合、累積全力値の60%分パラメータ上昇",
+    },
+    {
+        "item_id": 263,
+        "p_idol_id": 92,
+        "name": "そよ風に揺れる髪飾り",
+        "rarity": "SR",
+        "upgraded": False,
+        "effects_dsl": "at:afterCardUsed[active] { setStance(preservation); fixedStamina-=2; target:effect(strength) { g.score+=3 } limit:2 }",
+        "description": "アクティブスキルカード使用後、温存に変更・強気効果のスキルカードのパラメータ値増加+3・固定体力消費2・（レッスン内2回）",
+    },
+    {
+        "item_id": 264,
+        "p_idol_id": 92,
+        "name": "そよ風に揺れる髪飾り+",
+        "rarity": "SR",
+        "upgraded": True,
+        "effects_dsl": "at:afterCardUsed[active] { setStance(preservation); fixedStamina-=2; target:effect(strength) { g.score+=3 } limit:3 }",
+        "description": "アクティブスキルカード使用後、温存に変更・強気効果のスキルカードのパラメータ値増加+3・固定体力消費2・（レッスン内3回）",
+    },
+    {
+        "item_id": 265,
+        "p_idol_id": 93,
+        "name": "いつもの持ち物",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:afterCardUsed { if:cardHasEffect(preservation) & isFullPower { score+=cumulativeFullPowerCharge*1.4; fixedStamina-=1 } }",
+        "description": "温存効果のスキルカード使用後、全力の場合、累積全力値の140%分パラメータ上昇・固定体力消費1",
+    },
+    {
+        "item_id": 266,
+        "p_idol_id": 93,
+        "name": "いつもの持ち物+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:afterCardUsed { if:cardHasEffect(preservation) & isFullPower { score+=cumulativeFullPowerCharge*1.4 } }",
+        "description": "温存効果のスキルカード使用後、全力の場合、累積全力値の140%分パラメータ上昇",
+    },
+    {
+        "item_id": 280,
+        "p_idol_id": 94,
+        "name": "伝説のidol装備",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:stanceChanged { if:isDirectEffect & isStrength & genki>=50 { score+=genki*4.4; genki=0; fixedStamina-=2 }; limit:2 }",
+        "description": "直接効果で強気になった時、元気が50以上の場合、元気の440%分パラメータ上昇させ、元気を0にする・固定体力消費2・（レッスン内2回）",
+    },
+    {
+        "item_id": 281,
+        "p_idol_id": 94,
+        "name": "伝説のidol装備+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:stanceChanged { if:isDirectEffect & isStrength & genki>=50 { score+=genki*5; genki=0 }; limit:2 }",
+        "description": "直接効果で強気になった時、元気が50以上の場合、元気の500%分パラメータ上昇させ、元気を0にする・（レッスン内2回）",
+    },
+    {
+        "item_id": 307,
+        "p_idol_id": 102,
+        "name": "原点へのチケット",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:staminaDecreased { if:parentPhase==processCost { setEnthusiasmBuff(0.4) }; limit:3 }",
+        "description": "スキルカードコストで体力減少時、熱意増加+40%・（レッスン内3回）",
+    },
+    {
+        "item_id": 308,
+        "p_idol_id": 102,
+        "name": "原点へのチケット+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:staminaDecreased { if:parentPhase==processCost { setEnthusiasmBuff(0.6) }; limit:3 }",
+        "description": "スキルカードコストで体力減少時、熱意増加+60%・（レッスン内3回）",
+    },
+    {
+        "item_id": 315,
+        "p_idol_id": 105,
+        "name": "夢見る星",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:cardUsed { if:isFullPower & turnCardsUsed%3==2 { setFullPowerChargeBuff(0.5,1); fixedStamina-=1 }; group:1 }; at:cardUsed { if:isFullPower & turnCardsUsed%3==2 { at:turn { setStance(preservation2); limit:1 } }; group:11 }",
+        "description": "全力の場合、ターン内にスキルカードを3回使用するごとに、全力値増加量増加+50%（1ターン）・固定体力消費1・次のターン、温存2段階目に変更",
+    },
+    {
+        "item_id": 316,
+        "p_idol_id": 105,
+        "name": "夢見る星+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:cardUsed { if:isFullPower & turnCardsUsed%3==2 { setFullPowerChargeBuff(0.5,1) }; group:1 }; at:cardUsed { if:isFullPower & turnCardsUsed%3==2 { at:turn { setStance(preservation2); limit:1 } }; group:11 }",
+        "description": "全力の場合、ターン内にスキルカードを3回使用するごとに、全力値増加量増加+50%（1ターン）・次のターン、温存2段階目に変更",
+    },
+    {
+        "item_id": 329,
+        "p_idol_id": 109,
+        "name": "たこやきテクノドッグ",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:stanceChanged { if:prevStance==fullPower & countCards[removed & 604]>=1 { target:604 { g.fullPowerCharge+=2; g.score+=5; g.typedCost-=2 }; holdCard(604) } limit:3 }",
+        "description": "全力を解除後、除外にあるでこれーとまじっくが1枚以上の場合、でこれーとまじっくを保留に移動・でこれーとまじっくの全力値増加+2・パラメータ値増加+5・体力消費コスト値増加+2・（レッスン内3回）",
+    },
+    {
+        "item_id": 330,
+        "p_idol_id": 109,
+        "name": "たこやきテクノドッグ+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:stanceChanged { if:prevStance==fullPower & countCards[removed & 604]>=1 { target:604 { g.fullPowerCharge+=2; g.score+=12; g.typedCost-=2 }; holdCard(604) } limit:3 }",
+        "description": "全力を解除後、除外にあるでこれーとまじっくが1枚以上の場合、でこれーとまじっくを保留に移動・でこれーとまじっくの全力値増加+2・パラメータ値増加+12・体力消費コスト値増加+2・（レッスン内3回）",
+    },
+    {
+        "item_id": 341,
+        "p_idol_id": 112,
+        "name": "ごちゃまぜパッション",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:startOfTurn { if:isStrength { setStance(preservation); genki+=6 }; limit:1 }",
+        "description": "ターン開始時、強気の場合、温存に変更・元気+6・（レッスン内1回）",
+    },
+    {
+        "item_id": 342,
+        "p_idol_id": 112,
+        "name": "ごちゃまぜパッション+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:startOfTurn { if:isStrength { setStance(preservation); genki+=10 }; limit:1 }",
+        "description": "ターン開始時、強気の場合、温存に変更・元気+10・（レッスン内1回）",
+    },
+    {
+        "item_id": 352,
+        "p_idol_id": 116,
+        "name": "はばたくブローチ",
+        "rarity": "R",
+        "upgraded": False,
+        "effects_dsl": "at:stanceChanged { if:isDirectEffect & isStrength { setEnthusiasmBonus(3) }; limit:1 }",
+        "description": "直接効果で強気になった時、熱意追加+3・（レッスン内1回）",
+    },
+    {
+        "item_id": 353,
+        "p_idol_id": 116,
+        "name": "はばたくブローチ+",
+        "rarity": "R",
+        "upgraded": True,
+        "effects_dsl": "at:stanceChanged { if:isDirectEffect & isStrength { setEnthusiasmBonus(5) }; limit:1 }",
+        "description": "直接効果で強気になった時、熱意追加+5・（レッスン内1回）",
+    },
+    {
+        "item_id": 360,
+        "p_idol_id": 119,
+        "name": "地球とランデブー！",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:afterStartOfTurn { if:stanceChangedTimes>=4 { moveRandomToHand[effect(preservation) & (deck | discarded)]; target:634 { g.scoreTimes+=1; g.score+=10; g.cost-=4 } } limit:2 }",
+        "description": "ターン開始後、指針を変更した回数が4回以上の場合、ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポンのパラメータ上昇回数増加+1・パラメータ値増加+10・コスト値増加+4・（レッスン内2回）",
+    },
+    {
+        "item_id": 361,
+        "p_idol_id": 119,
+        "name": "地球とランデブー！+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:afterStartOfTurn { if:stanceChangedTimes>=4 { moveRandomToHand[effect(preservation) & (deck | discarded)]; target:634 { g.scoreTimes+=1; g.score+=15; g.cost-=3 } } limit:2 }",
+        "description": "ターン開始後、指針を変更した回数が4回以上の場合、ランダムな山札か捨札の温存効果のスキルカードを手札に移動・グーチョキパーデポンのパラメータ上昇回数増加+1・パラメータ値増加+15・コスト値増加+3・（レッスン内2回）",
+    },
+    {
+        "item_id": 364,
+        "p_idol_id": 120,
+        "name": "交わした約束",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:endOfTurn { if:fullPowerCharge>=10 { holdCard(638); genki+=5; at:turn { setFullPowerChargeBuff(0.5, 1); limit:1 } } limit:2 }",
+        "description": "ターン終了時、全力値が10以上の場合、あふれ出る想いを保留に移動・元気+5・次のターン、全力値増加量増加+50%（1ターン）・（レッスン内2回）",
+    },
+    {
+        "item_id": 365,
+        "p_idol_id": 120,
+        "name": "交わした約束+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:endOfTurn { if:fullPowerCharge>=10 { holdCard(638); genki+=5; at:turn { setFullPowerChargeBuff(0.5, 1); limit:1 } } limit:3 }",
+        "description": "ターン終了時、全力値が10以上の場合、あふれ出る想いを保留に移動・元気+5・次のターン、全力値増加量増加+50%（1ターン）・（レッスン内3回）",
+    },
+    {
+        "item_id": 381,
+        "p_idol_id": 123,
+        "name": "憧れのはじまり",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:stanceChanged { if:isFullPower { nullifyCostActiveCards+=1; target:mental { g.genki+=4 } } limit:2 }",
+        "description": "全力になった時、次に使用したアクティブスキルカードの消費体力を0にする（1回）・メンタルスキルカードの元気値増加+4・（レッスン内2回）",
+    },
+    {
+        "item_id": 382,
+        "p_idol_id": 123,
+        "name": "憧れのはじまり+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:stanceChanged { if:isFullPower { nullifyCostActiveCards+=1; target:mental { g.genki+=5 } } limit:3 }",
+        "description": "全力になった時、次に使用したアクティブスキルカードの消費体力を0にする（1回）・メンタルスキルカードの元気値増加+5・（レッスン内3回）",
+    },
+    {
+        "item_id": 399,
+        "p_idol_id": 129,
+        "name": "ユートピアへの誘い",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:stanceChanged { if:isDirectEffect & isStrength & fullPowerCharge>=5 { genki+=4; fullPowerCharge-=2; target:active { g.score+=3 }; at:turn { drawCard; limit:1 } } }",
+        "description": "直接効果で強気になった時、全力値が5以上の場合、元気+4・アクティブスキルカードのパラメータ値増加+3・全力値低下2・次のターン、スキルカードを引く",
+    },
+    {
+        "item_id": 400,
+        "p_idol_id": 129,
+        "name": "ユートピアへの誘い+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:stanceChanged { if:isDirectEffect & isStrength & fullPowerCharge>=5 { genki+=6; fullPowerCharge-=2; target:active { g.score+=3 }; at:turn { drawCard; limit:1 } } }",
+        "description": "直接効果で強気になった時、全力値が5以上の場合、元気+6・アクティブスキルカードのパラメータ値増加+3・全力値低下2・次のターン、スキルカードを引く",
+    },
+    {
+        "item_id": 408,
+        "p_idol_id": 133,
+        "name": "あさり先生のおまもり",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:everyTurn { if:turnsElapsed%4==3 { moveRandomToTopOfDeck[baseId(793)] } }",
+        "description": "4ターンごとに、アイドル固有スキルカードを山札の一番上に移動",
+    },
+    {
+        "item_id": 411,
+        "p_idol_id": 135,
+        "name": "あたしたちの約束",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:endOfTurn { if:cumulativeFullPowerCharge>=13 { target:797 { g.scoreTimes+=1 }; fixedStamina-=1; at:turn { moveRandomToHand[baseId(797)]; limit:1 } }; limit:2 }",
+        "description": "ターン終了時、このレッスン中の累計全力値が13以上の場合、いつもあなたの隣でのパラメータ上昇回数増加+1・固定体力消費1・次のターン、いつもあなたの隣でを手札に移動・（レッスン内2回）",
+    },
+    {
+        "item_id": 412,
+        "p_idol_id": 135,
+        "name": "あたしたちの約束+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:endOfTurn { if:cumulativeFullPowerCharge>=13 { target:797 { g.scoreTimes+=1 }; at:turn { moveRandomToHand[baseId(797)]; limit:1 } }; limit:2 }",
+        "description": "ターン終了時、このレッスン中の累計全力値が13以上の場合、いつもあなたの隣でのパラメータ上昇回数増加+1・次のターン、いつもあなたの隣でを手札に移動・（レッスン内2回）",
+    },
+    {
+        "item_id": 419,
+        "p_idol_id": 137,
+        "name": "夜空を従える花",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:afterCardUsed { if:stance!=none & cardHasEffect(strength) { effectCounter+=1; if:effectCounter%3==2 { setStance(leisure); setEnthusiasmBuff(0.4,1); genki+=3; limit:5 } } }",
+        "description": "いずれかの指針の場合、強気効果のスキルカード使用後3回ごとに、のんびりに変更・熱意増加+40%（1ターン）・元気+3・（レッスン内5回）",
+    },
+    {
+        "item_id": 420,
+        "p_idol_id": 137,
+        "name": "夜空を従える花+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:afterCardUsed { if:stance!=none & cardHasEffect(strength) { effectCounter+=1; if:effectCounter%3==2 { setStance(leisure); setEnthusiasmBuff(0.4,1); genki+=3 } } }",
+        "description": "いずれかの指針の場合、強気効果のスキルカード使用後3回ごとに、のんびりに変更・熱意増加+40%（1ターン）・元気+3",
+    },
+    {
+        "item_id": 450,
+        "p_idol_id": 143,
+        "name": "揺れ動く想い",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:cardUsed[active] { if:strengthTimes>=4 { setStance(strength); setEnthusiasmBonus(3,1) } }",
+        "description": "アクティブスキルカード使用時、強気になった回数が4回以上の場合、・強気に変更・熱意追加+3（1ターン）",
+    },
+    {
+        "item_id": 451,
+        "p_idol_id": 143,
+        "name": "揺れ動く想い+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:cardUsed[active] { if:strengthTimes>=3 { setStance(strength); setEnthusiasmBonus(3,1) } }",
+        "description": "アクティブスキルカード使用時、強気になった回数が3回以上の場合、・強気に変更・熱意追加+3（1ターン）",
+    },
+    {
+        "item_id": 454,
+        "p_idol_id": 144,
+        "name": "あこがれチャージャー",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:stanceChanged { if:isFullPower { setFullPowerEffectBuff(0.25); limit:4 } }",
+        "description": "全力になった時、・全力強化+25%・（レッスン内4回）",
+    },
+    {
+        "item_id": 455,
+        "p_idol_id": 144,
+        "name": "あこがれチャージャー+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:stanceChanged { if:isFullPower { setFullPowerEffectBuff(0.35); limit:4 } }",
+        "description": "全力になった時、・全力強化+35%・（レッスン内4回）",
+    },
+    {
+        "item_id": 463,
+        "p_idol_id": 147,
+        "name": "火花散るナイトキラー",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:stanceChanged { if:isFullPower & fullPowerCharge>=10 { genki+=6; fullPowerCharge+=6; target:all { g.score+=3 }; limit:2 } }",
+        "description": "全力になった時、全力値が10以上の場合、・元気+6・全力値+6・すべてのスキルカードのパラメータ値増加+3・（レッスン内2回）",
+    },
+    {
+        "item_id": 464,
+        "p_idol_id": 147,
+        "name": "火花散るナイトキラー+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:stanceChanged { if:isFullPower & fullPowerCharge>=10 { genki+=6; fullPowerCharge+=6; target:all { g.score+=3 }; limit:3 } }",
+        "description": "全力になった時、全力値が10以上の場合、・元気+6・全力値+6・すべてのスキルカードのパラメータ値増加+3・（レッスン内3回）",
+    },
+    {
+        "item_id": 465,
+        "p_idol_id": 148,
+        "name": "不屈の輝き",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:afterCardUsed[baseId(849)] { if:preservationTimes>=2 { target:849 { g.score+=100 }; at:turn { drawCard; limit:1 }; fixedStamina-=3 }; limit:2 }",
+        "description": "手を伸ばした先に使用後、温存になった回数が2回以上の場合、・手を伸ばした先にのパラメータ値増加+100・次のターン、スキルカードを引く・固定体力消費3・（レッスン内2回）",
+    },
+    {
+        "item_id": 466,
+        "p_idol_id": 148,
+        "name": "不屈の輝き+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:afterCardUsed[baseId(849)] { if:preservationTimes>=2 { target:849 { g.score+=100 }; at:turn { drawCard; limit:1 } }; limit:2 }",
+        "description": "手を伸ばした先に使用後、温存になった回数が2回以上の場合、・手を伸ばした先にのパラメータ値増加+100・次のターン、スキルカードを引く・（レッスン内2回）",
+    },
+    {
+        "item_id": 469,
+        "p_idol_id": 149,
+        "name": "夏を編んだ影",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:cardUsed { if:cardHasEffect(strength) & stance==strength2 { setStrengthEffectBuff(0.35); at:turn { setStance(preservation); limit:1 } }; limit:2 }",
+        "description": "強気効果のスキルカード使用時、強気2段階目の場合、・強気強化+35%・次のターン、温存に変更・（レッスン内2回）",
+    },
+    {
+        "item_id": 470,
+        "p_idol_id": 149,
+        "name": "夏を編んだ影+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:cardUsed { if:cardHasEffect(strength) & stance==strength2 { setStrengthEffectBuff(0.6); at:turn { setStance(preservation); limit:1 } }; limit:2 }",
+        "description": "強気効果のスキルカード使用時、強気2段階目の場合、・強気強化+60%・次のターン、温存に変更・（レッスン内2回）",
+    },
+    {
+        "item_id": 488,
+        "p_idol_id": 156,
+        "name": "止まない嵐",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:startOfTurn { setFullPowerChargeBuff(0.25,1); setStance(preservation); genki+=2; doubleBuffCostTurns+=1 }",
+        "description": "ターン開始時、・全力値増加量増加+25%（1ターン）・温存に変更・元気+2・強化状態コスト増加1ターン",
+    },
+    {
+        "item_id": 489,
+        "p_idol_id": 156,
+        "name": "止まない嵐+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:startOfTurn { setFullPowerChargeBuff(0.4,1); setStance(preservation); genki+=2; doubleBuffCostTurns+=1 }",
+        "description": "ターン開始時、・全力値増加量増加+40%（1ターン）・温存に変更・元気+2・強化状態コスト増加1ターン",
+    },
+    {
+        "item_id": 491,
+        "p_idol_id": 157,
+        "name": "小悪魔の色気",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:startOfTurn { if:isFullPower { genki+=7; fullPowerCharge+=1 }; limit:2 }",
+        "description": "ターン開始時、全力の場合、・元気+7・全力値+1・（レッスン内2回）",
+    },
+    {
+        "item_id": 492,
+        "p_idol_id": 157,
+        "name": "小悪魔の色気+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:startOfTurn { if:isFullPower { genki+=7; fullPowerCharge+=2 }; limit:2 }",
+        "description": "ターン開始時、全力の場合、・元気+7・全力値+2・（レッスン内2回）",
+    },
+    {
+        "item_id": 504,
+        "p_idol_id": 161,
+        "name": "ヒーローの輝き",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:afterStartOfTurn { if:cumulativeFullPowerCharge>=10 { genki+=4; setScoreBuff(0.25); moveRandomToHand[baseId(911) & (deck | discarded)] }; limit:1 }",
+        "description": "ターン開始後、このレッスン中の累計全力値が10以上の場合、・元気+4・パラメータ上昇量増加25%・山札か捨札にある結果としての今1枚を手札に移動・（レッスン内1回）",
+    },
+    {
+        "item_id": 505,
+        "p_idol_id": 161,
+        "name": "ヒーローの輝き+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:afterStartOfTurn { if:cumulativeFullPowerCharge>=10 { genki+=11; setScoreBuff(0.25); moveRandomToHand[baseId(911) & (deck | discarded)] }; limit:1 }",
+        "description": "ターン開始後、このレッスン中の累計全力値が10以上の場合、・元気+11・パラメータ上昇量増加25%・山札か捨札にある結果としての今1枚を手札に移動・（レッスン内1回）",
+    },
+    {
+        "item_id": 506,
+        "p_idol_id": 162,
+        "name": "夢見る輝き",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:afterCardUsed { if:usedCardBaseId==917 { moveRandomToTopOfDeck[removed & baseId(917)]; fixedStamina-=1 }; limit:3 }",
+        "description": "わずかずつの歩み使用後、・除外にあるわずかずつの歩み1枚を山札の一番上に移動・固定体力消費1・（レッスン内3回）",
+    },
+    {
+        "item_id": 507,
+        "p_idol_id": 162,
+        "name": "夢見る輝き+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:afterCardUsed { if:usedCardBaseId==917 { moveRandomToTopOfDeck[removed & baseId(917)]; genki+=2 }; limit:3 }",
+        "description": "わずかずつの歩み使用後、・除外にあるわずかずつの歩み1枚を山札の一番上に移動・元気+2・（レッスン内3回）",
+    },
+    {
+        "item_id": 522,
+        "p_idol_id": 168,
+        "name": "轟く名前",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:afterCardUsed { if:fullPowerTimes>=1 & cardHasEffect(strength) { effectCounter+=1; if:effectCounter%3==2 { setStance(preservation2); setStrengthEffectBuff(0.3); genki+=6; limit:2 } } }",
+        "description": "全力になった回数が1回以上の場合、強気効果のスキルカード使用後3回ごとに、・温存2段階目に変更・強気強化+30%・元気+6・（レッスン内2回）",
+    },
+    {
+        "item_id": 523,
+        "p_idol_id": 168,
+        "name": "轟く名前+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:afterCardUsed { if:fullPowerTimes>=1 & cardHasEffect(strength) { effectCounter+=1; if:effectCounter%3==2 { setStance(preservation2); setStrengthEffectBuff(0.3); genki+=14; limit:2 } } }",
+        "description": "全力になった回数が1回以上の場合、強気効果のスキルカード使用後3回ごとに、・温存2段階目に変更・強気強化+30%・元気+14・（レッスン内2回）",
+    },
+)
+
+ANOMALY_DEFAULT_P_ITEM_BY_PID: Dict[int, int] = {
+    59: 168,
+    60: 170,
+    61: 172,
+    65: 184,
+    69: 202,
+    71: 206,
+    74: 212,
+    77: 222,
+    78: 224,
+    80: 229,
+    82: 234,
+    83: 237,
+    84: 240,
+    86: 246,
+    90: 257,
+    91: 261,
+    92: 263,
+    93: 265,
+    94: 280,
+    102: 307,
+    105: 315,
+    109: 329,
+    112: 341,
+    116: 352,
+    119: 360,
+    120: 364,
+    123: 381,
+    129: 399,
+    133: 408,
+    135: 411,
+    137: 419,
+    143: 450,
+    144: 454,
+    147: 463,
+    148: 465,
+    149: 469,
+    156: 488,
+    157: 491,
+    161: 504,
+    162: 506,
+    168: 522,
+}
+
 def _build_dsl_p_item_configs(specs: Tuple[Dict[str, Any], ...]) -> Dict[int, "PItemConfig"]:
     """Instantiate stage PItemConfig objects for a tuple of DSL-driven P-item specs."""
     from demo.sim.battle_simulator import PItemConfig
@@ -2365,13 +3187,20 @@ def build_logic_dsl_p_item_configs() -> Dict[int, "PItemConfig"]:
     return _build_dsl_p_item_configs(LOGIC_DSL_P_ITEM_SPECS)
 
 
+def build_anomaly_dsl_p_item_configs() -> Dict[int, "PItemConfig"]:
+    """Instantiate stage PItemConfig objects for all 81 DSL-driven Anomaly P-items."""
+    return _build_dsl_p_item_configs(ANOMALY_DSL_P_ITEM_SPECS)
+
+
 _PID_REQUIRED_TRIGGER_BASE_IDS: Dict[int, frozenset[int]] = {}
-for _spec_group in (LOGIC_DSL_P_ITEM_SPECS, SENSE_DSL_P_ITEM_SPECS):
+for _spec_group in (LOGIC_DSL_P_ITEM_SPECS, SENSE_DSL_P_ITEM_SPECS, ANOMALY_DSL_P_ITEM_SPECS):
     for _sp in _spec_group:
         _pid_raw = _sp.get("p_idol_id")
         if _pid_raw is None:
             continue
-        _hits = [int(m) for m in re.findall(r"\busedCardBaseId\s*==\s*(\d+)", str(_sp.get("effects_dsl") or ""))]
+        _dsl_s = str(_sp.get("effects_dsl") or "")
+        _hits = [int(m) for m in re.findall(r"\busedCardBaseId\s*==\s*(\d+)", _dsl_s)]
+        _hits.extend(int(m) for m in re.findall(r"\[baseId\((\d+)\)\]", _dsl_s))
         if _hits:
             _pid_i = int(_pid_raw)
             _prev = _PID_REQUIRED_TRIGGER_BASE_IDS.get(_pid_i, frozenset())
@@ -2388,18 +3217,7 @@ def get_required_trigger_card_base_ids(p_idol_id: Optional[int]) -> frozenset[in
         return frozenset()
 
 
-_UNSUPPORTED_STAGE_DSL_TOKENS = frozenset({
-    "fullPowerChargeIncreased",
-    "stanceChanged",
-    "setEnthusiasmBonus",
-    "isFullPower",
-    "isPreservation",
-    "isStrength",
-    "preservation2",
-    "stanceChangedTimes",
-    "strengthTimes",
-    "setStance",
-})
+_UNSUPPORTED_STAGE_DSL_TOKENS: frozenset[str] = frozenset()
 
 
 def _collect_dsl_tokens(node: Any, out: set[str]) -> None:

@@ -17,6 +17,7 @@ import numpy as np
 
 from demo.core.db import GakumasDB
 from demo.maa_bridge.base_controller import BaseController
+from demo.vision.anomaly_p_item_defs import ANOMALY_KNOWN_P_ITEM_DEFS, match_anomaly_p_item_by_body
 from demo.vision.live_adb_recognizer import LiveScreenRecognizer, _clean_ocr_text, detect_modal_back_button_xy
 from demo.vision.logic_p_item_defs import LOGIC_KNOWN_P_ITEM_DEFS, match_logic_p_item_by_body
 from demo.vision.non_pidol_p_item_defs import NON_PIDOL_KNOWN_P_ITEM_DEFS
@@ -798,6 +799,7 @@ KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
 ]
 KNOWN_P_ITEM_DEFS.extend(SENSE_KNOWN_P_ITEM_DEFS)
 KNOWN_P_ITEM_DEFS.extend(LOGIC_KNOWN_P_ITEM_DEFS)
+KNOWN_P_ITEM_DEFS.extend(ANOMALY_KNOWN_P_ITEM_DEFS)
 KNOWN_P_ITEM_DEFS.extend(NON_PIDOL_KNOWN_P_ITEM_DEFS)
 
 
@@ -948,6 +950,11 @@ def match_p_item_by_text(title: str, body: str = "", *, p_idol_id: Optional[int]
     logic_id = match_logic_p_item_by_body(norm_body, p_idol_id=pid_filter)
     if logic_id is not None:
         item_def = next(d for d in KNOWN_P_ITEM_DEFS if d["item_id"] == logic_id)
+        return _to_meta(item_def, use_canonical_name=True)
+
+    anomaly_id = match_anomaly_p_item_by_body(norm_body, p_idol_id=pid_filter)
+    if anomaly_id is not None:
+        item_def = next(d for d in KNOWN_P_ITEM_DEFS if d["item_id"] == anomaly_id)
         return _to_meta(item_def, use_canonical_name=True)
 
     is_stage = ("レッスン内" in body or "ターン" in body or "毎ターン" in body or "試験" in body) and (
@@ -2134,6 +2141,36 @@ class HifLoadoutScanner:
 
             if sec_markers:
                 current_section = sec_markers[-1][1]
+
+        # Deduplicate upgrade-paired P-items (e.g. #454 + #455 あこがれチャージャー(+)) keeping upgraded version,
+        # and ensure at most one pIdol stage item (preferring the one matching resolved p_idol_id and upgraded=True).
+        if parsed_p_items:
+            seen_ids = {int(it.get("item_id") or 0) for it in parsed_p_items if it.get("item_id")}
+            dedup_items: List[Dict[str, Any]] = []
+            for it in parsed_p_items:
+                iid = int(it.get("item_id") or 0)
+                pair_id = int(it.get("upgrade_pair_id") or 0)
+                if pair_id and pair_id in seen_ids and not bool(it.get("upgraded")):
+                    continue
+                if any(int(prev.get("item_id") or 0) == iid and iid > 0 for prev in dedup_items):
+                    continue
+                dedup_items.append(it)
+            pidol_items = [it for it in dedup_items if str(it.get("source_type") or "") == "pIdol"]
+            if len(pidol_items) > 1:
+                resolved_pid = meta.get("p_idol_id")
+                best_pidol = max(
+                    pidol_items,
+                    key=lambda x: (
+                        1 if (resolved_pid is not None and x.get("p_idol_id") == resolved_pid) else 0,
+                        1 if bool(x.get("upgraded")) else 0,
+                        int(x.get("item_id") or 0),
+                    ),
+                )
+                dedup_items = [
+                    it for it in dedup_items
+                    if str(it.get("source_type") or "") != "pIdol" or it is best_pidol
+                ]
+            parsed_p_items = dedup_items
 
         return LoadoutScanResult(
             p_idol_id=meta["p_idol_id"],

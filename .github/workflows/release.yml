@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build & publish (e.g. v0.1.4)'
+        description: 'Release tag to build & publish (e.g. v0.2.0-preview.1)'
         required: true
-        default: 'v0.1.4'
+        default: 'v0.2.0-preview.1'
 
 permissions:
   contents: write
@@ -139,18 +139,27 @@ jobs:
           $sha256 = "${{ steps.build.outputs.sha256 }}"
           $sizeMb = "${{ steps.build.outputs.size_mb }}"
 
+          $isPrerelease = $tag -match '-'
+          $relTitle = if ($isPrerelease) { "AutoGakumas $ver (Preview)" } else { "AutoGakumas $ver" }
           $notesPath = Join-Path $env:RUNNER_TEMP "release_notes.md"
           $bt = '`'
           $fence = $bt + $bt + $bt
           $notes = @(
-            "## AutoGakumas $ver — Windows 安装包发布",
+            "## AutoGakumas $ver — 非凡（Anomaly）全力型预览版 (Pre-release)",
+            "",
+            "> **预览版说明**：本版本为 **Pre-release 预览版本**，先行开放**非凡（Anomaly）基础引擎、全力型育成/出牌 AI 及实机保留选卡/HUD 对齐**；「强气型」出牌算法仍在重构中，稳定版请继续参考 ${bt}v0.1.4${bt}。",
             "",
             "### 本次更新说明 ($tag)",
-            "- **修复开启 MuMu「后台挂机时保活运行」（多标签页独立显示 ${bt}app_keptlive=true${bt}）时 IPC 始终抓取到虚拟机 ${bt}[M]${bt} 系统桌面的问题**：",
-            "  - 在 MuMu 多标签保活模式下，${bt}display_id=0${bt} 固定为 Android 桌面，应用标签页（${bt}[学マス ×]${bt}）分配在独立的 ${bt}display_id >= 1${bt} 虚拟屏幕上。",
-            "  - ${bt}MuMuIpcController${bt} 现默认绑定学マス包名（${bt}com.bandainamcoent.idolmaster_gakuen${bt}），在连接、实时截图与触控注入全链路通过 ${bt}nemu_get_display_id${bt}（兼容主包与分身 ${bt}app_index 0..2${bt}）+ 竖屏副屏（${bt}display_id 1..4${bt}）存活探测双保险自动锁定游戏画面，无需手动修改 ${bt}display_id${bt} 或关闭后台保活。",
-            "  - 支持运行中途才打开游戏标签或标签关闭重开（如 ${bt}0 -> 1 -> 2${bt}）时的动态自愈，并在横屏桌面与竖屏游戏切换时自动重分配帧缓冲；WebUI 预览栏与「探测本机 MuMu」同步显示实际命中的 ${bt}display #N${bt} 与后台保活状态。",
-            "- **包含 v0.1.1 – v0.1.3 全部环境自愈增强**：免疫脏 ${bt}PATH${bt} 隐藏字符/失效盘符、PEP 668 / ${bt}uv${bt} 隔离 ${bt}.venv${bt}、Python 3.12 自动镜像签名下载、失活代理自动绕过、OneDrive 桌面快捷方式兼容及无黑框闪屏。",
+            "- **非凡（Anomaly）核心战斗引擎与全角色数据全量对齐**：",
+            "  - 完整实现指針状态机（${bt}無指針 / 温存 / 温存2 / のんびり / 強気 / 強気2 / 全力${bt}）、${bt}全力値${bt} 充能、${bt}熱意${bt}、${bt}保留${bt} 区（上限 2 张 FIFO 及全力回合 ${bt}3保底 + 保留${bt} 回手）、${bt}指針固定${bt} 与阶段化卡牌成长（${bt}g.*${bt}）。",
+            "  - 补齐 41 位非凡 P 偶像配置、81 个专属 P 道具 DSL/OCR 定义与 93 张非凡固有技能卡，并接入非凡「全力型」育成抓牌/饮料/改造与战斗策略（保持理性/感性 Rust 引擎完全二进制兼容）。",
+            "- **模拟器实机对齐 ${bt}◆保留へ移動${bt} 三种选卡定位与交互（以 ${bt}#144 [GO MY WAY!!] 藤田 ことね${bt} 实测验证）**：",
+            "  - **手牌→保留（1 张）**（如 ${bt}#688 レスポンスの基本${bt}、${bt}#417 潜在能力+${bt}）：动态检测上方较短预览框并加入 Laplacian 清晰度过滤，彻底消除模糊背景误判。",
+            "  - **牌堆/弃牌→保留（1 张）**（如 ${bt}#17 ほっと緑茶${bt}、${bt}#444 覚悟${bt}）：对齐较长预览框下方的 5×4 选卡网格（${bt}y=0.320h${bt} 起排），并修复 ${bt}Pドリンク詳細${bt} 弹窗被误判为选卡界面的问题。",
+            "  - **牌堆/弃牌→保留（1–2 张多选）**（如 ${bt}#753/#754 本領発揮(+)${bt}）：完整对齐实机「首击预览 ${bt}再タップで選択${bt}（${bt}0/2${bt}）→ 二次点击确认选中（实心橙圆 ${bt}①/②${bt}，${bt}1/2 → 2/2${bt}）→ 右侧 ${bt}✓ 移動${bt} 按钮」交互，并内置 ${bt}#787 グランドフィナーレ${bt} 第 2 顺位保留排序与防选 ${bt}#23 眠気${bt} 逻辑。",
+            "- **非凡战斗 HUD 实机识别与通用视觉加固**：",
+            "  - 新增左上角指針菱形、${bt}全力値${bt} 胶囊、${bt}熱意${bt} 数值、右下角 ${bt}保留X/2${bt} 计数与右上角考试 P 道具角标识别；修复全力回合 ${bt}SKIP${bt} 灰显导致回合误判、考试血条受元气盾蓝边干扰及 2 位数元气盾截断问题。",
+            "  - 编成扫描新增同系强化 P 道具（如 ${bt}#454/#455 あこがれチャージャー(+)${bt}）自动去重。",
             "",
             "### 下载与安装",
             "- 下载下方 **$bt$installerName$bt**（约 $sizeMb MB）并双击运行原生 Windows 安装向导。",
@@ -163,10 +172,10 @@ jobs:
             "$fence",
             "",
             "### 主要特性",
-            "- **Rust SO-ISMCTS + PPO 战斗加速引擎**：完整适配理性（Logic）、感性（Sense）与非凡（Anomaly）。",
+            "- **Rust SO-ISMCTS + PPO 战斗加速引擎**：完整适配理性（Logic）、感性（Sense）与非凡（Anomaly 全力型预览）。",
             "- **Windows 原生 WebView2 桌面端**：内置系统托盘、单实例互斥、Win32 Job Object 零孤儿进程退出保护与独立 ${bt}logs/${bt}、${bt}configs/${bt} 子目录管理。",
-            "- **MuMu 零 ADB 原生宿主机 IPC**：免开 ADB 调试，内置安全热区随机拟人化点击。",
-            "- **授业（授業）角色流派对齐**：全量对齐三职业 168 位 P 偶像流派偏好（好印象/好调/强气优先第 1 项，干劲/集中/温存/全力优先第 2 项）并带预览框二次确认。",
+            "- **MuMu 零 ADB 原生宿主机 IPC**：免开 ADB 调试，自动兼容后台保活多标签页，内置安全热区随机拟人化点击。",
+            "- **授业（授業）角色流派对齐**：全量对齐三职业 168 位 P 偶像流派偏好并带预览框二次确认。",
             "- **大厅自动返回主页 & 免费体力药水恢复 AP**：严格禁止消耗宝石（${bt}ジュエル${bt}）。",
             "",
             "### 校验信息 (SHA-256)",
@@ -183,9 +192,17 @@ jobs:
           if ($exists) {
             gh release upload $tag $exePath $shaPath --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
-            gh release edit $tag --title "AutoGakumas $ver" --notes-file $notesPath
+            if ($isPrerelease) {
+              gh release edit $tag --title $relTitle --notes-file $notesPath --prerelease
+            } else {
+              gh release edit $tag --title $relTitle --notes-file $notesPath --prerelease=false
+            }
             if ($LASTEXITCODE -ne 0) { throw "gh release edit failed with exit code $LASTEXITCODE" }
           } else {
-            gh release create $tag $exePath $shaPath --title "AutoGakumas $ver" --notes-file $notesPath
+            if ($isPrerelease) {
+              gh release create $tag $exePath $shaPath --title $relTitle --notes-file $notesPath --prerelease
+            } else {
+              gh release create $tag $exePath $shaPath --title $relTitle --notes-file $notesPath
+            }
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
           }

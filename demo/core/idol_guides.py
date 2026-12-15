@@ -2053,6 +2053,26 @@ if _logic_mod is None or hasattr(_logic_mod, "LOGIC_IDOL_GUIDE_REGISTRY"):
     _register_logic_guides(LOGIC_IDOL_GUIDE_REGISTRY, LOGIC_SIGNATURE_CARD_TO_P_IDOL)
 
 
+def _register_anomaly_guides(
+    guides: Dict[int, PIdolGuide],
+    signature_map: Dict[int, int],
+) -> None:
+    """Merge Anomaly P-Idol guides and signature card mappings into the main registries."""
+    P_IDOL_GUIDE_REGISTRY.update(guides)
+    for card_id, p_idol_id in signature_map.items():
+        _SIGNATURE_CARD_TO_P_IDOL.setdefault(int(card_id), int(p_idol_id))
+
+
+_anomaly_mod = sys.modules.get("demo.core.anomaly_idol_guides")
+if _anomaly_mod is None or hasattr(_anomaly_mod, "ANOMALY_IDOL_GUIDE_REGISTRY"):
+    from demo.core.anomaly_idol_guides import (
+        ANOMALY_IDOL_GUIDE_REGISTRY,
+        ANOMALY_SIGNATURE_CARD_TO_P_IDOL,
+    )
+
+    _register_anomaly_guides(ANOMALY_IDOL_GUIDE_REGISTRY, ANOMALY_SIGNATURE_CARD_TO_P_IDOL)
+
+
 def get_p_idol_guide(p_idol_id: Optional[int]) -> Optional[PIdolGuide]:
     """Return the registered strategy guide for a P-Idol ID, if available."""
     if p_idol_id is None:
@@ -2331,6 +2351,9 @@ def format_idol_system_snippet(guide: PIdolGuide) -> str:
         "motivation": "干劲轴",
         "concentration": "集中轴",
         "goodConditionTurns": "好調轴",
+        "fullPower": "全力轴",
+        "strength": "強気轴",
+        "preservation": "温存/全力轴",
     }.get(guide.recommended_effect, guide.recommended_effect or "综合轴")
     mechs = "；".join(guide.core_mechanics[:2])
     return (

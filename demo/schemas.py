@@ -95,6 +95,8 @@ class ScreenObservation(BaseModel):
     p_item_remaining_counts: Dict[int, int] = Field(default_factory=dict)
     stage_bonuses: Dict[str, Any] = Field(default_factory=dict)
     buffs: Dict[str, int] = Field(default_factory=dict)
+    stance: Optional[str] = None
+    held_count: Optional[int] = None
     buff_hud_occluded: bool = False
     cards: List[RecognizedCard] = Field(default_factory=list)
     hand_slot_count: int = 0

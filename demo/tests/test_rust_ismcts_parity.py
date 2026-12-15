@@ -1452,8 +1452,8 @@ def test_logic_and_sense_ismcts_speedup_benchmark_and_episode_score_parity(capsy
                 )
                 assert speedup >= 3.0, f"{name} sims={n_sims} speedup too low: {speedup:.2f}x (Rust={rs_ms:.2f}ms, Py={py_ms:.2f}ms)"
 
-            # Multi-seed play_episode score parity (6 seeds, 32 sims)
-            ep_seeds = [3001, 3002, 3003, 3004, 3005, 3006]
+            # Multi-seed play_episode score parity (16 seeds, 32 sims)
+            ep_seeds = list(range(3001, 3017))
             ep_cfg = ISMCTSConfig(num_simulations=32)
             py_ep_ag = ISMCTSAgent(env.codec, env.encoder, net=net, cfg=ep_cfg)
             rs_ep_ag = RustISMCTSAgent(env.codec, env.encoder, net=net, cfg=ep_cfg, backend="rust")

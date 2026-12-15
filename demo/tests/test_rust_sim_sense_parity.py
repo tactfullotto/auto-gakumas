@@ -326,10 +326,17 @@ def test_full_sense_db_and_62_pidols_compilation_coverage():
                 unsupported_pids[pid] = reasons
         assert unsupported_pids == {}, f"Unsupported Sense P-idols: {unsupported_pids}"
 
-        # 5) _KNOWN_STAGE_P_ITEMS audit: 319/320 supported; only #288 (Anomaly setStance) auto-falls back
+        # 5) _KNOWN_STAGE_P_ITEMS audit: all non-Anomaly stage P-items supported except #288 (Anomaly setStance);
+        # Anomaly-plan stage P-items cleanly auto-fallback to Python.
+        from demo.sim.p_item_dsl import ANOMALY_DSL_P_ITEM_SPECS
+        from demo.vision.non_pidol_p_item_defs import NON_PIDOL_KNOWN_P_ITEM_DEFS
+
+        anomaly_stage_item_ids = {int(sp["item_id"]) for sp in ANOMALY_DSL_P_ITEM_SPECS} | {
+            int(d["item_id"]) for d in NON_PIDOL_KNOWN_P_ITEM_DEFS if str(d.get("plan") or "").lower() == "anomaly"
+        }
         unsupported_known = {}
         for iid, p_it in sorted(_KNOWN_STAGE_P_ITEMS.items()):
-            if p_it.mode != "stage":
+            if p_it.mode != "stage" or iid in anomaly_stage_item_ids:
                 continue
             cfg = BattleConfig(
                 scenario_id="cov",
@@ -348,10 +355,26 @@ def test_full_sense_db_and_62_pidols_compilation_coverage():
             ok, reasons = check_rust_support(GakumasBattleEnv(cfg, db=db))
             if not ok:
                 unsupported_known[iid] = reasons
-        assert set(unsupported_known.keys()) == {288}, f"Unexpected unsupported stage P-items: {unsupported_known}"
-        assert any("setStance" in r for r in unsupported_known[288])
+        assert set(unsupported_known.keys()) == set(), f"Unexpected unsupported non-Anomaly stage P-items: {unsupported_known}"
+        # Verify #288 (Anomaly setStance) is rejected by Rust compiler and cleanly auto-falls back to Python
+        cfg_288_check = BattleConfig(
+            scenario_id="cov",
+            stage_name="cov",
+            p_idol_id=139,
+            idol_name="t",
+            plan="sense",
+            idol_stats={"vocal": 1500, "dance": 1500, "visual": 1500},
+            initial_stamina=40,
+            max_stamina=44,
+            total_turns=4,
+            turn_schedule=[TurnMultiplierSpec("Vo", 1.0)] * 4,
+            deck=[_make_card_config(db, 35)],
+            p_items=[_KNOWN_STAGE_P_ITEMS[288]],
+        )
+        ok_288, reasons_288 = check_rust_support(GakumasBattleEnv(cfg_288_check, db=db))
+        assert not ok_288 and any("setStance" in r for r in reasons_288)
 
-        # Verify #288 and plan="anomaly" trigger clean Python auto-fallback in train_ppo_with_rust
+        # Verify #288, Anomaly stage P-item (#330), and plan="anomaly" trigger clean Python auto-fallback in train_ppo_with_rust
         tiny_ppo = MaskablePPOConfig(
             hidden_dim=32, total_episodes=4, episodes_per_update=4, ppo_epochs=1, val_episodes=2, seed=1
         )
@@ -372,6 +395,23 @@ def test_full_sense_db_and_62_pidols_compilation_coverage():
         _, sum_288 = train_ppo_with_rust(GakumasBattleEnv(cfg_288, db=db), tiny_ppo, allow_fallback=True)
         assert sum_288["backend"] == "python"
         assert any("setStance" in r for r in sum_288["fallback_reasons"])
+
+        cfg_anom_330 = BattleConfig(
+            scenario_id="fb_anom_330",
+            stage_name="fb_anom_330",
+            p_idol_id=109,
+            idol_name="篠澤 広",
+            plan="anomaly",
+            idol_stats={"vocal": 1500, "dance": 1500, "visual": 1500},
+            initial_stamina=40,
+            max_stamina=44,
+            total_turns=3,
+            turn_schedule=[TurnMultiplierSpec("Vo", 1.0)] * 3,
+            deck=[_make_card_config(db, 605), _make_card_config(db, 159)],
+            p_items=[_KNOWN_STAGE_P_ITEMS[330]],
+        )
+        _, sum_anom = train_ppo_with_rust(GakumasBattleEnv(cfg_anom_330, db=db), tiny_ppo, allow_fallback=True)
+        assert sum_anom["backend"] == "python"
 
 
 # ---------------------------------------------------------------------------

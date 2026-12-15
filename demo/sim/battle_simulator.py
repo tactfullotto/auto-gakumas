@@ -15,6 +15,7 @@ from demo.core.db import GakumasDB
 from demo.core.rules import ceil_int, has_immediate_card_uses_gain
 from demo.sim.p_item_dsl import parse_p_item_dsl
 from demo.sim.plan_rules import (
+    ANOMALY_RULES,
     COMMON_RULES,
     LOGIC_RULES,
     SENSE_RULES,
@@ -126,6 +127,15 @@ KNOWN_PHASE_NAMES = frozenset({
     "useDrink",
 })
 KNOWN_SOURCE_TYPES = frozenset({"default", "produce", "pIdol", "support", "drink"})
+KNOWN_STANCE_NAMES = frozenset({
+    "none",
+    "preservation",
+    "preservation2",
+    "leisure",
+    "strength",
+    "strength2",
+    "fullPower",
+})
 
 
 @dataclass
@@ -653,6 +663,7 @@ class ActiveTrigger:
     conditions: List[Dict[str, Any]]
     actions: List[Dict[str, Any]]
     effects: List[Dict[str, Any]] = field(default_factory=list)
+    targets: List[Any] = field(default_factory=list)
     limit: Optional[int] = None
     ttl: Optional[int] = None
     delay: Optional[int] = None
@@ -704,6 +715,14 @@ class ConditionSnapshot:
     parent_phase: str = ""
     card_source_type: str = ""
     used_card_effect_names: frozenset[str] = frozenset()
+    stance: str = "none"
+    prev_stance: str = "none"
+    enthusiasm: int = 0
+    cumulative_full_power_charge: int = 0
+    strength_times: int = 0
+    preservation_times: int = 0
+    full_power_times: int = 0
+    stance_changed_by_direct_effect_times: int = 0
 
 
 @dataclass
@@ -963,6 +982,26 @@ def _apply_patch_entry(
                 _bump_score_multiplier_ast(parsed.setdefault("actions", []), _SCALE_VAR_TO_NAME[lhs], val)
             elif lhs == "g.scoreTimes":
                 _bump_score_times_ast(parsed.setdefault("actions", []), int(round(val)))
+            elif lhs == "g.stanceLevel" and val >= 1:
+                def _upgrade_stance_ast(blocks: Any) -> None:
+                    if not isinstance(blocks, list):
+                        return
+                    for blk in blocks:
+                        if not isinstance(blk, dict):
+                            continue
+                        for a in blk.get("actions") or ():
+                            if isinstance(a, dict) and a.get("type") == "call" and a.get("name") == "setStance":
+                                a_args = a.get("args") or []
+                                if a_args and isinstance(a_args[0], dict):
+                                    nm = str(a_args[0].get("name") or "")
+                                    if nm == "strength":
+                                        a_args[0]["name"] = "strength2"
+                                    elif nm == "preservation":
+                                        a_args[0]["name"] = "preservation2"
+                        if blk.get("effects"):
+                            _upgrade_stance_ast(blk["effects"])
+                _upgrade_stance_ast(parsed.get("actions") or [])
+                _upgrade_stance_ast(parsed.get("effects") or [])
         return dsl_actions
 
     parsed.setdefault(sec, []).append(copy.deepcopy(eff))
@@ -2550,9 +2589,32 @@ class HeadlessBattleSimulator:
             "nullifyCostCards": 0,
             "nullifyCostActiveCards": 0,
             "prideTurns": 0,
+            "fullPowerCharge": max(0, int(config.initial_full_power_charge or 0)),
         }
-        if config.initial_full_power_charge > 0:
-            self.buffs["fullPowerCharge"] = int(config.initial_full_power_charge)
+        self._is_anomaly_plan: bool = str(config.plan or "").strip().lower() == "anomaly"
+        self.cumulative_full_power_charge: int = max(0, int(config.initial_full_power_charge or 0))
+        self.stance: str = "none"
+        self.prev_stance: str = "none"
+        self._just_released_full_power: bool = False
+        self.strength_times: int = 0
+        self.preservation_times: int = 0
+        self.full_power_times: int = 0
+        self.stance_changed_by_direct_effect_times: int = 0
+        self.enthusiasm: int = 0
+        self.enthusiasm_multiplier: float = 1.0
+        self.enthusiasm_extension_turns: int = 0
+        self.perm_enthusiasm_bonus: int = 0
+        self.timed_enthusiasm_bonus: List[Tuple[int, int, bool]] = []
+        self.perm_enthusiasm_buff: float = 0.0
+        self.timed_enthusiasm_buff: List[Tuple[float, int, bool]] = []
+        self.perm_fp_charge_buff: float = 0.0
+        self.timed_fp_charge_buff: List[Tuple[float, int, bool]] = []
+        self.perm_fp_effect_buff: float = 0.0
+        self.timed_fp_effect_buff: List[Tuple[float, int, bool]] = []
+        self.perm_strength_effect_buff: float = 0.0
+        self.timed_strength_effect_buff: List[Tuple[float, int, bool]] = []
+        self._this_card_held: bool = False
+        self._deferred_in_play_growth: List[Tuple[CardInstance, str, str, float]] = []
         self.perm_gi_effect_buff = 0.0
         self.perm_score_buff = config.initial_score_buff
         self.concentration_multiplier: float = 1.0
@@ -2622,6 +2684,7 @@ class HeadlessBattleSimulator:
         self.pinned_top_deck_count: int = 0
         self.discard_pile: List[CardInstance] = []
         self.exhaust_pile: List[CardInstance] = []
+        self.held_pile: List[CardInstance] = []
         self.in_play_card: Optional[CardInstance] = None
         self.used_card: Optional[CardInstance] = None
         self.last_used_card: Optional[CardInstance] = None
@@ -2778,6 +2841,7 @@ class HeadlessBattleSimulator:
                     conditions=eff_conds,
                     actions=eff_actions,
                     effects=eff_nested,
+                    targets=list(eff.get("targets") or []),
                     limit=int(eff["limit"]) if eff.get("limit") is not None else None,
                     ttl=int(eff["ttl"]) if eff.get("ttl") is not None else None,
                     delay=int(eff["delay"]) if eff.get("delay") is not None else None,
@@ -2876,6 +2940,7 @@ class HeadlessBattleSimulator:
                         conditions=list(blk.get("conditions") or []),
                         actions=blk_actions,
                         effects=blk_effects,
+                        targets=list(blk.get("targets") or []),
                         limit=int(blk["limit"]) if blk.get("limit") is not None else None,
                         ttl=int(blk["ttl"]) if blk.get("ttl") is not None else None,
                         delay=int(blk["delay"]) if blk.get("delay") is not None else None,
@@ -2893,9 +2958,23 @@ class HeadlessBattleSimulator:
         self.turn_cards_used = 0
         self.in_unfresh_phase = True
         effects_before_turn_start = len(self.triggers)
+        self.prev_stance = "fullPower" if self._just_released_full_power else "none"
+        self._just_released_full_power = False
+        entered_fp = False
+        if (
+            int(self.buffs.get("lockStanceTurns", 0) or 0) == 0
+            and int(self.buffs.get("fullPowerCharge", 0) or 0) >= 10
+        ):
+            self._set_buff_value("fullPowerCharge", int(self.buffs.get("fullPowerCharge", 0) or 0) - 10)
+            self._set_stance("fullPower")
+            entered_fp = self.stance == "fullPower"
         self._fire_phase("beforeStartOfTurn", is_direct=False)
         self._fire_phase("startOfTurn", is_direct=False)
+        # Rule #4: 1) Draw guaranteed 3 base cards -> 2) If entering Full Power, +1 use & move held->hand (cap 5) -> 3) Extra draws / force_initial_hand
         self.draw_cards(self.TURN_DRAW)
+        if entered_fp:
+            self.card_uses_remaining += 1
+            self._move_held_cards_to_hand()
         if is_first_turn:
             for _ in range(2):
                 if len(self.hand) >= self.MAX_HAND_SIZE or not self.draw_pile:
@@ -3147,6 +3226,210 @@ class HeadlessBattleSimulator:
                 out.append((val, turns - 1, False))
         return out
 
+    @staticmethod
+    def _stance_family(s: str) -> str:
+        if s in ("preservation", "preservation2", "leisure"):
+            return "preservation"
+        if s in ("strength", "strength2"):
+            return "strength"
+        return s
+
+    def _stance_cost_multiplier(self) -> float:
+        st = self.stance
+        if st in ("strength", "strength2"):
+            return 2.0
+        if st == "preservation":
+            return 0.5
+        if st == "preservation2":
+            return 0.25
+        if st == "leisure":
+            return 0.0
+        return 1.0
+
+    @property
+    def stance_changed_times(self) -> int:
+        return int(self.strength_times + self.preservation_times + self.full_power_times)
+
+    def total_enthusiasm_bonus(self) -> int:
+        return int(self.perm_enthusiasm_bonus) + sum(int(v) for v, _t, _f in self.timed_enthusiasm_bonus)
+
+    def total_enthusiasm_buff(self) -> float:
+        return float(self.perm_enthusiasm_buff) + sum(float(v) for v, _t, _f in self.timed_enthusiasm_buff)
+
+    def total_fp_charge_buff(self) -> float:
+        return float(self.perm_fp_charge_buff) + sum(float(v) for v, _t, _f in self.timed_fp_charge_buff)
+
+    def total_fp_effect_buff(self) -> float:
+        return float(self.perm_fp_effect_buff) + sum(float(v) for v, _t, _f in self.timed_fp_effect_buff)
+
+    def total_strength_effect_buff(self) -> float:
+        return float(self.perm_strength_effect_buff) + sum(float(v) for v, _t, _f in self.timed_strength_effect_buff)
+
+    def _add_enthusiasm(self, base_amt: float) -> None:
+        if float(base_amt) > 0.0:
+            gained = _safe_ceil(
+                (float(base_amt) + float(self.total_enthusiasm_bonus()))
+                * (1.0 + max(0.0, self.total_enthusiasm_buff()))
+            )
+            self.enthusiasm += max(0, gained)
+
+    def _add_fixed_genki(self, amt: float) -> None:
+        if float(amt) > 0.0:
+            prev_g = self.genki
+            self.genki = max(0, _safe_ceil(float(self.genki) + float(amt)))
+            if self.genki > prev_g:
+                self._fire_genki_increased_if_direct(self.genki - prev_g)
+
+    def _deduct_fixed_stamina(self, amount: float) -> int:
+        if float(amount) <= 0.0:
+            return 0
+        prev_s = self.stamina
+        self.stamina = max(0, _safe_ceil(float(self.stamina) - float(amount)))
+        if self.stamina < prev_s:
+            lost = prev_s - self.stamina
+            self.consumed_stamina += lost
+            self._fire_stamina_decreased_if_direct(lost)
+            return lost
+        return 0
+
+    def _add_full_power_charge(self, val: float) -> None:
+        if float(val) <= 0.0:
+            return
+        gained = _safe_ceil(float(val) * (1.0 + max(0.0, self.total_fp_charge_buff())))
+        if gained <= 0:
+            return
+        cur = int(self.buffs.get("fullPowerCharge", 0) or 0)
+        self._set_buff_value("fullPowerCharge", cur + gained)
+        self.cumulative_full_power_charge += gained
+        self._fire_phase("fullPowerChargeIncreased", is_direct=self._is_direct_change_context())
+
+    def _set_stance(self, raw_stance: str) -> None:
+        raw_s = str(raw_stance or "none")
+        # Locking rules: active Full Power only releases to "none"; lockStanceTurns blocks non-"none" changes
+        if self.stance == "fullPower" and raw_s != "none":
+            return
+        if raw_s != "none" and int(self.buffs.get("lockStanceTurns", 0) or 0) > 0:
+            return
+        # Rule #2: leisure (のんびり) cannot be overwritten/downgraded by preservation/preservation2
+        if self.stance == "leisure" and raw_s in ("preservation", "preservation2"):
+            return
+        # Same-family auto-step
+        if raw_s == "preservation" and self.stance in ("preservation", "preservation2"):
+            target = "preservation2"
+        elif raw_s == "strength" and self.stance in ("strength", "strength2"):
+            target = "strength2"
+        else:
+            target = raw_s
+        if target == self.stance:
+            return
+
+        old = self.stance
+        self.prev_stance = old
+        self.stance = target
+        old_fam = self._stance_family(old)
+        new_fam = self._stance_family(target)
+        is_card_direct_sc = self._is_direct_change_context()
+        is_direct_sc = is_card_direct_sc or (old != "fullPower" and target == "fullPower")
+
+        # Rule #1 & #10: cross-family change settles 温存解除 -> fires stanceChanged -> increments counters
+        if new_fam != old_fam:
+            if old_fam == "preservation" and target != "none":
+                if old == "preservation":
+                    self._add_enthusiasm(5)
+                    self.card_uses_remaining += 1
+                elif old == "preservation2":
+                    self._add_enthusiasm(8)
+                    self._add_fixed_genki(5)
+                    self.card_uses_remaining += 1
+                elif old == "leisure":
+                    self._add_fixed_genki(5)
+                    self.card_uses_remaining += 1
+                    if target == "fullPower":
+                        self._apply_growth_actions(
+                            ["all"],
+                            [{"type": "assignment", "lhs": "g.score", "op": "+=", "rhs": {"type": "number", "value": 10}}],
+                        )
+                    else:
+                        self._add_enthusiasm(10)
+            self._fire_phase("stanceChanged", is_direct=is_direct_sc)
+            if target != "none":
+                if new_fam == "preservation":
+                    self.preservation_times += 1
+                elif new_fam == "strength":
+                    self.strength_times += 1
+                elif new_fam == "fullPower":
+                    self.full_power_times += 1
+                if is_card_direct_sc:
+                    self.stance_changed_by_direct_effect_times += 1
+
+        self._fire_phase("stanceValueChanged", is_direct=is_direct_sc)
+
+    def _hold_instance(self, inst: CardInstance) -> None:
+        """Move `inst` into `held_pile` (max 2, FIFO eviction to discard_pile) and fire cardMovedToHeld."""
+        for zlist in (self.hand, self.draw_pile, self.discard_pile, self.exhaust_pile, self.held_pile):
+            if inst in zlist:
+                self._remove_from_zone(zlist, inst)
+        if inst is self.in_play_card:
+            self._this_card_held = True
+        while len(self.held_pile) >= 2:
+            self.discard_pile.append(self.held_pile.pop(0))
+        self.held_pile.append(inst)
+        self.moved_card = inst
+        self._fire_phase("cardMovedToHeld", is_direct=True)
+
+    def _move_held_cards_to_hand(self) -> int:
+        """Move cards FIFO from `held_pile` to `hand`, strictly capped at MAX_HAND_SIZE = 5 (Rule #4 & #7)."""
+        moved = 0
+        while self.held_pile and len(self.hand) < self.MAX_HAND_SIZE:
+            inst = self.held_pile.pop(0)
+            self.hand.append(inst)
+            moved += 1
+            self.moved_card = inst
+            self._fire_phase("cardMovedToHand", is_direct=True)
+        return moved
+
+    def _rank_card_for_hold(self, inst: CardInstance) -> Tuple[Any, ...]:
+        """Rank a candidate card for `holdSelected` / `holdSelectedUpto` (higher tuple = better to hold)."""
+        c = inst.cfg
+        if c.card_type == "trouble" or c.card_id == 23 or c.base_id == 23:
+            return (-100, 0, 0, 0, 0)
+        rarity_rank = {"L": 6, "SSR": 5, "SR": 4, "R": 3, "N": 1, "T": 0}
+        dsl_a = c.dsl_actions or ""
+        score_hits = dsl_a.count("score+=")
+        # Tier 100: #787 グランドフィナーレ (gains g.scoreTimes += 1 every time it enters held!)
+        if c.base_id == 787:
+            return (100, 10, 1, 1 if c.upgraded else 0, c.card_id)
+        tier = 10
+        # Top Full-Power / cumulativeFullPowerCharge / multi-hit Active finishers
+        top_fp_bids = {
+            838, 466, 406, 604, 797, 911, 550, 779, 438, 388, 372, 849, 434, 428,
+            414, 480, 510, 522, 638, 877, 881, 905,
+        }
+        if c.base_id in top_fp_bids:
+            tier = 70
+        elif c.card_type == "active" and (
+            "isfullpower" in dsl_a.lower()
+            or "cumulativefullpowercharge" in dsl_a.lower()
+            or score_hits >= 2
+        ):
+            tier = 62
+        elif self.config.p_idol_id in (91, 93) and "preservation" in c._effect_names:
+            tier = 58
+        elif c.card_type == "active" and score_hits >= 1:
+            tier = 40
+        elif c.rarity == "N" and "基本" in c.name:
+            tier = -10
+        else:
+            tier = 25
+        return (
+            tier,
+            rarity_rank.get(c.rarity, 1),
+            1 if c.is_signature else 0,
+            score_hits + int(round(float(inst.growth.get("g.scoreTimes", 0.0) or 0.0))),
+            1 if c.upgraded else 0,
+            c.card_id,
+        )
+
     def _compute_final_score_gain(self, raw_score: float, *, apply_sense_mods: bool = True) -> int:
         if raw_score <= 0:
             return 0
@@ -3173,7 +3456,11 @@ class HeadlessBattleSimulator:
 
         conc = max(0, int(self.buffs.get("concentration", 0) or 0))
         conc_eff = 1.0 + max(0.0, self.total_conc_effect_buff())
-        base = float(raw_score) + float(conc) * float(self.concentration_multiplier) * conc_eff
+        base = (
+            float(raw_score)
+            + float(conc) * float(self.concentration_multiplier) * conc_eff
+            + float(self.enthusiasm) * float(self.enthusiasm_multiplier)
+        )
         if base <= 0:
             return 0
         step1 = _safe_ceil(base)
@@ -3185,13 +3472,30 @@ class HeadlessBattleSimulator:
             if pc > 0:
                 cond_bonus += 0.1 * gc
         cond_mult = 1.0 + cond_bonus * float(self.good_condition_multiplier)
-        # Mirror upstream resolvers.js: multiply cond_mult, scoreBuff, debuffMult, poor (0.668), then single safeCeil
-        step2 = _safe_ceil(step1 * cond_mult * (1.0 + score_buff) * debuff_mult * poor_mult)
+        st = self.stance
+        if st == "strength":
+            stance_mult = 2.0 + max(0.0, self.total_strength_effect_buff())
+        elif st == "strength2":
+            stance_mult = 2.5 + max(0.0, self.total_strength_effect_buff())
+        elif st == "preservation":
+            stance_mult = 0.5
+        elif st == "preservation2":
+            stance_mult = 0.25
+        elif st == "leisure":
+            stance_mult = 0.0
+        elif st == "fullPower":
+            stance_mult = 3.0 + max(0.0, self.total_fp_effect_buff())
+        else:
+            stance_mult = 1.0
+        if stance_mult <= 0.0:
+            return 0
+        # Mirror upstream resolvers.js: multiply cond_mult, stance_mult, scoreBuff, debuffMult, poor (0.668), then single safeCeil
+        step2 = _safe_ceil(step1 * cond_mult * stance_mult * (1.0 + score_buff) * debuff_mult * poor_mult)
         return _safe_ceil(step2 * spec.multiplier)
 
     def _active_instances(self) -> Dict[int, CardInstance]:
         active: Dict[int, CardInstance] = {}
-        for z in (self.hand, self.draw_pile, self.discard_pile, self.exhaust_pile):
+        for z in (self.hand, self.draw_pile, self.discard_pile, self.exhaust_pile, self.held_pile):
             for c in z:
                 active[c.uid] = c
         if self.used_card is not None:
@@ -3233,7 +3537,7 @@ class HeadlessBattleSimulator:
                 "deck": {c.uid for c in self.draw_pile},
                 "discarded": {c.uid for c in self.discard_pile},
                 "removed": {c.uid for c in self.exhaust_pile},
-                "held": set(),
+                "held": {c.uid for c in self.held_pile},
                 "all": set(active.keys()),
             },
             card_rarity=ref_card.cfg.rarity if ref_card is not None else "",
@@ -3256,6 +3560,14 @@ class HeadlessBattleSimulator:
             parent_phase=str(self.parent_phase or ""),
             card_source_type=ref_source_type,
             used_card_effect_names=ref_card.cfg._effect_names if ref_card is not None else frozenset(),
+            stance=self.stance,
+            prev_stance=self.prev_stance,
+            enthusiasm=self.enthusiasm,
+            cumulative_full_power_charge=self.cumulative_full_power_charge,
+            strength_times=self.strength_times,
+            preservation_times=self.preservation_times,
+            full_power_times=self.full_power_times,
+            stance_changed_by_direct_effect_times=self.stance_changed_by_direct_effect_times,
         )
 
     def draw_cards(self, count: int = 1) -> int:
@@ -3327,7 +3639,7 @@ class HeadlessBattleSimulator:
                     return (lhs, 0, "nullifyCostCards")
                 if cfg.card_type == "active" and int(self.buffs.get("nullifyCostActiveCards", 0) or 0) > 0:
                     return (lhs, 0, "nullifyCostActiveCards")
-            eff_float = float(amt)
+            eff_float = float(amt) * self._stance_cost_multiplier()
             if self.buffs.get("halfCostTurns", 0) > 0:
                 eff_float *= 0.5
             if self.buffs.get("doubleCostTurns", 0) > 0:
@@ -3345,9 +3657,7 @@ class HeadlessBattleSimulator:
         lhs, eff_amt, _ = self._effective_cost_with_nullify(cfg, owner=owner)
         return (lhs, eff_amt)
 
-    def can_play_card(self, inst: CardInstance) -> bool:
-        if self.card_uses_remaining <= 0:
-            return False
+    def can_play_card_ignoring_uses(self, inst: CardInstance) -> bool:
         if self.buffs.get("noCardUseTurns", 0) > 0:
             return False
         if self.buffs.get("noActiveTurns", 0) > 0 and inst.cfg.card_type == "active":
@@ -3368,12 +3678,21 @@ class HeadlessBattleSimulator:
             for cond_node in conds:
                 if not self._eval_condition(cond_node, snap=snap):
                     return False
-        cost_var, eff_amt = self._effective_cost(inst.cfg, owner=inst)
+        # Rule #9: on Anomaly, hand affordability gate ignores nullifyCostCards/nullifyCostActiveCards
+        if self._is_anomaly_plan:
+            cost_var, eff_amt, _ = self._effective_cost_with_nullify(inst.cfg, owner=inst, ignore_nullify=True)
+        else:
+            cost_var, eff_amt = self._effective_cost(inst.cfg, owner=inst)
         if cost_var == "cost":
             return (self.genki + self.stamina) >= eff_amt
         if cost_var == "stamina":
             return self.stamina >= eff_amt
         return int(self.buffs.get(cost_var, 0) or 0) >= eff_amt
+
+    def can_play_card(self, inst: CardInstance) -> bool:
+        if self.card_uses_remaining <= 0:
+            return False
+        return self.can_play_card_ignoring_uses(inst)
 
     def has_unused_memory_extra_use(self, inst: CardInstance) -> bool:
         effective_limit = int(
@@ -3978,13 +4297,17 @@ class HeadlessBattleSimulator:
 
     @staticmethod
     def is_resource_zeroing_finisher(cfg: CardConfig) -> bool:
-        """Return True for limit=1 finishers that scale on a stat and immediately zero it (#618/#619, #152/#153)."""
-        return SENSE_RULES.is_resource_zeroing_finisher(cfg) or LOGIC_RULES.is_resource_zeroing_finisher(cfg)
+        """Return True for limit=1 finishers that scale on a stat and immediately zero it (#618/#619, #152/#153, #787)."""
+        return (
+            SENSE_RULES.is_resource_zeroing_finisher(cfg)
+            or LOGIC_RULES.is_resource_zeroing_finisher(cfg)
+            or ANOMALY_RULES.is_resource_zeroing_finisher(cfg)
+        )
 
     def has_unexhausted_zeroing_finisher(self) -> bool:
         """Return True if any plan-specific resource-zeroing solo finisher remains unexhausted."""
         rules = self.plan_rules
-        for zone in (self.hand, self.draw_pile, self.discard_pile):
+        for zone in (self.hand, self.draw_pile, self.discard_pile, self.held_pile):
             if any(rules.is_resource_zeroing_finisher(c.cfg) for c in zone):
                 return True
         return False
@@ -4243,9 +4566,9 @@ class HeadlessBattleSimulator:
         )
 
     def has_unexhausted_card_family(self, base_id: int) -> bool:
-        """Return True if any card with `base_id` remains in hand, draw pile, or discard pile."""
+        """Return True if any card with `base_id` remains in hand, draw pile, discard pile, or held pile."""
         bid = int(base_id)
-        for zone in (self.hand, self.draw_pile, self.discard_pile):
+        for zone in (self.hand, self.draw_pile, self.discard_pile, self.held_pile):
             if any(c.cfg.base_id == bid for c in zone):
                 return True
         return False
@@ -4291,6 +4614,16 @@ class HeadlessBattleSimulator:
         # discard every other card currently held (e.g. #782 on rem=1) and must never force-prune other plays.
         if cfg_c._has_exchange_hand:
             return False
+        # On Anomaly, stance changes / stance locks / hand-holds / self-holds depend critically on play order.
+        if self._is_anomaly_plan:
+            dsl_low_a = (cfg_c.dsl_actions or "").lower()
+            if (
+                "setstance" in dsl_low_a
+                or "lockstanceturns" in dsl_low_a
+                or "holdselected" in dsl_low_a
+                or "holdthiscard" in dsl_low_a
+            ):
+                return False
         # Any non-L card (Mental or Active) consumes double_card_effect_cards in _use_card
         if self.double_card_effect_cards > 0 and cfg_c.rarity != "L":
             return False
@@ -4477,12 +4810,17 @@ class HeadlessBattleSimulator:
         inst = self.hand.pop(hand_idx)
         self._use_card(inst, using_free=False)
 
-    def _use_card(self, inst: CardInstance, *, using_free: bool = False) -> None:
+    def _use_card(self, inst: CardInstance, *, using_free: bool = False, consume_card_use: bool = True) -> None:
         cfg = inst.cfg
         prev_used = self.used_card
+        prev_in_play = self.in_play_card
         prev_buff_cost_consumed = self._buff_cost_consumed
+        prev_this_held = self._this_card_held
+        prev_def_growth = self._deferred_in_play_growth
         self.used_card = inst
         self.in_play_card = inst
+        self._this_card_held = False
+        self._deferred_in_play_growth = []
         if self._record_logs:
             self.cards_played_log.append(f"T{self.turn}:{cfg.name}(再演)" if using_free else f"T{self.turn}:{cfg.name}")
 
@@ -4545,7 +4883,7 @@ class HeadlessBattleSimulator:
                         self.memory_triggers_log.append(
                             f"T{self.turn}:{cfg.name}[uid={inst.uid}]->再動+1使用数{draw_note}({new_cnt}/{effective_limit})"
                         )
-                if not first_free:
+                if consume_card_use and not first_free:
                     self.card_uses_remaining = max(0, self.card_uses_remaining - 1)
 
                 if self.has_unused_memory_exile(inst):
@@ -4564,11 +4902,16 @@ class HeadlessBattleSimulator:
             elif cfg.card_type == "mental":
                 self._fire_phase("mentalCardUsed", condition_snapshot=pre_cost_snap, is_direct=False)
 
+            # Rule #3 & #8: strength2 deducts 1 fixed HP on any skill card play (even if card switches to preservation or nullifyCostCards > 0)
+            if pre_cost_snap.stance == "strength2":
+                self._deduct_fixed_stamina(1)
+
             if not skip_actions:
                 outer_phase = self.phase
                 prev_cm = self.concentration_multiplier
                 prev_gcm = self.good_condition_multiplier
                 prev_mm = self.motivation_multiplier
+                prev_em = self.enthusiasm_multiplier
                 self.phase = "processCard"
                 try:
                     actions = cfg.parsed_effects.get("actions") or []
@@ -4578,6 +4921,7 @@ class HeadlessBattleSimulator:
                         self.concentration_multiplier = 1.0
                         self.good_condition_multiplier = 1.0
                         self.motivation_multiplier = 1.0
+                        self.enthusiasm_multiplier = 1.0
                         self._trigger_action_blocks(
                             actions,
                             owner=inst,
@@ -4587,12 +4931,26 @@ class HeadlessBattleSimulator:
                     self.concentration_multiplier = 1.0
                     self.good_condition_multiplier = 1.0
                     self.motivation_multiplier = 1.0
+                    self.enthusiasm_multiplier = 1.0
                     self._trigger_action_blocks(actions, owner=inst, is_from_card=True)
                 finally:
                     self.concentration_multiplier = prev_cm
                     self.good_condition_multiplier = prev_gcm
                     self.motivation_multiplier = prev_mm
+                    self.enthusiasm_multiplier = prev_em
                     self.phase = outer_phase
+
+            # Flush deferred card-triggered in-play self-growth (e.g. #548 第一印象) after processCard completes
+            if self._deferred_in_play_growth:
+                for g_inst, g_lhs, g_op, g_val in self._deferred_in_play_growth:
+                    cur_g = float(g_inst.growth.get(g_lhs, 0.0) or 0.0)
+                    if g_op == "=":
+                        g_inst.growth[g_lhs] = g_val
+                    elif g_op == "+=":
+                        g_inst.growth[g_lhs] = cur_g + g_val
+                    elif g_op == "-=":
+                        g_inst.growth[g_lhs] = cur_g - g_val
+                self._deferred_in_play_growth.clear()
 
             self.cards_used += 1
             self.turn_cards_used += 1
@@ -4601,8 +4959,10 @@ class HeadlessBattleSimulator:
 
             post_action_snap = self._snapshot_condition_state(card=inst, is_direct=False)
 
-            # Route played card AFTER actions complete (CardManager.js L602-615)
-            if cfg.limit_count == 1:
+            # Route played card AFTER actions complete (CardManager.js L602-615; skip if held via holdThisCard)
+            if self._this_card_held or inst in self.held_pile:
+                pass
+            elif cfg.limit_count == 1:
                 self.exhaust_pile.append(inst)
                 self._fire_phase("cardRemoved", condition_snapshot=post_action_snap, is_direct=False)
             else:
@@ -4624,10 +4984,12 @@ class HeadlessBattleSimulator:
             self.last_used_card = inst
         finally:
             self.used_card = prev_used
-            self.in_play_card = prev_used
+            self.in_play_card = prev_in_play
             self._buff_cost_consumed = prev_buff_cost_consumed
+            self._this_card_held = prev_this_held
+            self._deferred_in_play_growth = prev_def_growth
 
-        if not using_free and self.card_uses_remaining <= 0:
+        if not using_free and consume_card_use and self.card_uses_remaining <= 0:
             self.end_turn()
 
     def use_drink(self, drink_idx: int) -> None:
@@ -4700,6 +5062,15 @@ class HeadlessBattleSimulator:
         self.timed_mot_addition_buffs = self._step_timed_buffs(self.timed_mot_addition_buffs)
         self.timed_mot_gain_buffs = self._step_timed_buffs(self.timed_mot_gain_buffs)
         self.timed_score_debuffs = self._step_timed_buffs(self.timed_score_debuffs)
+        self.timed_enthusiasm_bonus = self._step_timed_buffs(self.timed_enthusiasm_bonus)
+        self.timed_enthusiasm_buff = self._step_timed_buffs(self.timed_enthusiasm_buff)
+        self.timed_fp_charge_buff = self._step_timed_buffs(self.timed_fp_charge_buff)
+        self.timed_fp_effect_buff = self._step_timed_buffs(self.timed_fp_effect_buff)
+        self.timed_strength_effect_buff = self._step_timed_buffs(self.timed_strength_effect_buff)
+        if self.enthusiasm_extension_turns > 0:
+            self.enthusiasm_extension_turns -= 1
+        else:
+            self.enthusiasm = 0
 
         # 4. Reset one-turn fields & update trigger ttl/delay & prune expired triggers (ttl < 0)
         self.card_uses_remaining = 0
@@ -4720,6 +5091,11 @@ class HeadlessBattleSimulator:
         # 5. Discard remaining hand (TurnManager.js L167)
         while self.hand:
             self.discard_pile.append(self.hand.pop(0))
+
+        # Rule #6: Release Full Power at the very end of the Full Power turn so #109 (#329/#330) fires here
+        if self.stance == "fullPower":
+            self._set_stance("none")
+            self._just_released_full_power = True
 
         if self._record_logs:
             spec = self.current_turn_spec()
@@ -4760,12 +5136,19 @@ class HeadlessBattleSimulator:
         actions: List[Dict[str, Any]],
         *,
         owner_uid: Optional[int] = None,
+        trig: Optional[ActiveTrigger] = None,
     ) -> None:
         """Apply in-battle card growth (`target:... { g.* += ... }`) onto matched CardInstances."""
         active = self._active_instances()
         matched_uids: set[int] = set()
         for tspec in target_specs or ():
             matched_uids |= self._eval_target_ast(tspec, owner_uid=owner_uid)
+        defer_in_play = bool(
+            self.in_play_card is not None
+            and self.phase in ("cardUsed", "activeCardUsed", "mentalCardUsed")
+            and trig is not None
+            and trig.owner_uid > 0
+        )
         for uid in matched_uids:
             inst = active.get(uid)
             if inst is None:
@@ -4777,7 +5160,10 @@ class HeadlessBattleSimulator:
                 op = str(act.get("op") or "+=")
                 if not lhs.startswith("g."):
                     continue
-                val = float(self._eval_expr(act.get("rhs", 0)))
+                val = float(self._eval_expr(act.get("rhs", 0), trig=trig))
+                if defer_in_play and inst is self.in_play_card:
+                    self._deferred_in_play_growth.append((inst, lhs, op, val))
+                    continue
                 cur = float(inst.growth.get(lhs, 0.0) or 0.0)
                 if op == "=":
                     inst.growth[lhs] = val
@@ -4830,6 +5216,7 @@ class HeadlessBattleSimulator:
                         conditions=list(blk.get("conditions") or []),
                         actions=blk_actions,
                         effects=blk_effects,
+                        targets=list(blk.get("targets") or []),
                         limit=limit_val,
                         ttl=int(blk["ttl"]) if blk.get("ttl") is not None else None,
                         delay=int(blk["delay"]) if blk.get("delay") is not None else None,
@@ -4846,14 +5233,16 @@ class HeadlessBattleSimulator:
                     continue
 
             if blk.get("targets"):
-                self._apply_growth_actions(blk["targets"], blk.get("actions") or [], owner_uid=eff_owner_uid)
+                self._apply_growth_actions(blk["targets"], blk.get("actions") or [], owner_uid=eff_owner_uid, trig=trig)
             elif blk.get("actions"):
                 prev_cm = self.concentration_multiplier
                 prev_gcm = self.good_condition_multiplier
                 prev_mm = self.motivation_multiplier
+                prev_em = self.enthusiasm_multiplier
                 self.concentration_multiplier = 1.0
                 self.good_condition_multiplier = 1.0
                 self.motivation_multiplier = 1.0
+                self.enthusiasm_multiplier = 1.0
                 try:
                     score_repeats = (
                         max(0, int(round(float(owner.growth.get("g.scoreTimes", 0.0) or 0.0))))
@@ -4876,6 +5265,7 @@ class HeadlessBattleSimulator:
                     self.concentration_multiplier = prev_cm
                     self.good_condition_multiplier = prev_gcm
                     self.motivation_multiplier = prev_mm
+                    self.enthusiasm_multiplier = prev_em
 
             if blk.get("effects"):
                 self._trigger_action_blocks(
@@ -5763,13 +6153,18 @@ class HeadlessBattleSimulator:
                     prev_cm = self.concentration_multiplier
                     prev_gcm = self.good_condition_multiplier
                     prev_mm = self.motivation_multiplier
+                    prev_em = self.enthusiasm_multiplier
                     self._active_reservation_is_card = tr.is_card_reservation
                     self.concentration_multiplier = 1.0
                     self.good_condition_multiplier = 1.0
                     self.motivation_multiplier = 1.0
+                    self.enthusiasm_multiplier = 1.0
                     try:
-                        for act in tr.actions:
-                            self._exec_single_action(act, trig=tr)
+                        if tr.targets:
+                            self._apply_growth_actions(tr.targets, tr.actions, owner_uid=tr.owner_uid, trig=tr)
+                        else:
+                            for act in tr.actions:
+                                self._exec_single_action(act, trig=tr)
                         if tr.effects:
                             owner_inst = self._active_instances().get(tr.owner_uid)
                             if owner_inst is None and tr.owner_uid >= 0:
@@ -5789,6 +6184,7 @@ class HeadlessBattleSimulator:
                         self.concentration_multiplier = prev_cm
                         self.good_condition_multiplier = prev_gcm
                         self.motivation_multiplier = prev_mm
+                        self.enthusiasm_multiplier = prev_em
                         self._active_reservation_is_card = prev_res
 
                 # Hardcoded group:1 afterStartOfTurn P-items (#180/#181 海の向こうまで(+)) run after group:0 triggers
@@ -5850,6 +6246,15 @@ class HeadlessBattleSimulator:
         trig: Optional[ActiveTrigger] = None,
     ) -> None:
         atype = act.get("type")
+        if atype == "target_growth":
+            ouid = owner.uid if owner is not None else (trig.owner_uid if trig is not None else None)
+            self._apply_growth_actions(
+                act.get("targets") or [],
+                act.get("actions") or [],
+                owner_uid=ouid,
+                trig=trig,
+            )
+            return
         if atype == "assignment":
             lhs = str(act.get("lhs") or "")
             lhs_name = act.get("lhsName")
@@ -5928,6 +6333,50 @@ class HeadlessBattleSimulator:
                     self.motivation_multiplier = max(0.0, self.motivation_multiplier * float(val))
                 return
 
+            if lhs == "enthusiasmMultiplier":
+                if op == "=":
+                    self.enthusiasm_multiplier = max(0.0, float(val))
+                elif op == "+=":
+                    self.enthusiasm_multiplier = max(0.0, self.enthusiasm_multiplier + float(val))
+                elif op == "*=":
+                    self.enthusiasm_multiplier = max(0.0, self.enthusiasm_multiplier * float(val))
+                return
+
+            if lhs == "enthusiasmExtensionTurns":
+                if op == "+=":
+                    self.enthusiasm_extension_turns = max(0, self.enthusiasm_extension_turns + int(val))
+                elif op == "=":
+                    self.enthusiasm_extension_turns = max(0, int(val))
+                return
+
+            if lhs == "enthusiasm":
+                if op == "+=":
+                    self._add_enthusiasm(val)
+                elif op == "=":
+                    self.enthusiasm = max(0, _safe_ceil(float(val)))
+                elif op == "-=":
+                    self.enthusiasm = max(0, _safe_ceil(float(self.enthusiasm) - float(val)))
+                elif op == "*=":
+                    self.enthusiasm = max(0, _safe_ceil(float(self.enthusiasm) * float(val)))
+                return
+
+            if lhs == "fullPowerCharge":
+                if op == "+=":
+                    self._add_full_power_charge(val)
+                elif op == "-=":
+                    cur = int(self.buffs.get("fullPowerCharge", 0) or 0)
+                    self._set_buff_value("fullPowerCharge", _safe_ceil(float(cur) - float(val)))
+                elif op == "=":
+                    self._set_buff_value("fullPowerCharge", _safe_ceil(float(val)))
+                elif op == "/=":
+                    if val > 0:
+                        cur = int(self.buffs.get("fullPowerCharge", 0) or 0)
+                        self._set_buff_value("fullPowerCharge", _safe_ceil(float(cur) / float(val)))
+                elif op == "*=":
+                    cur = int(self.buffs.get("fullPowerCharge", 0) or 0)
+                    self._set_buff_value("fullPowerCharge", _safe_ceil(float(cur) * float(val)))
+                return
+
             if lhs == "fixedGenki" and op == "+=":
                 prev_g = self.genki
                 self.genki = max(0, _safe_ceil(float(self.genki) + float(val)))
@@ -6004,7 +6453,7 @@ class HeadlessBattleSimulator:
                 return
 
             if lhs == "cost" and op == "-=":
-                eff_float = float(val)
+                eff_float = float(val) * self._stance_cost_multiplier()
                 if self.buffs.get("halfCostTurns", 0) > 0:
                     eff_float *= 0.5
                 if self.buffs.get("doubleCostTurns", 0) > 0:
@@ -6037,7 +6486,7 @@ class HeadlessBattleSimulator:
 
             if lhs == "stamina":
                 if op == "-=":
-                    eff_float = float(val)
+                    eff_float = float(val) * self._stance_cost_multiplier()
                     if self.buffs.get("halfCostTurns", 0) > 0:
                         eff_float *= 0.5
                     if self.buffs.get("doubleCostTurns", 0) > 0:
@@ -6277,6 +6726,108 @@ class HeadlessBattleSimulator:
                 b_val_f = float(args[0])
                 ttl = int(args[1]) if len(args) >= 2 else 999
                 self._merge_timed_buff(self.timed_score_debuffs, b_val_f, ttl, is_fresh)
+            elif cname == "setStance":
+                raw_args = act.get("args") or []
+                if raw_args:
+                    a0 = raw_args[0]
+                    sname = str((a0.get("name") or a0.get("value") or "") if isinstance(a0, dict) else a0)
+                    if owner is not None and owner.growth and float(owner.growth.get("g.stanceLevel", 0.0) or 0.0) > 0:
+                        if sname == "strength":
+                            sname = "strength2"
+                        elif sname == "preservation":
+                            sname = "preservation2"
+                    if sname:
+                        self._set_stance(sname)
+            elif cname == "setEnthusiasmBonus":
+                b_val_i = _safe_ceil(float(args[0]))
+                ttl = int(args[1]) if len(args) >= 2 else None
+                if ttl is None:
+                    self.perm_enthusiasm_bonus += b_val_i
+                else:
+                    self._merge_timed_buff(self.timed_enthusiasm_bonus, b_val_i, ttl, is_fresh)
+            elif cname == "setEnthusiasmBuff":
+                b_val_f = float(args[0])
+                ttl = int(args[1]) if len(args) >= 2 else None
+                if ttl is None:
+                    self.perm_enthusiasm_buff += b_val_f
+                else:
+                    self._merge_timed_buff(self.timed_enthusiasm_buff, b_val_f, ttl, is_fresh)
+            elif cname == "setFullPowerChargeBuff":
+                b_val_f = float(args[0])
+                ttl = int(args[1]) if len(args) >= 2 else None
+                if ttl is None:
+                    self.perm_fp_charge_buff += b_val_f
+                else:
+                    self._merge_timed_buff(self.timed_fp_charge_buff, b_val_f, ttl, is_fresh)
+            elif cname == "setFullPowerEffectBuff":
+                b_val_f = float(args[0])
+                ttl = int(args[1]) if len(args) >= 2 else None
+                if ttl is None:
+                    self.perm_fp_effect_buff += b_val_f
+                else:
+                    self._merge_timed_buff(self.timed_fp_effect_buff, b_val_f, ttl, is_fresh)
+            elif cname == "setStrengthEffectBuff":
+                b_val_f = float(args[0])
+                ttl = int(args[1]) if len(args) >= 2 else None
+                if ttl is None:
+                    self.perm_strength_effect_buff += b_val_f
+                else:
+                    self._merge_timed_buff(self.timed_strength_effect_buff, b_val_f, ttl, is_fresh)
+            elif cname == "decreaseFullPowerCharge":
+                dec = _safe_ceil(float(args[0])) if args else 0
+                if dec > 0:
+                    cur = int(self.buffs.get("fullPowerCharge", 0) or 0)
+                    self._set_buff_value("fullPowerCharge", max(0, cur - dec))
+            elif cname in ("holdThisCard", "holdThis"):
+                if owner is not None and owner.uid > 0:
+                    self._hold_instance(owner)
+            elif cname == "holdCard":
+                if args:
+                    want_id = int(args[0])
+                    found_inst: Optional[CardInstance] = None
+                    for zlist in (self.draw_pile, self.discard_pile, self.hand, self.exhaust_pile):
+                        for c in zlist:
+                            if c.cfg.base_id == want_id or c.cfg.card_id == want_id:
+                                found_inst = c
+                                break
+                        if found_inst is not None:
+                            break
+                    if found_inst is not None:
+                        self._hold_instance(found_inst)
+            elif cname in ("holdSelected", "holdSelectedUpto"):
+                n_sel = int(args[0]) if args else 1
+                owner_uid = owner.uid if owner else (trig.owner_uid if trig else None)
+                matching_uids = self._eval_target_ast(act.get("target"), owner_uid=owner_uid)
+                cands_h: List[CardInstance] = []
+                for zlist in (self.hand, self.draw_pile, self.discard_pile, self.exhaust_pile):
+                    for c in zlist:
+                        if c.uid in matching_uids and c is not self.in_play_card:
+                            cands_h.append(c)
+                cands_h.sort(key=self._rank_card_for_hold, reverse=True)
+                if cname == "holdSelectedUpto":
+                    cands_h = [c for c in cands_h if self._rank_card_for_hold(c)[0] >= 0]
+                picked_h = cands_h[: max(0, n_sel)]
+                # On 2-card hold (#753 本領発揮), hold #787 second so #787's cardMovedToHeld buffs BOTH cards!
+                if len(picked_h) == 2 and picked_h[0].cfg.base_id == 787 and picked_h[1].cfg.base_id != 787:
+                    picked_h = [picked_h[1], picked_h[0]]
+                for c in picked_h:
+                    self._hold_instance(c)
+            elif cname == "holdRandom":
+                n_sel = int(args[0]) if args else 1
+                owner_uid = owner.uid if owner else (trig.owner_uid if trig else None)
+                matching_uids = self._eval_target_ast(act.get("target"), owner_uid=owner_uid)
+                cands_hr: List[CardInstance] = []
+                for zlist in (self.hand, self.draw_pile, self.discard_pile, self.exhaust_pile):
+                    for c in zlist:
+                        if c.uid in matching_uids and c is not self.in_play_card:
+                            cands_hr.append(c)
+                for _ in range(max(0, n_sel)):
+                    if not cands_hr:
+                        break
+                    pick_idx = self.rng.randrange(len(cands_hr))
+                    self._hold_instance(cands_hr.pop(pick_idx))
+            elif cname == "moveHeldCardsToHand":
+                self._move_held_cards_to_hand()
             elif cname == "drawCard":
                 n_draw = int(args[0]) if args else 1
                 self.draw_cards(n_draw)
@@ -6549,6 +7100,43 @@ class HeadlessBattleSimulator:
                         self._use_card(chosen, using_free=True)
                     finally:
                         self._free_card_uses -= 1
+            elif cname in ("useAllFree", "useAllCardsFree"):
+                owner_uid = owner.uid if owner else (trig.owner_uid if trig else None)
+                matching_uids = self._eval_target_ast(act.get("target"), owner_uid=owner_uid)
+                to_play: List[Tuple[List[CardInstance], CardInstance]] = []
+                for zlist in (self.held_pile, self.hand, self.draw_pile, self.discard_pile, self.exhaust_pile):
+                    for c in list(zlist):
+                        if c.uid in matching_uids and c is not self.in_play_card:
+                            to_play.append((zlist, c))
+                for zlist, chosen in to_play:
+                    if chosen in zlist:
+                        self._remove_from_zone(zlist, chosen)
+                    self._free_card_uses += 1
+                    try:
+                        self._use_card(chosen, using_free=True)
+                    finally:
+                        self._free_card_uses -= 1
+            elif cname in ("useSelected", "useSelectedCard"):
+                n_sel = int(args[0]) if args else 1
+                owner_uid = owner.uid if owner else (trig.owner_uid if trig else None)
+                matching_uids = self._eval_target_ast(act.get("target"), owner_uid=owner_uid)
+                for _ in range(max(0, n_sel)):
+                    cands_us: List[Tuple[List[CardInstance], CardInstance]] = []
+                    for zlist in (self.hand, self.held_pile, self.draw_pile, self.discard_pile):
+                        for c in zlist:
+                            if (
+                                c.uid in matching_uids
+                                and c is not self.in_play_card
+                                and self.can_play_card_ignoring_uses(c)
+                            ):
+                                cands_us.append((zlist, c))
+                    if not cands_us:
+                        break
+                    cands_us.sort(key=lambda item: self._rank_card_for_hold(item[1]), reverse=True)
+                    zlist, chosen = cands_us[0]
+                    matching_uids.discard(chosen.uid)
+                    self._remove_from_zone(zlist, chosen)
+                    self._use_card(chosen, using_free=False, consume_card_use=False)
             return
 
         elif atype == "identifier":
@@ -6573,6 +7161,11 @@ class HeadlessBattleSimulator:
                 self._add_random_upgraded_card_to_hand(rarities=("R", "SR", "SSR"))
             elif name == "addRandomUpgradedSSRCardToHand":
                 self._add_random_upgraded_card_to_hand(rarities=("SSR",))
+            elif name in ("holdThisCard", "holdThis"):
+                if owner is not None and owner.uid > 0:
+                    self._hold_instance(owner)
+            elif name == "moveHeldCardsToHand":
+                self._move_held_cards_to_hand()
 
     def _add_random_upgraded_card_to_hand(self, *, rarities: Tuple[str, ...]) -> None:
         if len(self.hand) >= self.MAX_HAND_SIZE:
@@ -6654,6 +7247,29 @@ class HeadlessBattleSimulator:
                 a0 = args[0]
                 want = int(a0.get("value") if a0.get("type") == "number" else a0.get("name", 0))
                 return {uid for uid in all_uids if uid in active and active[uid].cfg.card_id == want}
+            if cname == "effect" and args:
+                a0 = args[0]
+                eff_nm = str((a0.get("name") or a0.get("value") or "") if isinstance(a0, dict) else a0)
+                return {uid for uid in all_uids if uid in active and eff_nm in active[uid].cfg._effect_names}
+            if cname == "selectUpto" and args:
+                pool = self._eval_target_ast(node.get("target"), snap=snap, owner_uid=owner_uid)
+                k = max(0, int(self._eval_expr(args[0], snap=snap)))
+                if k <= 0 or not pool:
+                    return set()
+                pool_insts = [active[uid] for uid in pool if uid in active]
+                # Prefer non-trouble, non-`stamina-=` (so #935 g.staminaCost-=5 costs 0 extra HP), high-ceiling scorers
+                def _sel_key(inst: CardInstance) -> Tuple[Any, ...]:
+                    c = inst.cfg
+                    is_non_stamina = 1 if (c._static_cost is None or c._static_cost[0] != "stamina") else 0
+                    hr = self._rank_card_for_hold(inst)
+                    return (
+                        1 if hr[0] >= 0 else 0,
+                        is_non_stamina,
+                        hr,
+                    )
+                pool_insts.sort(key=_sel_key, reverse=True)
+                chosen_insts = [inst for inst in pool_insts if self._rank_card_for_hold(inst)[0] >= 0][:k]
+                return {inst.uid for inst in chosen_insts}
             return set()
 
         if ntype in ("identifier", "number"):
@@ -6672,7 +7288,7 @@ class HeadlessBattleSimulator:
                     "deck": self.draw_pile,
                     "discarded": self.discard_pile,
                     "removed": self.exhaust_pile,
-                    "held": [],
+                    "held": self.held_pile,
                 }
                 return {c.uid for c in zone_map[target]}
             if target == "all":
@@ -6693,6 +7309,17 @@ class HeadlessBattleSimulator:
                 }
             if target in ("T", "N", "R", "SR", "SSR", "L"):
                 return {uid for uid in all_uids if uid in active and active[uid].cfg.rarity == target}
+            if target in (
+                "strength",
+                "preservation",
+                "fullPowerCharge",
+                "enthusiasm",
+                "goodImpressionTurns",
+                "motivation",
+                "goodConditionTurns",
+                "concentration",
+            ):
+                return {uid for uid in all_uids if uid in active and target in active[uid].cfg._effect_names}
             if target.isdigit():
                 want = int(target)
                 return {uid for uid in all_uids if uid in active and active[uid].cfg.base_id == want}
@@ -6764,6 +7391,26 @@ class HeadlessBattleSimulator:
                     return 1.0 if snap.is_direct_effect else 0.0
                 if name == "effectCounter":
                     return float(snap.card_effect_counters.get(self._trig_counter_key(trig), 0) if trig is not None else 0)
+                if name == "isPreservation":
+                    return 1.0 if snap.stance in ("preservation", "preservation2", "leisure") else 0.0
+                if name == "isStrength":
+                    return 1.0 if snap.stance in ("strength", "strength2") else 0.0
+                if name == "isFullPower":
+                    return 1.0 if snap.stance == "fullPower" else 0.0
+                if name == "enthusiasm":
+                    return float(snap.enthusiasm)
+                if name == "cumulativeFullPowerCharge":
+                    return float(snap.cumulative_full_power_charge)
+                if name == "strengthTimes":
+                    return float(snap.strength_times)
+                if name == "preservationTimes":
+                    return float(snap.preservation_times)
+                if name == "fullPowerTimes":
+                    return float(snap.full_power_times)
+                if name == "stanceChangedTimes":
+                    return float(snap.strength_times + snap.preservation_times + snap.full_power_times)
+                if name == "stanceChangedByDirectEffectTimes":
+                    return float(snap.stance_changed_by_direct_effect_times)
             else:
                 if name in self.buffs:
                     return float(self.buffs.get(name, 0) or 0)
@@ -6813,6 +7460,26 @@ class HeadlessBattleSimulator:
                     return 1.0 if self._current_change_is_direct else 0.0
                 if name == "effectCounter":
                     return float(self.card_effect_counters.get(self._trig_counter_key(trig), 0) if trig is not None else 0)
+                if name == "isPreservation":
+                    return 1.0 if self.stance in ("preservation", "preservation2", "leisure") else 0.0
+                if name == "isStrength":
+                    return 1.0 if self.stance in ("strength", "strength2") else 0.0
+                if name == "isFullPower":
+                    return 1.0 if self.stance == "fullPower" else 0.0
+                if name == "enthusiasm":
+                    return float(self.enthusiasm)
+                if name == "cumulativeFullPowerCharge":
+                    return float(self.cumulative_full_power_charge)
+                if name == "strengthTimes":
+                    return float(self.strength_times)
+                if name == "preservationTimes":
+                    return float(self.preservation_times)
+                if name == "fullPowerTimes":
+                    return float(self.full_power_times)
+                if name == "stanceChangedTimes":
+                    return float(self.strength_times + self.preservation_times + self.full_power_times)
+                if name == "stanceChangedByDirectEffectTimes":
+                    return float(self.stance_changed_by_direct_effect_times)
 
             if name == "maxStamina":
                 return float(self.max_stamina)
@@ -6892,10 +7559,15 @@ class HeadlessBattleSimulator:
             return snap.parent_phase
         if name == "cardSourceType":
             return snap.card_source_type
+        if name == "stance":
+            return snap.stance
+        if name == "prevStance":
+            return snap.prev_stance
         if (
             name in ("T", "N", "R", "SR", "SSR", "L", "active", "mental", "trouble", "drink")
             or name in KNOWN_PHASE_NAMES
             or name in KNOWN_SOURCE_TYPES
+            or name in KNOWN_STANCE_NAMES
         ):
             return name
         return None
@@ -6985,6 +7657,7 @@ class HeadlessBattleSimulator:
                 "draw": len(self.draw_pile),
                 "discard": len(self.discard_pile),
                 "exhaust": len(self.exhaust_pile),
+                "held": len(self.held_pile),
             },
             p_item_activations={it.name: self.p_item_trigger_counts[it.item_id] for it in self.config.p_items},
             memory_triggers=list(self.memory_triggers_log),
@@ -7024,6 +7697,29 @@ class HeadlessBattleSimulator:
         cloned.extra_turns_granted = self.extra_turns_granted
         cloned.score = self.score
         cloned.buffs = dict(self.buffs)
+        cloned._is_anomaly_plan = self._is_anomaly_plan
+        cloned.cumulative_full_power_charge = self.cumulative_full_power_charge
+        cloned.stance = self.stance
+        cloned.prev_stance = self.prev_stance
+        cloned._just_released_full_power = self._just_released_full_power
+        cloned.strength_times = self.strength_times
+        cloned.preservation_times = self.preservation_times
+        cloned.full_power_times = self.full_power_times
+        cloned.stance_changed_by_direct_effect_times = self.stance_changed_by_direct_effect_times
+        cloned.enthusiasm = self.enthusiasm
+        cloned.enthusiasm_multiplier = self.enthusiasm_multiplier
+        cloned.enthusiasm_extension_turns = self.enthusiasm_extension_turns
+        cloned.perm_enthusiasm_bonus = self.perm_enthusiasm_bonus
+        cloned.timed_enthusiasm_bonus = list(self.timed_enthusiasm_bonus)
+        cloned.perm_enthusiasm_buff = self.perm_enthusiasm_buff
+        cloned.timed_enthusiasm_buff = list(self.timed_enthusiasm_buff)
+        cloned.perm_fp_charge_buff = self.perm_fp_charge_buff
+        cloned.timed_fp_charge_buff = list(self.timed_fp_charge_buff)
+        cloned.perm_fp_effect_buff = self.perm_fp_effect_buff
+        cloned.timed_fp_effect_buff = list(self.timed_fp_effect_buff)
+        cloned.perm_strength_effect_buff = self.perm_strength_effect_buff
+        cloned.timed_strength_effect_buff = list(self.timed_strength_effect_buff)
+        cloned._this_card_held = self._this_card_held
         cloned.perm_gi_effect_buff = self.perm_gi_effect_buff
         cloned.perm_score_buff = self.perm_score_buff
         cloned.concentration_multiplier = self.concentration_multiplier
@@ -7104,6 +7800,11 @@ class HeadlessBattleSimulator:
         cloned.pinned_top_deck_count = self.pinned_top_deck_count
         cloned.discard_pile = [cloned_instances[c.uid] for c in self.discard_pile]
         cloned.exhaust_pile = [cloned_instances[c.uid] for c in self.exhaust_pile]
+        cloned.held_pile = [cloned_instances[c.uid] for c in self.held_pile]
+        cloned._deferred_in_play_growth = [
+            (cloned_instances.get(g_inst.uid, g_inst), g_lhs, g_op, g_val)
+            for g_inst, g_lhs, g_op, g_val in self._deferred_in_play_growth
+        ]
         cloned.in_play_card = _map_inst(self.in_play_card)
         cloned.used_card = _map_inst(self.used_card)
         cloned.last_used_card = _map_inst(self.last_used_card)
@@ -7118,6 +7819,7 @@ class HeadlessBattleSimulator:
                 conditions=tr.conditions,
                 actions=tr.actions,
                 effects=tr.effects,
+                targets=tr.targets,
                 limit=tr.limit,
                 ttl=tr.ttl,
                 delay=tr.delay,

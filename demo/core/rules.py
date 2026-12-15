@@ -1384,6 +1384,7 @@ def inspect_card_cost_and_conditions(
     dsl_actions = (card.get("dsl_actions") or "").strip()
     dsl_effects = (card.get("dsl_effects") or "").strip()
 
+    cur_stance = str(stance or buffs.get("stance") or "none")
     context: Dict[str, Any] = {
         "stamina": stamina,
         "maxStamina": max_stamina,
@@ -1393,18 +1394,32 @@ def inspect_card_cost_and_conditions(
         "turnsElapsed": max(0, turn - 1),
         "turnsRemaining": turns_remaining,
         "removedCards": removed_count,
-        "stance": stance or buffs.get("stance", "none"),
-        "isFullPower": stance == "fullPower" or bool(buffs.get("isFullPower")),
-        "isPreservation": stance in ("preservation", "preservation2") or bool(buffs.get("isPreservation")),
-        "isStrength": stance in ("strength", "strength2") or bool(buffs.get("isStrength")),
+        "stance": cur_stance,
+        "isFullPower": cur_stance == "fullPower" or bool(buffs.get("isFullPower")),
+        "isPreservation": cur_stance in ("preservation", "preservation2", "leisure") or bool(buffs.get("isPreservation")),
+        "isStrength": cur_stance in ("strength", "strength2") or bool(buffs.get("isStrength")),
     }
     context.update(buffs)
+
+    stance_cost_mult = (
+        2.0
+        if cur_stance in ("strength", "strength2")
+        else 0.5
+        if cur_stance == "preservation"
+        else 0.25
+        if cur_stance == "preservation2"
+        else 0.0
+        if cur_stance == "leisure"
+        else 1.0
+    )
+    is_anomaly_card = str(card.get("plan") or "").strip().lower() == "anomaly"
 
     cost_type = "free"
     raw_cost = 0
     effective_cost = 0
     shield_cost = 0
     actual_hp_cost = 0
+    gate_hp_cost = 0
     buff_cost_fail = ""
 
     if dsl_cost:
@@ -1413,34 +1428,37 @@ def inspect_card_cost_and_conditions(
             var = cost_match.group(1)
             raw_cost = int(cost_match.group(2))
             if var == "cost":
+                base_float = float(raw_cost) * stance_cost_mult
+                if buffs.get("halfCostTurns", 0) > 0:
+                    base_float *= 0.5
+                if buffs.get("doubleCostTurns", 0) > 0:
+                    base_float *= 2.0
+                unnullified_cost = max(
+                    0,
+                    ceil_int(base_float)
+                    - int(buffs.get("costReduction", 0) or 0)
+                    + int(buffs.get("costIncrease", 0) or 0),
+                )
                 if buffs.get("nullifyCostCards", 0) > 0:
                     effective_cost = 0
                 else:
-                    if buffs.get("halfCostTurns", 0) > 0:
-                        effective_cost = ceil_int(raw_cost / 2.0)
-                    elif buffs.get("doubleCostTurns", 0) > 0:
-                        effective_cost = raw_cost * 2
-                    else:
-                        effective_cost = raw_cost
-                    effective_cost = max(
-                        0,
-                        effective_cost
-                        - int(buffs.get("costReduction", 0) or 0)
-                        + int(buffs.get("costIncrease", 0) or 0),
-                    )
+                    effective_cost = unnullified_cost
                 cost_type = "free" if raw_cost == 0 else "green"
                 shield_cost = min(max(0, genki), effective_cost)
                 actual_hp_cost = max(0, effective_cost - max(0, genki))
+                gate_hp_cost = max(0, unnullified_cost - max(0, genki)) if is_anomaly_card else actual_hp_cost
             elif var == "stamina":
                 cost_type = "red"
+                base_float = float(raw_cost) * stance_cost_mult
                 effective_cost = max(
                     0,
-                    raw_cost
+                    ceil_int(base_float)
                     - int(buffs.get("costReduction", 0) or 0)
                     + int(buffs.get("costIncrease", 0) or 0),
                 )
                 shield_cost = 0
                 actual_hp_cost = effective_cost
+                gate_hp_cost = effective_cost
             else:
                 cost_type = "buff"
                 effective_cost = raw_cost * 2 if buffs.get("doubleBuffCostTurns", 0) > 0 else raw_cost
@@ -1454,10 +1472,16 @@ def inspect_card_cost_and_conditions(
         fixed_loss = int(m_fixed.group(1))
         if fixed_loss > 0:
             actual_hp_cost += fixed_loss
+            gate_hp_cost += fixed_loss
             if cost_type == "free":
                 cost_type = "red"
                 raw_cost = fixed_loss
                 effective_cost = fixed_loss
+
+    # Anomaly strength2 (+1 fixed HP on any skill card after cardUsed, unaffected by nullifyCostCards;
+    # not a pre-play cost gate so 1 HP can still play a 0-cost card and drop to 0 HP).
+    if cur_stance == "strength2":
+        actual_hp_cost += 1
 
     condition_desc = format_card_conditions_zh(
         dsl_cond,
@@ -1478,12 +1502,12 @@ def inspect_card_cost_and_conditions(
     elif buff_cost_fail:
         playable = False
         reason = buff_cost_fail
-    elif stamina <= actual_hp_cost:
+    elif stamina <= gate_hp_cost:
         playable = False
         if cost_type == "red":
-            reason = f"体力不足(🔴红血直扣{actual_hp_cost}无视护盾,当前体力{stamina})"
+            reason = f"体力不足(🔴红血直扣{gate_hp_cost}无视护盾,当前体力{stamina})"
         else:
-            reason = f"体力不足(需扣血{actual_hp_cost},当前体力{stamina})"
+            reason = f"体力不足(需扣血{gate_hp_cost},当前体力{stamina})"
     elif dsl_cond:
         for sub_c in [c.strip() for c in dsl_cond.split(";") if c.strip()]:
             is_satisfied, fail_reason = evaluate_single_condition(sub_c, context)

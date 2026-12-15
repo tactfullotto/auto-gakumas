@@ -126,6 +126,17 @@ _CORE_KEEP_CARD_IDS = frozenset({
     506, 507, 532, 533, 534, 535, 564, 565, 568, 569, 570, 571, 572, 573, 578, 579,
     600, 601, 602, 603, 606, 607, 630, 631,
     757, 758, 765, 766, 831, 832, 833, 867, 868, 887, 888,
+    # Anomaly signature cards (all 93 across 41 P-idols, incl. Legends #829/#834/#836/#838/#935)
+    446, 447, 448, 449, 450, 451, 466, 467, 476, 477, 480, 481, 486, 487, 492, 493, 494, 495,
+    504, 505, 510, 511, 514, 515, 522, 523, 526, 527, 538, 539, 540, 541, 542, 543, 544, 545,
+    560, 561, 576, 577, 582, 583, 604, 605, 612, 613, 628, 629, 634, 635, 638, 639,
+    735, 736, 767, 768, 793, 794, 797, 798, 803, 804, 827, 828, 829, 834, 836, 838, 839, 840,
+    847, 848, 849, 850, 851, 852, 857, 858, 877, 878, 881, 882, 911, 912, 913, 914, 915, 916, 917, 918, 931, 932, 935,
+    # Core Anomaly Full-Power & Engine Legends/SSRs/SRs
+    721, 727, 787, 788,
+    388, 389, 414, 415, 424, 425, 428, 429, 434, 435, 438, 439, 440, 441, 444, 445,
+    546, 547, 550, 551, 552, 553, 590, 591, 594, 595, 702, 703, 716, 717, 718, 719,
+    753, 754, 779, 780, 841, 842, 879, 880, 905, 906,
 })
 _CORE_KEEP_BASE_IDS = frozenset({
     272, 360, 464, 500, 614, 632, 729,
@@ -142,6 +153,12 @@ _CORE_KEEP_BASE_IDS = frozenset({
     314, 320, 322, 324, 334, 336, 344, 348, 354, 356,
     458, 472, 482, 484, 490, 506, 532, 534, 564, 568, 570, 572, 578, 600, 602, 606, 630,
     757, 765, 831, 832, 867, 887,
+    # Anomaly signature & Full-Power core base IDs
+    446, 448, 450, 466, 476, 480, 486, 492, 494, 504, 510, 514, 522, 526, 538, 540, 542, 544,
+    560, 576, 582, 604, 612, 628, 634, 638, 735, 767, 793, 797, 803, 827, 829, 834, 836, 838, 839,
+    847, 849, 851, 857, 877, 881, 911, 913, 915, 917, 931, 935,
+    721, 727, 787, 788,
+    388, 414, 424, 428, 434, 438, 440, 444, 546, 550, 552, 590, 594, 702, 716, 718, 753, 779, 841, 879, 905,
 })
 _ELITE_LOGIC_ACTIVE_BASE_IDS = frozenset({
     729, 921, 809, 845, 873, 741, 777, 304, 781, 584, 743, 771,
@@ -955,8 +972,13 @@ class LocalHybridDecisionAgent:
             return 2_500 if for_removal else -6_000
 
         # Avoid picking `成長痛` (#714/#715) and unlimited in-battle `眠気`-generating cards
+        # (Exempt Anomaly power staples #718/#719 リスキーチャンス, #702/#703 オーバードライブ, #716/#717 フルスロットル)
+        is_anomaly_nemuki_exempt = (plan.lower() == "anomaly") and (
+            base_id in (718, 702, 716)
+            or any(nm in f"{cname} {title}" for nm in ("リスキーチャンス", "オーバードライブ", "フルスロットル"))
+        )
         is_seichoutsu = (card_id in (714, 715)) or ("成長痛" in cname) or ("成長痛" in title)
-        generates_nemuki = (
+        generates_nemuki = (not is_anomaly_nemuki_exempt) and (
             ("addcardtodeck(23" in dsl)
             or ("addcardtotopofdeck(23" in dsl)
             or ("眠気を山札" in text_l)
@@ -1067,6 +1089,36 @@ class LocalHybridDecisionAgent:
         top_level_dsl = strip_phased_dsl_blocks(str(row.get("dsl_actions") or "")).lower() if row is not None else ""
         if "doublecardeffectcards+=" in top_level_dsl:
             score += 1_600
+
+        # Anomaly Full-Power & Preservation (Misuzu) archetype drafting bonuses / anti-synergy guards
+        if plan.lower() == "anomaly" and target_effect in ("fullPower", "fullPowerPoint", "fullPowerCharge", "preservation"):
+            m_fpc = re.findall(r"fullpowercharge\s*\+=\s*(\d+)", dsl)
+            max_fpc_gain = max((int(x) for x in m_fpc), default=0)
+            if (
+                max_fpc_gain >= 4
+                or "setfullpowerchargebuff" in dsl
+                or "setfullpowereffectbuff" in dsl
+            ):
+                score += 900 if ("setfullpowerchargebuff" in dsl or "setfullpowereffectbuff" in dsl) else 650
+            if (
+                base_id in (753, 779, 550, 787, 440, 444, 424, 434, 428, 718, 526, 728, 727)
+                or "holdselected" in dsl
+                or "holdthiscard" in dsl
+                or "cumulativefullpowercharge" in dsl
+                or (ctype == "active" and "isfullpower" in dsl and dsl.count("score+=") >= 2)
+            ):
+                score += 1_500 if base_id in (787, 753, 728, 727, 779, 718) else 850
+            if base_id in (546, 590, 486, 414, 552, 594) or (
+                "setstance(preservation" in dsl
+                and ("cardusesremaining+=" in dsl or "fullpowercharge+=" in dsl)
+            ):
+                score += 450
+            if (p_idol_id in (91, 93) or target_effect == "preservation") and (
+                "setstance(leisure" in dsl or "setstance(preservation" in dsl
+            ):
+                score += 650
+            if "stance==strength2" in dsl_cond.replace(" ", "") or "強気2段階目の場合" in text_l:
+                score -= 1_400
 
         deck_count = 0
         family_in_deck = False
@@ -1821,7 +1873,19 @@ class LocalHybridDecisionAgent:
 
         score = 100
         # Top-tier action-economy & retrigger drinks
-        if (drink_id == 25) or ("特製ハツボシエキス" in text_l) or ("再発動" in text_l):
+        is_anomaly_plan_dr = str(plan or "").strip().lower() == "anomaly"
+        is_fp_or_pres_eff = target_effect in ("fullPower", "fullPowerPoint", "fullPowerCharge", "preservation")
+        if is_anomaly_plan_dr and ((drink_id == 28) or ("初星湯" in text_l) or ("turnsremaining+=" in dsl)):
+            score += 2150
+        elif is_anomaly_plan_dr and ((drink_id == 27) or ("厳選初星チャイ" in text_l)):
+            score += -400 if target_effect == "strength" else 1250
+        elif is_anomaly_plan_dr and ((drink_id == 26) or ("初星スーパーソーダ" in text_l)):
+            score += 1100 if target_effect == "strength" else 450
+        elif is_anomaly_plan_dr and ((drink_id == 17) or ("ほっと緑茶" in text_l)):
+            score += 950 if is_fp_or_pres_eff else 550
+        elif is_anomaly_plan_dr and ((drink_id == 8) or ("ほうじ茶" in text_l)):
+            score += 650 if is_fp_or_pres_eff else 400
+        elif (drink_id == 25) or ("特製ハツボシエキス" in text_l) or ("再発動" in text_l):
             score += 1350
         elif (drink_id in (18, 23)) or ("ホエイプロテイン" in text_l) or ("パワフル漢方" in text_l) or ("使用数追加" in text_l) or ("cardusesremaining" in text_l):
             score += 1200
@@ -1888,8 +1952,10 @@ class LocalHybridDecisionAgent:
         guide: Optional[PIdolGuide],
         plan: str,
         p_idol_id: Optional[int],
+        move_target: str = "hand",
+        move_source: str = "deck_or_discard",
     ) -> int:
-        """Score a candidate in #22 初星黒酢 move-to-hand modal: #814 -> #162 -> #776 -> #812, strictly avoid trouble."""
+        """Score a candidate in #22 move-to-hand or Anomaly 保留へ移動 modal (1-2 cards), strictly avoiding trouble."""
         cid_i = int(card_id or 0)
         row = self.db.get_card_by_id(cid_i) if cid_i > 0 else None
         cname = str(row.get("name") or "") if row else ""
@@ -1985,6 +2051,48 @@ class LocalHybridDecisionAgent:
         elif is_logic_plan:
             if (base_id == 777 or "びしっとキメ顔" in text_all) and rem_turns <= 5:
                 return 18_000
+        elif plan_l == "anomaly" or move_target == "held" or "保留" in text_all:
+            # Anomaly mid-battle `保留へ移動` / tutor modal priority
+            cur_stance = str(
+                getattr(obs, "stance", None)
+                or (getattr(sim, "stance", None) if same_battle_sim else None)
+                or "none"
+            )
+            in_full_power = cur_stance == "fullPower"
+            if base_id == 787 or "グランドフィナーレ" in text_all:
+                return 24_000
+            if base_id in (838, 466, 406, 604, 797, 911, 550, 779, 438, 388, 849, 434, 428):
+                return 21_500 if base_id in (838, 779, 550, 604, 466) else 19_000
+            if row:
+                rarity_a = str(row.get("rarity") or "").upper()
+                dsl_a_l = str(row.get("dsl_actions") or "").lower()
+                if move_source == "hand":
+                    # When stashing a card from Hand -> Held (#688/#416/#700):
+                    # Avoid stashing immediate +1 card-use setup cards we want to play right now,
+                    # and prefer stashing Full-Power payoff / burst actives when not yet in Full Power.
+                    if "cardusesremaining+=" in dsl_a_l and "isfullpower" not in dsl_a_l and not in_full_power:
+                        return 2_000
+                    if ctype == "active" and (
+                        "isfullpower" in dsl_a_l
+                        or "cumulativefullpowercharge" in dsl_a_l
+                        or dsl_a_l.count("score+=") >= 2
+                    ):
+                        return 19_500 if not in_full_power else 14_000
+                    if rarity_a == "N":
+                        return -1_500
+                else:
+                    if rarity_a == "N":
+                        return -1_500
+                    if ctype == "active" and (
+                        "isfullpower" in dsl_a_l
+                        or "cumulativefullpowercharge" in dsl_a_l
+                        or dsl_a_l.count("score+=") >= 2
+                    ):
+                        return 18_500
+                if p_idol_id in (91, 93) and (
+                    "setstance(preservation" in dsl_a_l or "setstance(leisure" in dsl_a_l
+                ):
+                    return 16_000
         base_s = self._score_skill_card(
             card_id=cid_i if cid_i > 0 else None,
             title=title,
@@ -2126,10 +2234,18 @@ class LocalHybridDecisionAgent:
                 if unvisited_tiles:
                     def _cust_tile_rank(a: LegalAction) -> int:
                         nm = str((a.payload or {}).get("customize_tile_key") or (a.payload or {}).get("name") or "")
+                        if any(k in nm for k in ("制限削除", "制限")):
+                            return 110
                         if any(k in nm for k in ("使用数", "回数", "ターン")):
                             return 100
+                        if "保留" in nm:
+                            return 95
                         if any(k in nm for k in ("条件変更", "条件", "コスト", "消費")):
                             return 90
+                        if any(k in nm for k in ("全力値", "熱意", "温存+", "温存＋", "強気+", "強気＋")):
+                            return 88
+                        if "成長" in nm:
+                            return 85
                         if any(k in nm for k in ("好印象", "好調", "集中", "全力")):
                             return 85 if "+" in nm or "＋" in nm else 80
                         if any(k in nm for k in ("パラメータ", "スコア", "持続", "ドロー", "引く")):
@@ -2277,6 +2393,211 @@ class LocalHybridDecisionAgent:
         is_change_pickup = (not is_removal) and (not is_drink_flow) and (
             ("チェンジで獲得" in raw_txt) or (claim_name_peek == "次へ")
         )
+
+        # Unified 2-tap multi-select handler for Anomaly `◆保留へ移動` (e.g. #753/#754 本領発揮(+), 0/2 -> 1/2 -> 2/2):
+        # 1st tap on an uncommitted card only focuses/previews ('再タップで選択'); 2nd tap commits it (①/②).
+        multi_meta_src = (
+            (claim_act.payload or {})
+            if (
+                claim_act is not None
+                and claim_name_peek == "移動する"
+                and int((claim_act.payload or {}).get("max_select_count") or 1) >= 2
+            )
+            else next(
+                (
+                    (p.payload or {})
+                    for p in preview_acts
+                    if int((p.payload or {}).get("max_select_count") or 1) >= 2
+                ),
+                None,
+            )
+        )
+        if multi_meta_src is not None and preview_acts:
+            m_max_sel = max(2, int(multi_meta_src.get("max_select_count") or 2))
+            m_target = str(multi_meta_src.get("move_target") or "held")
+            m_source = str(multi_meta_src.get("move_source") or "deck_or_discard")
+            m_committed = [
+                int(s)
+                for s in (
+                    multi_meta_src.get("committed_slots")
+                    if multi_meta_src.get("committed_slots") is not None
+                    else (multi_meta_src.get("selected_slots") or ())
+                )
+            ]
+            m_focused_raw = multi_meta_src.get("focused_slot")
+            m_focused = int(m_focused_raw) if m_focused_raw is not None else None
+            m_sel_cnt = int(
+                multi_meta_src.get("selected_count")
+                if multi_meta_src.get("selected_count") is not None
+                else len(m_committed)
+            )
+            m_pv_cid_raw = multi_meta_src.get("preview_card_id") or (
+                (claim_act.payload or {}).get("card_id") if claim_act is not None else None
+            )
+            m_pv_cid = int(m_pv_cid_raw) if m_pv_cid_raw else None
+            m_pv_name = str(
+                multi_meta_src.get("preview_card_name")
+                or ((claim_act.payload or {}).get("title") if claim_act is not None else "")
+                or ""
+            )
+            m_pv_eff = str(
+                multi_meta_src.get("preview_effect")
+                or (claim_act.description if claim_act is not None else "")
+                or ""
+            )
+            preview_by_slot_m = {
+                s: p
+                for p in preview_acts
+                if (s := self._extract_reward_slot_idx(p)) is not None
+            }
+            # Record currently previewed slot score (even at 0/2 before claim_act activates!)
+            shown_slot_m = (
+                m_focused
+                if m_focused is not None
+                else (int(self._last_clicked_grid_slot) if self._last_clicked_grid_slot is not None else None)
+            )
+            if shown_slot_m is not None and (m_pv_cid is not None or m_pv_name):
+                m_sc = self._score_battle_tutor_card(
+                    card_id=m_pv_cid,
+                    title=m_pv_name,
+                    desc=m_pv_eff,
+                    obs=obs,
+                    target_effect=target_eff,
+                    guide=guide,
+                    plan=plan,
+                    p_idol_id=resolved_pid,
+                    move_target=m_target,
+                    move_source=m_source,
+                )
+                self._reward_seen_slots[shown_slot_m] = (m_sc, m_pv_cid, m_pv_name)
+
+            # If resumed directly onto an already-full (e.g. 2/2) committed modal with no prior scan, confirm cleanly
+            if (
+                claim_act is not None
+                and claim_name_peek == "移動する"
+                and m_sel_cnt >= m_max_sel
+                and len(self._reward_seen_slots) <= 1
+                and self._last_clicked_grid_slot is None
+            ):
+                if m_pv_cid and hasattr(self.battle_planner, "notify_cards_moved"):
+                    self.battle_planner.notify_cards_moved([m_pv_cid], destination=m_target, source=m_source)
+                self._clear_reward_scan_state()
+                return DecisionResult(
+                    choice_id=claim_act.choice_id,
+                    reason=f"LocalAgent(multi-hold): Confirming pre-committed {m_sel_cnt}/{m_max_sel} cards -> {claim_act.description}",
+                    source="local_hybrid",
+                )
+
+            # Phase 1: Free 1-tap scanning (1 tap only previews '再タップで選択' without changing 0/2!)
+            high_prio_m = [s for s, v in self._reward_seen_slots.items() if v[0] >= 18_000]
+            scan_cap_m = min(16, len(preview_by_slot_m))
+            unvisited_m = [
+                p
+                for p in preview_acts
+                if (s := self._extract_reward_slot_idx(p)) is not None
+                and s not in self._reward_seen_slots
+                and s not in m_committed
+                and self._reward_slot_attempts.get(s, 0) < 2
+            ]
+            if len(high_prio_m) >= m_max_sel or len(self._reward_seen_slots) >= scan_cap_m:
+                unvisited_m = []
+            if unvisited_m:
+                nxt_m = unvisited_m[0]
+                nslot_m = self._extract_reward_slot_idx(nxt_m)
+                if nslot_m is not None:
+                    self._reward_slot_attempts[nslot_m] = self._reward_slot_attempts.get(nslot_m, 0) + 1
+                    self._last_clicked_grid_slot = nslot_m
+                return DecisionResult(
+                    choice_id=nxt_m.choice_id,
+                    reason=f"LocalAgent(multi-hold): 1-tap scanning unseen slot #{(nslot_m or 0) + 1} (seen={sorted(self._reward_seen_slots)}, comm={m_committed}, cnt={m_sel_cnt}/{m_max_sel})",
+                    source="local_hybrid",
+                )
+
+            # Phase 2: Rank seen non-trouble candidates (1 to max_select_count) and order #787 SECOND when paired
+            valid_ranked_m = sorted(
+                [(s, v) for s, v in self._reward_seen_slots.items() if v[0] > -50_000],
+                key=lambda kv: kv[1][0],
+                reverse=True,
+            )
+            if not valid_ranked_m and self._reward_seen_slots:
+                valid_ranked_m = sorted(list(self._reward_seen_slots.items()), key=lambda kv: kv[1][0], reverse=True)[:1]
+            target_order_m = [s for s, _ in valid_ranked_m[:m_max_sel]]
+
+            def _is_787_m(slot_k: int) -> bool:
+                _sc, _cid, _ttl = self._reward_seen_slots.get(slot_k, (0, None, ""))
+                if _cid and int(_cid) == 787:
+                    return True
+                if _cid:
+                    _r = self.db.get_card_by_id(int(_cid))
+                    if _r and int(_r.get("base_id") or _cid) == 787:
+                        return True
+                return "グランドフィナーレ" in str(_ttl or "")
+
+            if len(target_order_m) == 2 and _is_787_m(target_order_m[0]) and not _is_787_m(target_order_m[1]):
+                target_order_m = [target_order_m[1], target_order_m[0]]
+
+            target_set_m = set(target_order_m)
+            # 2a. Deselect any committed slot outside target_set_m
+            extra_comm = [s for s in m_committed if s not in target_set_m]
+            if extra_comm:
+                ds = extra_comm[0]
+                d_act = preview_by_slot_m.get(ds)
+                if d_act is not None and self._reward_slot_attempts.get(ds, 0) < 6:
+                    self._reward_slot_attempts[ds] = self._reward_slot_attempts.get(ds, 0) + 1
+                    self._last_clicked_grid_slot = ds
+                    return DecisionResult(
+                        choice_id=d_act.choice_id,
+                        reason=f"LocalAgent(multi-hold): Deselecting non-target committed slot #{ds + 1} (target={target_order_m})",
+                        source="local_hybrid",
+                    )
+            # 2b. If #787 was committed first ahead of its partner, deselect #787 once to preserve partner -> #787 order
+            if (
+                len(target_order_m) == 2
+                and _is_787_m(target_order_m[1])
+                and not _is_787_m(target_order_m[0])
+                and (
+                    (m_committed == [target_order_m[1]] and target_order_m[0] not in m_committed)
+                    or m_committed == [target_order_m[1], target_order_m[0]]
+                )
+                and self._reward_slot_attempts.get(target_order_m[1], 0) < 6
+            ):
+                r_act = preview_by_slot_m.get(target_order_m[1])
+                if r_act is not None:
+                    self._reward_slot_attempts[target_order_m[1]] = self._reward_slot_attempts.get(target_order_m[1], 0) + 1
+                    self._last_clicked_grid_slot = target_order_m[1]
+                    return DecisionResult(
+                        choice_id=r_act.choice_id,
+                        reason=f"LocalAgent(multi-hold): Reordering #787 slot #{target_order_m[1] + 1} behind partner #{target_order_m[0] + 1}",
+                        source="local_hybrid",
+                    )
+            # 2c. Focus (1st tap) or Commit (2nd tap on already-focused slot) each missing target in target_order_m
+            for tgt_s in target_order_m:
+                if tgt_s not in m_committed:
+                    t_act = preview_by_slot_m.get(tgt_s)
+                    if t_act is not None and self._reward_slot_attempts.get(tgt_s, 0) < 6:
+                        self._reward_slot_attempts[tgt_s] = self._reward_slot_attempts.get(tgt_s, 0) + 1
+                        self._last_clicked_grid_slot = tgt_s
+                        act_lbl = "Re-tapping to commit" if (m_focused == tgt_s) else "Focusing"
+                        return DecisionResult(
+                            choice_id=t_act.choice_id,
+                            reason=f"LocalAgent(multi-hold): {act_lbl} target slot #{tgt_s + 1} (target={target_order_m}, comm={m_committed})",
+                            source="local_hybrid",
+                        )
+            # 2d. All target slots committed -> sync battle_planner & confirm 移動する!
+            if claim_act is not None and claim_name_peek == "移動する":
+                moved_cids_m = [
+                    int(self._reward_seen_slots[s][1])
+                    for s in target_order_m
+                    if s in self._reward_seen_slots and self._reward_seen_slots[s][1]
+                ]
+                if moved_cids_m and hasattr(self.battle_planner, "notify_cards_moved"):
+                    self.battle_planner.notify_cards_moved(moved_cids_m, destination=m_target, source=m_source)
+                self._clear_reward_scan_state()
+                return DecisionResult(
+                    choice_id=claim_act.choice_id,
+                    reason=f"LocalAgent(multi-hold): Confirming {len(target_order_m)}/{m_max_sel} cards {moved_cids_m} -> {claim_act.description}",
+                    source="local_hybrid",
+                )
         ignore_change_upgrade = bool(is_change_pickup or is_change_swap)
         deck_has_trouble = self._deck_has_trouble_card()
         has_removable_unwanted: Optional[bool] = None
@@ -2807,6 +3128,16 @@ class LocalHybridDecisionAgent:
                     )
                 parsed_cid = int(claim_cid) if claim_cid else None
                 in_chg_pick = is_change_pickup and (claim_name not in ("強化する", "移動する"))
+                claim_payload = claim_act.payload or {}
+                move_target = str(
+                    claim_payload.get("move_target")
+                    or ("held" if ("保留" in str(claim_title or "") or "保留" in str(claim_act.description or "") or "保留" in raw_txt) else "hand")
+                )
+                move_source = str(claim_payload.get("move_source") or "deck_or_discard")
+                max_select_count = max(1, int(claim_payload.get("max_select_count") or 1)) if claim_name == "移動する" else 1
+                selected_slots_live: List[int] = [
+                    int(s) for s in (claim_payload.get("selected_slots") or ())
+                ]
                 if claim_name == "移動する":
                     cur_score = self._score_battle_tutor_card(
                         card_id=parsed_cid,
@@ -2817,6 +3148,8 @@ class LocalHybridDecisionAgent:
                         guide=guide,
                         plan=plan,
                         p_idol_id=resolved_pid,
+                        move_target=move_target,
+                        move_source=move_source,
                     )
                 else:
                     cur_score = self._score_skill_card(
@@ -2832,20 +3165,34 @@ class LocalHybridDecisionAgent:
                         has_removable_unwanted=has_removable_unwanted if in_chg_pick else None,
                         ignore_upgrade=in_chg_pick,
                     )
-                claim_slot = (claim_act.payload or {}).get("slot_idx")
+                claim_slot = claim_payload.get("slot_idx")
                 prev_slots = [s for s in (self._extract_reward_slot_idx(p) for p in preview_acts) if s is not None]
                 is_full_grid_previews = has_grid_previews or (
                     len(prev_slots) >= 4 and set(prev_slots) == set(range(len(prev_slots)))
                 )
-                if claim_slot is not None:
+                if max_select_count >= 2 and self._last_clicked_grid_slot is not None and (
+                    not selected_slots_live or int(self._last_clicked_grid_slot) in selected_slots_live
+                ):
+                    cur_slot = int(self._last_clicked_grid_slot)
+                elif claim_slot is not None:
                     cur_slot = int(claim_slot)
+                elif selected_slots_live:
+                    cur_slot = int(selected_slots_live[-1])
                 elif is_full_grid_previews:
                     cur_slot = int(self._last_clicked_grid_slot) if self._last_clicked_grid_slot is not None else 0
                 else:
                     cur_slot = self._infer_current_reward_slot(preview_acts)
+                if not selected_slots_live and claim_name == "移動する":
+                    selected_slots_live = [cur_slot]
                 self._reward_seen_slots[cur_slot] = (cur_score, parsed_cid, claim_title)
 
-                if claim_name == "移動する" and cur_score >= 18_000:
+                if claim_name == "移動する" and max_select_count == 1 and cur_score >= 18_000:
+                    if parsed_cid and hasattr(self.battle_planner, "notify_cards_moved"):
+                        self.battle_planner.notify_cards_moved(
+                            [parsed_cid],
+                            destination=move_target,
+                            source=move_source,
+                        )
                     self._clear_reward_scan_state()
                     return DecisionResult(
                         choice_id=claim_act.choice_id,
@@ -2998,6 +3345,12 @@ class LocalHybridDecisionAgent:
                         )
                     else:
                         self._pending_change_gain_base_id = None
+                if claim_name == "移動する" and parsed_cid and hasattr(self.battle_planner, "notify_cards_moved"):
+                    self.battle_planner.notify_cards_moved(
+                        [parsed_cid],
+                        destination=move_target,
+                        source=move_source,
+                    )
                 self._clear_reward_scan_state()
                 self._reward_reroll_attempts = 0
                 claim_reason = (
@@ -4130,10 +4483,12 @@ class LocalHybridDecisionAgent:
                         str((a.payload or {}).get("name") or "") == "移動する"
                         or "手札に移動" in str(a.description or "")
                         or "加入手牌" in str(a.description or "")
+                        or "保留" in str(a.description or "")
+                        or str((a.payload or {}).get("move_target") or "") == "held"
                         for a in legal_actions
                     )
                     or (
-                        ("移動" in raw_obs_txt or "手札" in raw_obs_txt)
+                        ("移動" in raw_obs_txt or "手札" in raw_obs_txt or "保留" in raw_obs_txt)
                         and not any(k in raw_obs_txt for k in ("受け取る", "チェンジ", "削除", "強化", "カスタマイズ"))
                     )
                 )

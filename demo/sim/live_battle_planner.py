@@ -66,6 +66,7 @@ from demo.sim.battle_simulator import (
     _make_card_config,
     _make_drink_config,
     generate_stage_turn_schedule,
+    KNOWN_STANCE_NAMES,
 )
 from demo.sim.ismcts import ISMCTSAgent, ISMCTSConfig
 from demo.sim.maskable_ppo import MaskablePPOConfig, MaskablePPOTrainer, PolicyValueNet
@@ -77,8 +78,10 @@ from demo.sim.rust_bridge import (
     train_ppo_with_rust,
 )
 from demo.sim.p_item_dsl import (
+    ANOMALY_DEFAULT_P_ITEM_BY_PID,
     LOGIC_DEFAULT_P_ITEM_BY_PID,
     SENSE_DEFAULT_P_ITEM_BY_PID,
+    build_anomaly_dsl_p_item_configs,
     build_logic_dsl_p_item_configs,
     build_non_pidol_stage_p_item_configs,
     build_sense_dsl_p_item_configs,
@@ -159,8 +162,60 @@ assert not (set(_KNOWN_STAGE_P_ITEMS) & set(_LOGIC_DSL_STAGE_P_ITEMS)), (
     f"Overlapping P-item IDs: {sorted(set(_KNOWN_STAGE_P_ITEMS) & set(_LOGIC_DSL_STAGE_P_ITEMS))}"
 )
 _KNOWN_STAGE_P_ITEMS.update(_LOGIC_DSL_STAGE_P_ITEMS)
+_ANOMALY_DSL_STAGE_P_ITEMS = build_anomaly_dsl_p_item_configs()
+assert not (set(_KNOWN_STAGE_P_ITEMS) & set(_ANOMALY_DSL_STAGE_P_ITEMS)), (
+    f"Overlapping P-item IDs: {sorted(set(_KNOWN_STAGE_P_ITEMS) & set(_ANOMALY_DSL_STAGE_P_ITEMS))}"
+)
+_KNOWN_STAGE_P_ITEMS.update(_ANOMALY_DSL_STAGE_P_ITEMS)
 for _np_id, _np_cfg in build_non_pidol_stage_p_item_configs().items():
     _KNOWN_STAGE_P_ITEMS.setdefault(_np_id, _np_cfg)
+
+_ANOMALY_FULL_POWER_OR_PRES_PIDS: frozenset[int] = frozenset({
+    60, 65, 71, 74, 77, 82, 84, 86, 91, 92, 93, 105, 109, 120, 123, 144, 147, 156, 157, 162,
+})
+_ANOMALY_DSL_FALLBACK_SIGS_BY_PID: Dict[int, Tuple[int, ...]] = {
+    59: (447,),
+    60: (449,),
+    61: (451,),
+    65: (467,),
+    69: (477,),
+    71: (481,),
+    74: (487,),
+    77: (493,),
+    78: (495,),
+    80: (505,),
+    82: (511,),
+    83: (515,),
+    84: (523,),
+    86: (527,),
+    90: (539,),
+    91: (541,),
+    92: (543,),
+    93: (545,),
+    94: (561,),
+    102: (577, 836),
+    105: (583,),
+    109: (605,),
+    112: (613,),
+    116: (629,),
+    119: (635,),
+    120: (639, 838),
+    123: (736, 829),
+    129: (768,),
+    133: (794,),
+    135: (798,),
+    137: (804, 834),
+    143: (828,),
+    144: (840,),
+    147: (848, 935),
+    148: (850, 852),
+    149: (858,),
+    156: (878,),
+    157: (882,),
+    161: (912, 914),
+    162: (916, 918),
+    168: (932,),
+}
 
 _SENSE_DSL_FALLBACK_SIGS_BY_PID: Dict[int, Tuple[int, ...]] = {
     1: (183,),
@@ -414,6 +469,11 @@ def build_p_items_from_loadout(
                 res = [_KNOWN_STAGE_P_ITEMS[_sense_default_item_by_pid[int(p_idol_id)]]]
                 if is_r2:
                     res.append(_KNOWN_STAGE_P_ITEMS[427])
+                return res
+            if p_idol_id is not None and int(p_idol_id) in ANOMALY_DEFAULT_P_ITEM_BY_PID:
+                res = [_KNOWN_STAGE_P_ITEMS[ANOMALY_DEFAULT_P_ITEM_BY_PID[int(p_idol_id)]]]
+                if is_r2:
+                    res.append(_KNOWN_STAGE_P_ITEMS[440])
                 return res
             if p_idol_id is not None and int(p_idol_id) == 125:
                 res = [_KNOWN_STAGE_P_ITEMS[386]]
@@ -742,6 +802,16 @@ def build_live_battle_config(
                 else (159, 137, 129, 299, 23)
             )
             fallback_ids = (*_LOGIC_DSL_FALLBACK_SIGS_BY_PID[_pid_int], *_logic_core)
+        elif p_idol_id is not None and int(p_idol_id) in _ANOMALY_DSL_FALLBACK_SIGS_BY_PID:
+            _pid_int = int(p_idol_id)
+            _anom_core = (
+                (159, 441, 445, 389, 23)
+                if _pid_int in _ANOMALY_FULL_POWER_OR_PRES_PIDS
+                else (159, 547, 591, 451, 23)
+            )
+            fallback_ids = (*_ANOMALY_DSL_FALLBACK_SIGS_BY_PID[_pid_int], *_anom_core)
+        elif plan_l == "anomaly":
+            fallback_ids = (605, 159, 441, 445, 389, 23)
         else:
             fallback_ids = (812, 814, 159, 105, 113, 75, 23) if plan_l == "sense" else (920, 922, 159, 129, 127, 137, 23)
         for fallback_cid in fallback_ids:
@@ -870,8 +940,8 @@ def build_live_battle_config(
     return BattleConfig(
         scenario_id=scenario_id,
         stage_name=stage_name,
-        p_idol_id=int(p_idol_id) if p_idol_id is not None else (139 if plan_l == "sense" else 163),
-        idol_name=eff_idol_name or ("姫崎 莉波" if plan_l == "sense" else "秦谷 美鈴"),
+        p_idol_id=int(p_idol_id) if p_idol_id is not None else (139 if plan_l == "sense" else (109 if plan_l == "anomaly" else 163)),
+        idol_name=eff_idol_name or ("姫崎 莉波" if plan_l == "sense" else ("篠澤 広" if plan_l == "anomaly" else "秦谷 美鈴")),
         plan=plan_l,
         idol_stats=stats,
         initial_stamina=max(1, int(stamina)),
@@ -1374,23 +1444,32 @@ class LiveBattlePlanner:
             return True, keep_cnt
         return True, 0
 
+    @staticmethod
+    def _is_exam2_reservable_drink(drink_id: int, plan: Optional[str] = None) -> bool:
+        did = int(drink_id or 0)
+        if did == 25:
+            return True
+        return str(plan or "").strip().lower() == "anomaly" and did == 28
+
     def _filter_reserved_drink25_list(
         self,
         items: Sequence[Any],
         *,
         reserve_count: int,
         get_id: Callable[[Any], int],
+        plan: Optional[str] = None,
     ) -> List[Any]:
-        """Remove up to `reserve_count` trailing Drink #25 entries so they stay reserved for Exam 2."""
+        """Remove up to `reserve_count` trailing Exam-2-reservable drink entries (#25, or #28 on Anomaly)."""
         out = list(items)
         rem = max(0, int(reserve_count or 0))
         if rem <= 0 or not out:
             return out
+        eff_plan = plan if plan is not None else (self._battle_cfg.plan if self._battle_cfg is not None else "")
         drop_indices: set[int] = set()
         for idx in range(len(out) - 1, -1, -1):
             if rem <= 0:
                 break
-            if self._is_active_retrigger_drink(int(get_id(out[idx]) or 0)):
+            if self._is_exam2_reservable_drink(int(get_id(out[idx]) or 0), eff_plan):
                 drop_indices.add(idx)
                 rem -= 1
         if not drop_indices:
@@ -1398,15 +1477,20 @@ class LiveBattlePlanner:
         return [item for i, item in enumerate(out) if i not in drop_indices]
 
     def _is_drink25_blocked_by_reserve(self, obs: Optional[ScreenObservation] = None) -> bool:
-        """Return True when all remaining Drink #25 bottles are reserved for Exam 2 and must not be drunk."""
+        """Return True when all remaining reservable drinks (#25, or #28 on Anomaly) are reserved for Exam 2."""
         if not self._battle_is_first_exam or self._battle_reserve_drink25_count <= 0:
             return False
+        eff_plan = str(
+            (self._battle_cfg.plan if self._battle_cfg is not None else None)
+            or (obs.plan if obs is not None else "")
+            or ""
+        ).strip().lower()
         if obs is not None and obs.drinks is not None:
             cur_d25 = sum(
                 1
                 for d in obs.drinks
                 if getattr(d, "playable", True)
-                and self._is_active_retrigger_drink(int(getattr(d, "drink_id", 0) or 0))
+                and self._is_exam2_reservable_drink(int(getattr(d, "drink_id", 0) or 0), eff_plan)
                 and not _is_banned_drink(
                     getattr(d, "drink_id", None),
                     getattr(d, "name", ""),
@@ -1416,7 +1500,12 @@ class LiveBattlePlanner:
             )
             return cur_d25 <= self._battle_reserve_drink25_count
         if self._sim is not None:
-            return self._sim.count_active_retrigger_drinks() <= 0
+            usable_res = sum(
+                1
+                for dr in self._sim.available_drinks
+                if self._is_exam2_reservable_drink(dr.drink_id, eff_plan)
+            )
+            return usable_res <= 0
         return True
 
     def close(self) -> None:
@@ -1600,7 +1689,7 @@ class LiveBattlePlanner:
                 drink_ids.append(did)
                 existing_set.add(did)
 
-        pre_d25_cnt = sum(1 for did in drink_ids if self._is_active_retrigger_drink(did))
+        pre_d25_cnt = sum(1 for did in drink_ids if self._is_exam2_reservable_drink(did, plan_l))
         _pre_is_first, pre_d25_reserve = self._resolve_battle_drink25_reserve(
             scenario_id,
             t_week,
@@ -1613,6 +1702,7 @@ class LiveBattlePlanner:
                 drink_ids,
                 reserve_count=pre_d25_reserve,
                 get_id=lambda did: int(did),
+                plan=plan_l,
             )
             logger.info(
                 "Async pretrain reserving %dx Drink #25 for Exam 2 (target=W%d/%dT, held=%d -> usable=%d).",
@@ -1733,10 +1823,20 @@ class LiveBattlePlanner:
             custs_sig,
             p_item_ids,
             (
-                pre_battle_cfg.initial_good_impression,
-                pre_battle_cfg.initial_motivation,
-                pre_battle_cfg.initial_good_condition,
-                pre_battle_cfg.initial_concentration,
+                (
+                    pre_battle_cfg.initial_good_impression,
+                    pre_battle_cfg.initial_motivation,
+                    pre_battle_cfg.initial_good_condition,
+                    pre_battle_cfg.initial_concentration,
+                    pre_battle_cfg.initial_full_power_charge,
+                )
+                if plan_l == "anomaly"
+                else (
+                    pre_battle_cfg.initial_good_impression,
+                    pre_battle_cfg.initial_motivation,
+                    pre_battle_cfg.initial_good_condition,
+                    pre_battle_cfg.initial_concentration,
+                )
             ),
             pre_drink_ids,
             tuple(sorted(pre_battle_cfg.idol_stats.items())),
@@ -2162,11 +2262,12 @@ class LiveBattlePlanner:
                 banned_ids=self.banned_drink_ids,
             )
         ]
+        obs_plan_l = str(obs.plan or "").strip().lower()
         init_d25_cnt = sum(
             1
             for d in safe_obs_drinks
             if getattr(d, "playable", True)
-            and self._is_active_retrigger_drink(int(getattr(d, "drink_id", 0) or 0))
+            and self._is_exam2_reservable_drink(int(getattr(d, "drink_id", 0) or 0), obs_plan_l)
         )
         self._battle_is_first_exam, self._battle_reserve_drink25_count = self._resolve_battle_drink25_reserve(
             obs.scenario_id,
@@ -2180,6 +2281,7 @@ class LiveBattlePlanner:
                 safe_obs_drinks,
                 reserve_count=self._battle_reserve_drink25_count,
                 get_id=lambda d: int(getattr(d, "drink_id", 0) or 0),
+                plan=obs_plan_l,
             )
             logger.info(
                 "Reserving %dx Drink #25 (特製ハツボシエキス) for Exam 2 (W%d/%dT, held=%d -> usable=%d).",
@@ -2246,10 +2348,20 @@ class LiveBattlePlanner:
             custs_sig,
             tuple(it.item_id for it in self._battle_cfg.p_items),
             (
-                self._battle_cfg.initial_good_impression,
-                self._battle_cfg.initial_motivation,
-                self._battle_cfg.initial_good_condition,
-                self._battle_cfg.initial_concentration,
+                (
+                    self._battle_cfg.initial_good_impression,
+                    self._battle_cfg.initial_motivation,
+                    self._battle_cfg.initial_good_condition,
+                    self._battle_cfg.initial_concentration,
+                    self._battle_cfg.initial_full_power_charge,
+                )
+                if str(obs.plan or "").strip().lower() == "anomaly"
+                else (
+                    self._battle_cfg.initial_good_impression,
+                    self._battle_cfg.initial_motivation,
+                    self._battle_cfg.initial_good_condition,
+                    self._battle_cfg.initial_concentration,
+                )
             ),
             tuple(d.drink_id for d in self._battle_cfg.drinks),
             tuple(sorted(self._battle_cfg.idol_stats.items())),
@@ -2444,7 +2556,7 @@ class LiveBattlePlanner:
             return self._sim.has_unused_memory_extra_use(inst) or self._sim.has_unused_memory_exile(inst)
 
         for prefer_mem in (True, False):
-            for pile in (self._sim.hand, self._sim.draw_pile, self._sim.discard_pile, self._sim.exhaust_pile):
+            for pile in (self._sim.hand, self._sim.draw_pile, self._sim.discard_pile, self._sim.exhaust_pile, self._sim.held_pile):
                 for idx, inst in enumerate(pile):
                     if inst.uid not in taken_uids and inst.cfg.card_id == cid:
                         if prefer_mem and not _has_unused_mem(inst):
@@ -2453,7 +2565,7 @@ class LiveBattlePlanner:
                         return inst
 
         for prefer_mem in (True, False):
-            for pile in (self._sim.hand, self._sim.draw_pile, self._sim.discard_pile, self._sim.exhaust_pile):
+            for pile in (self._sim.hand, self._sim.draw_pile, self._sim.discard_pile, self._sim.exhaust_pile, self._sim.held_pile):
                 for idx, inst in enumerate(pile):
                     if inst.uid not in taken_uids and inst.cfg.base_id == base_id:
                         if prefer_mem and not _has_unused_mem(inst):
@@ -2644,6 +2756,15 @@ class LiveBattlePlanner:
                     sim.timed_mot_addition_buffs = sim._step_timed_buffs(sim.timed_mot_addition_buffs)
                     sim.timed_mot_gain_buffs = sim._step_timed_buffs(sim.timed_mot_gain_buffs)
                     sim.timed_score_debuffs = sim._step_timed_buffs(sim.timed_score_debuffs)
+                    sim.timed_enthusiasm_bonus = sim._step_timed_buffs(sim.timed_enthusiasm_bonus)
+                    sim.timed_enthusiasm_buff = sim._step_timed_buffs(sim.timed_enthusiasm_buff)
+                    sim.timed_fp_charge_buff = sim._step_timed_buffs(sim.timed_fp_charge_buff)
+                    sim.timed_fp_effect_buff = sim._step_timed_buffs(sim.timed_fp_effect_buff)
+                    sim.timed_strength_effect_buff = sim._step_timed_buffs(sim.timed_strength_effect_buff)
+                    if sim.enthusiasm_extension_turns > 0:
+                        sim.enthusiasm_extension_turns -= 1
+                    else:
+                        sim.enthusiasm = 0
                     # Step trigger ttl/delay when real game advanced a turn without sim.end_turn() running,
                     # and consume already-realized unconditional startOfTurn/afterStartOfTurn/turn triggers
                     # (e.g. #771/#772 genki+2 & delay:3 burst, #516/#517 ticks, #399 drawCard) whose effects
@@ -2772,6 +2893,8 @@ class LiveBattlePlanner:
             "halfCostTurns",
             "doubleCostTurns",
             "nullifyDebuff",
+            "fullPowerCharge",
+            "lockStanceTurns",
         ):
             if k in obs.buffs and obs.buffs[k] is not None:
                 obs_val = max(0, int(obs.buffs[k]))
@@ -2800,6 +2923,17 @@ class LiveBattlePlanner:
                 if k == "goodConditionTurns" and (not has_grey_gc_card) and prev_val >= 3 and obs_val < prev_val - 2:
                     continue
                 sim.buffs[k] = obs_val
+
+        if "enthusiasm" in obs.buffs and obs.buffs["enthusiasm"] is not None:
+            sim.enthusiasm = max(0, int(obs.buffs["enthusiasm"]))
+        raw_obs_stance = getattr(obs, "stance", None) or obs.buffs.get("stance")
+        if isinstance(raw_obs_stance, str) and raw_obs_stance in KNOWN_STANCE_NAMES:
+            sim.stance = raw_obs_stance
+        obs_held_cnt = getattr(obs, "held_count", None)
+        if obs_held_cnt is not None and int(obs_held_cnt) == 0 and sim.held_pile:
+            # Live HUD confirms '保留0/2': return any stale speculative held cards back to discard/draw
+            sim.discard_pile.extend(sim.held_pile)
+            sim.held_pile.clear()
 
         if (
             actual_turn == 1
@@ -3002,7 +3136,12 @@ class LiveBattlePlanner:
             if did > 0 and self.db.get_drink_by_id(did) is not None:
                 live_drinks.append(_make_drink_config(self.db, did))
         if self._battle_is_first_exam and self.cfg.reserve_drink25_for_second_exam:
-            cur_d25_cnt = sum(1 for dr in live_drinks if self._is_active_retrigger_drink(dr.drink_id))
+            eff_sync_plan = str(
+                (self._battle_cfg.plan if self._battle_cfg is not None else None) or obs.plan or ""
+            ).strip().lower()
+            cur_d25_cnt = sum(
+                1 for dr in live_drinks if self._is_exam2_reservable_drink(dr.drink_id, eff_sync_plan)
+            )
             min_held = max(2, int(self.cfg.reserve_drink25_min_held or 2))
             keep_cnt = max(0, int(self.cfg.reserve_drink25_keep_count or 1))
             if cur_d25_cnt >= min_held and self._battle_reserve_drink25_count < keep_cnt:
@@ -3010,8 +3149,9 @@ class LiveBattlePlanner:
                 if int(obs.week or 0) > 0:
                     self._reserved_drink25_weeks.add(int(obs.week or 0))
                 logger.info(
-                    "Activated Exam 2 Drink #25 reservation mid-battle (W%s, held=%d -> keep=%d).",
+                    "Activated Exam 2 Drink reservation mid-battle (W%s, plan=%s, held=%d -> keep=%d).",
                     obs.week,
+                    eff_sync_plan,
                     cur_d25_cnt,
                     keep_cnt,
                 )
@@ -3020,6 +3160,7 @@ class LiveBattlePlanner:
                     live_drinks,
                     reserve_count=self._battle_reserve_drink25_count,
                     get_id=lambda dr: dr.drink_id,
+                    plan=eff_sync_plan,
                 )
         sim.available_drinks = live_drinks
 
@@ -3071,7 +3212,10 @@ class LiveBattlePlanner:
                     None,
                 )
                 if (
-                    self._is_active_retrigger_drink(did)
+                    self._is_exam2_reservable_drink(
+                        did,
+                        self._battle_cfg.plan if self._battle_cfg is not None else "",
+                    )
                     and self._battle_is_first_exam
                     and self._battle_reserve_drink25_count > 0
                     and dr_cfg_map is None
@@ -3123,8 +3267,8 @@ class LiveBattlePlanner:
             if eff_plan == "logic":
                 return int(card_id) in (152, 153)
             if eff_plan == "anomaly":
-                return False
-            return int(card_id) in (618, 619, 152, 153)
+                return int(card_id) == 787
+            return int(card_id) in (618, 619, 152, 153, 787)
         base_id = int(crow.get("base_id") or card_id)
         dsl = str(crow.get("dsl_actions") or "")
         if eff_plan == "sense":
@@ -3140,8 +3284,8 @@ class LiveBattlePlanner:
                 return False
             return bool(re.search(r"\b(genki|goodImpressionTurns)\s*=\s*0\b", dsl))
         if eff_plan == "anomaly":
-            return False
-        if base_id in (618, 152):
+            return base_id == 787 or "fixedStamina-=maxStamina" in dsl
+        if base_id in (618, 152, 787):
             return True
         if crow.get("limit_count") != 1 or "score+=" not in dsl:
             return False
@@ -5112,4 +5256,54 @@ class LiveBattlePlanner:
                 }
         except Exception:
             # Keep live runner resilient even if UI execution differed slightly
+            pass
+
+    def notify_cards_moved(
+        self,
+        card_ids: Sequence[int],
+        *,
+        destination: str = "hand",
+        source: str = "deck_or_discard",
+    ) -> None:
+        """Synchronize internal simulator held_pile/hand when live UI confirms 移動する / 保留へ移動."""
+        if self._sim is None or not card_ids:
+            return
+        try:
+            sim = self._sim
+            dest_l = str(destination or "hand").strip().lower()
+            src_l = str(source or "deck_or_discard").strip().lower()
+            if dest_l != "held":
+                return
+            search_piles = (
+                (sim.hand, sim.draw_pile, sim.discard_pile)
+                if src_l == "hand"
+                else (sim.draw_pile, sim.discard_pile, sim.hand)
+            )
+            for raw_cid in card_ids:
+                cid = int(raw_cid or 0)
+                if cid <= 0:
+                    continue
+                if any(hc.cfg.card_id == cid for hc in sim.held_pile):
+                    continue
+                row = self.db.get_card_by_id(cid)
+                base_id = int(row.get("base_id") or cid) if row else cid
+                moved_inst: Optional[CardInstance] = None
+                for pile in search_piles:
+                    idx = next((i for i, c in enumerate(pile) if c.cfg.card_id == cid), None)
+                    if idx is None:
+                        idx = next((i for i, c in enumerate(pile) if c.cfg.base_id == base_id), None)
+                    if idx is not None:
+                        moved_inst = pile.pop(idx)
+                        break
+                if moved_inst is None:
+                    cfg_new = _make_card_config(self.db, cid)
+                    new_uid = sim.next_uid
+                    sim.next_uid += 1
+                    moved_inst = CardInstance(uid=new_uid, cfg=cfg_new)
+                    sim._all_instances[new_uid] = moved_inst
+                sim.held_pile.append(moved_inst)
+                while len(sim.held_pile) > 2:
+                    evicted = sim.held_pile.pop(0)
+                    sim.discard_pile.append(evicted)
+        except Exception:
             pass

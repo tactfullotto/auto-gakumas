@@ -1197,9 +1197,203 @@ class LogicBattleRules(BasePlanBattleRules):
 
 
 class AnomalyBattleRules(BasePlanBattleRules):
-    """Anomaly-plan (アノマリー / 強気・温存・全力) independent battle rules."""
+    """Anomaly-plan (アノマリー / 全力型 + 温存・全力優先、強気基礎対応) independent battle rules."""
 
     plan_name: str = "anomaly"
+
+    FULL_POWER_AND_MISUZU_PIDS: frozenset[int] = frozenset({
+        60, 65, 71, 74, 77, 82, 84, 86, 105, 109, 120, 123, 144, 147, 156, 157, 162,  # 17 fullPower
+        91, 92, 93,  # 3 preservation/fullPower Misuzu
+    })
+    TOP_FP_FINISHER_BASE_IDS: frozenset[int] = frozenset({
+        787, 838, 466, 406, 550, 779, 604, 797, 911, 438, 388, 905,
+        428, 434, 414, 480, 510, 522, 638, 877, 881,
+    })
+    FP_SETUP_CHARGE_BASE_IDS: frozenset[int] = frozenset({
+        728, 727, 753, 526, 440, 444, 718, 550, 779, 434, 414, 552, 935, 594, 737, 879, 841, 448, 486,
+    })
+
+    @classmethod
+    def _is_full_power_or_preservation_archetype(cls, sim: "HeadlessBattleSimulator") -> bool:
+        pid = int(getattr(sim.config, "p_idol_id", 0) or 0)
+        if pid in cls.FULL_POWER_AND_MISUZU_PIDS:
+            return True
+        try:
+            from demo.core.idol_guides import get_p_idol_guide
+
+            guide = get_p_idol_guide(pid)
+            if guide is not None and guide.plan == "anomaly":
+                return guide.recommended_effect in ("fullPower", "preservation")
+        except Exception:
+            pass
+        fp_cards = sum(
+            1 for c in getattr(sim, "_all_instances", {}).values() if "fullPowerCharge" in c.cfg._effect_names
+        )
+        return fp_cards >= 3
+
+    @classmethod
+    def is_early_auto_play_drink(cls, drink: Any) -> bool:
+        if super().is_early_auto_play_drink(drink):
+            return True
+        if isinstance(drink, int):
+            return int(drink) == 27
+        did = int(getattr(drink, "drink_id", 0) or 0)
+        if did == 27:
+            return True
+        dsl_l = str(getattr(drink, "dsl_actions", "") or "").lower().strip()
+        return bool(re.fullmatch(r"at:endofturn\s*\{\s*fullpowercharge\s*\+=\s*\d+\s*;?\s*\}", dsl_l))
+
+    @classmethod
+    def should_auto_play_early_drink_now(
+        cls,
+        sim: "HeadlessBattleSimulator",
+        drink: Any,
+        *,
+        rem_turns: Optional[int] = None,
+    ) -> bool:
+        did = int(drink) if isinstance(drink, int) else int(getattr(drink, "drink_id", 0) or 0)
+        dsl_l = "" if isinstance(drink, int) else str(getattr(drink, "dsl_actions", "") or "").lower().strip()
+        if did == 27 or bool(re.fullmatch(r"at:endofturn\s*\{\s*fullpowercharge\s*\+=\s*\d+\s*;?\s*\}", dsl_l)):
+            eff_rem = int(rem_turns if rem_turns is not None else sim.effective_turns_remaining())
+            return eff_rem >= 2 and cls._is_full_power_or_preservation_archetype(sim)
+        return super().should_auto_play_early_drink_now(sim, drink, rem_turns=rem_turns)
+
+    def is_resource_zeroing_finisher(self, cfg: Any) -> bool:
+        """#787 グランドフィナーレ (`fixedStamina -= maxStamina`) burns 100% HP down to 0."""
+        return cfg.base_id == 787 or "fixedStamina-=maxStamina" in (cfg.dsl_actions or "")
+
+    def should_hold_action(
+        self,
+        sim: "HeadlessBattleSimulator",
+        *,
+        card_cfg: Optional["CardConfig"] = None,
+        drink_cfg: Optional["DrinkConfig"] = None,
+        fin_window: int = 0,
+        has_813: Optional[bool] = None,
+        has_zeroing: Optional[bool] = None,
+        has_kimegao: Optional[bool] = None,
+        has_senobi: Optional[bool] = None,
+    ) -> bool:
+        eff_rem = sim.effective_turns_remaining()
+        is_fp_arch = self._is_full_power_or_preservation_archetype(sim)
+
+        if card_cfg is not None:
+            # 1) #787 グランドフィナーレ: never self-kill before final turn; on final turn play last among stamina-costing plays
+            if self.is_resource_zeroing_finisher(card_cfg):
+                if eff_rem > 1:
+                    return True
+                other_playable_non_787 = [
+                    c for c in sim.hand
+                    if c.cfg.base_id != 787 and sim.can_play_card(c)
+                ]
+                if other_playable_non_787:
+                    if sim.card_uses_remaining >= 2:
+                        return True
+                    for oc in other_playable_non_787:
+                        cvar, camt = sim._effective_cost(oc.cfg, owner=oc)
+                        if (cvar in ("cost", "stamina") and camt > 0) or sim.is_free_action_card(oc):
+                            return True
+                return False
+
+            # 2) #424/#425 切磋琢磨(+) (lockStanceTurns+=1): avoid locking ourselves out of entering Full Power next turn!
+            if (
+                is_fp_arch
+                and card_cfg.base_id == 424
+                and sim.stance != "fullPower"
+                and eff_rem >= 2
+                and int(sim.buffs.get("lockStanceTurns", 0) or 0) == 0
+            ):
+                base_gain = 3 if card_cfg.upgraded else 2
+                proj_gain = int(round(float(base_gain) * (1.0 + max(0.0, sim.total_fp_charge_buff())) + 1e-6))
+                proj_fp = int(sim.buffs.get("fullPowerCharge", 0) or 0) + proj_gain
+                if proj_fp >= 10:
+                    sched = sim.turn_schedule
+                    max_mult = max((s.multiplier for s in sched), default=1.0) if sched else 1.0
+                    next_idx = sim.turn  # 0-based index for next turn (turn+1)
+                    next_is_top = (
+                        bool(sched)
+                        and 0 <= next_idx < len(sched)
+                        and sched[next_idx].multiplier >= max_mult - 1e-6
+                    )
+                    if next_is_top or eff_rem == 2:
+                        return True
+
+        if drink_cfg is not None:
+            # 3) #28 初星湯 (turnsRemaining+=1; doubleCostTurns+=1): avoid doubling early-turn hand costs unnecessarily
+            if drink_cfg.drink_id == 28 and eff_rem > 3:
+                if sim.stance not in ("preservation", "preservation2", "leisure"):
+                    for hc in sim.hand:
+                        if sim.can_play_card(hc):
+                            cvar, camt = sim._effective_cost(hc.cfg, owner=hc)
+                            if cvar in ("cost", "stamina") and camt > 0:
+                                return True
+            # 4) Score-buff drink #12 (3T): hold in Full Power archetype when eff_rem > 3 and not in Full Power
+            if is_fp_arch and drink_cfg.drink_id == 12 and eff_rem > 3 and sim.stance != "fullPower":
+                return True
+
+        return False
+
+    def apply_ismcts_priors(
+        self,
+        sim: "HeadlessBattleSimulator",
+        legal_actions: List[int],
+        action_map: Dict[int, Tuple[str, int]],
+        priors: Any,
+        cfg: Any,
+        *,
+        is_root: bool = False,
+        root_action_bonus: Optional[Dict[int, float]] = None,
+    ) -> bool:
+        modified = False
+        eff_rem = sim.effective_turns_remaining()
+        is_fp_arch = self._is_full_power_or_preservation_archetype(sim)
+        fp_chg = int(sim.buffs.get("fullPowerCharge", 0) or 0)
+        is_misuzu_pres = int(getattr(sim.config, "p_idol_id", 0) or 0) in (91, 93)
+
+        for a in legal_actions:
+            kind, idx = action_map.get(a, ("", -1))
+            if kind == "card" and 0 <= idx < len(sim.hand):
+                inst = sim.hand[idx]
+                bid = inst.cfg.base_id
+                dsl_l = (inst.cfg.dsl_actions or "").lower()
+                if sim.stance == "fullPower":
+                    if bid == 787 and eff_rem == 1:
+                        if float(priors[a]) < 0.45:
+                            priors[a] = 0.45
+                            modified = True
+                    elif bid in self.TOP_FP_FINISHER_BASE_IDS and bid != 787:
+                        if float(priors[a]) < 0.38:
+                            priors[a] = 0.38
+                            modified = True
+                    if is_misuzu_pres and "preservation" in inst.cfg._effect_names:
+                        if float(priors[a]) < 0.36:
+                            priors[a] = 0.36
+                            modified = True
+                elif is_fp_arch:
+                    if bid in self.FP_SETUP_CHARGE_BASE_IDS:
+                        floor_v = 0.40 if bid in (728, 727, 753, 718, 444, 440) else 0.34
+                        if float(priors[a]) < floor_v:
+                            priors[a] = floor_v
+                            modified = True
+                    if fp_chg >= 10 and len(sim.held_pile) < 2 and (
+                        "holdselected" in dsl_l or "holdthiscard" in dsl_l
+                    ):
+                        if float(priors[a]) < 0.38:
+                            priors[a] = 0.38
+                            modified = True
+            elif kind == "drink" and 0 <= idx < len(sim.available_drinks):
+                dr = sim.available_drinks[idx]
+                if (
+                    is_fp_arch
+                    and sim.stance != "fullPower"
+                    and fp_chg >= 10
+                    and len(sim.held_pile) < 2
+                    and dr.drink_id == 17
+                ):
+                    if float(priors[a]) < 0.38:
+                        priors[a] = 0.38
+                        modified = True
+        return modified
 
 
 COMMON_RULES = BasePlanBattleRules()
