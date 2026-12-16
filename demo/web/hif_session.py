@@ -530,6 +530,8 @@ class HifWorkbenchSession:
                 sigs = sig_by_pid.get(pid, [])
                 icon_row = next((s for s in sigs if s.get("icon_path")), None)
                 item = dict(p_row)
+                if guide is not None and getattr(guide, "recommended_effect", None):
+                    item["recommended_effect"] = str(guide.recommended_effect)
                 item["icon_url"] = to_asset_url(icon_row.get("icon_path")) if icon_row else None
                 item["signature_card_ids"] = [int(s["id"]) for s in sigs]
                 item["stat_order"] = list(get_idol_stat_order(pid, db=self.db))

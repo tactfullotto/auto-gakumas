@@ -388,14 +388,18 @@ def test_rule_11_misuzu_137_veil_p_item_counts_from_none_and_strength():
 def test_leisure_to_fullpower_growth_lock_stance_self_growth_isolation_and_stance_level_cust():
     """Verify leisure->fullPower g.score+=10, lockStanceTurns blocking FP, #548 vs #202 growth isolation, & CUST #40/#41."""
     with GakumasDB("gakumas_library.db") as db:
-        # 1) leisure -> fullPower grants g.score += 10 to all cards + 3 total uses (1 base + 1 温存解除 + 1 全力)
-        sim = _make_anom_sim(db, [449, 449, 449, 449, 449], total_turns=3)
+        # 1) leisure -> fullPower grants g.score += 10 only to scoring cards + 3 total uses (1 base + 1 温存解除 + 1 全力)
+        sim = _make_anom_sim(db, [400, 436, 449, 418, 449], total_turns=3)
         sim._set_stance("leisure")
         sim.buffs["fullPowerCharge"] = 10
         sim.end_turn()
         assert sim.stance == "fullPower"
         assert sim.card_uses_remaining == 3
-        assert all(c.growth.get("g.score", 0.0) == 10.0 for c in sim._all_instances.values())
+        for c in sim._all_instances.values():
+            if c.cfg.card_id in (400, 436):
+                assert c.growth.get("g.score", 0.0) == 10.0
+            else:
+                assert c.growth.get("g.score", 0.0) == 0.0
 
         # 2) lockStanceTurns blocks entering fullPower (preserving 10 charge) and does NOT extend active fullPower
         sim_lock = _make_anom_sim(db, [449, 449, 449, 449], total_turns=4)

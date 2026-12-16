@@ -27,6 +27,17 @@ _TURN_DECREMENT_BUFFS: Tuple[str, ...] = (
     "perfectConditionTurns",
     "goodImpressionTurns",
     "prideTurns",
+    "lockStanceTurns",
+)
+
+_KNOWN_ANOMALY_STANCES: Tuple[str, ...] = (
+    "none",
+    "preservation",
+    "preservation2",
+    "leisure",
+    "strength",
+    "strength2",
+    "fullPower",
 )
 
 
@@ -83,6 +94,11 @@ class GameStateTracker:
         self.p_points: int = 0
         self.idol_stats: Dict[str, int] = {}
         self.buffs: Dict[str, int] = {}
+        self.stance: str = "none"
+        self.full_power_times: int = 0
+        self.preservation_times: int = 0
+        self.strength_times: int = 0
+        self.cumulative_full_power_charge: int = 0
         self.cards_played_history: List[Dict[str, Any]] = []
         self.drinks_used_history: List[int] = []
         self.shield_history: List[str] = []
@@ -584,6 +600,99 @@ class GameStateTracker:
         labels = "、".join(self._card_label(cid, db=db) for cid in moved)
         self._record_zone_event(f"{reason}：{labels} ({len(moved)}张) → 进入【弃牌】")
         return moved
+
+    @property
+    def stance_changed_times(self) -> int:
+        return int(self.strength_times + self.preservation_times + self.full_power_times)
+
+    @staticmethod
+    def _stance_family(stance_name: str) -> str:
+        st = str(stance_name or "none")
+        if st in ("preservation", "preservation2", "leisure"):
+            return "preservation"
+        if st in ("strength", "strength2"):
+            return "strength"
+        if st == "fullPower":
+            return "fullPower"
+        return "none"
+
+    def _apply_stance_transition(self, raw_stance: str, *, from_observation: bool = False) -> None:
+        raw_s = str(raw_stance or "none")
+        if raw_s not in _KNOWN_ANOMALY_STANCES:
+            return
+        if not from_observation:
+            if self.stance == "fullPower" and raw_s != "none":
+                return
+            if raw_s != "none" and int(self.buffs.get("lockStanceTurns", 0) or 0) > 0:
+                return
+            if self.stance == "leisure" and raw_s in ("preservation", "preservation2"):
+                return
+            if raw_s == "preservation" and self.stance in ("preservation", "preservation2"):
+                target = "preservation2"
+            elif raw_s == "strength" and self.stance in ("strength", "strength2"):
+                target = "strength2"
+            else:
+                target = raw_s
+        else:
+            target = raw_s
+        if target == self.stance:
+            return
+        old = self.stance
+        old_fam = self._stance_family(old)
+        new_fam = self._stance_family(target)
+        self.stance = target
+        if new_fam != old_fam:
+            if (not from_observation) and old_fam == "preservation" and target != "none":
+                self.card_uses_remaining += 1
+                if old in ("preservation2", "leisure"):
+                    self.genki += 5
+                    self._last_card_zeroed_genki = False
+                if old == "preservation":
+                    self.buffs["enthusiasm"] = int(self.buffs.get("enthusiasm", 0) or 0) + 5
+                elif old == "preservation2":
+                    self.buffs["enthusiasm"] = int(self.buffs.get("enthusiasm", 0) or 0) + 8
+                elif old == "leisure" and target != "fullPower":
+                    self.buffs["enthusiasm"] = int(self.buffs.get("enthusiasm", 0) or 0) + 10
+            if target != "none":
+                if new_fam == "preservation":
+                    self.preservation_times += 1
+                elif new_fam == "strength":
+                    self.strength_times += 1
+                elif new_fam == "fullPower":
+                    self.full_power_times += 1
+
+    def get_anomaly_condition_buffs(self) -> Dict[str, int]:
+        """Return non-HUD Anomaly stage counters needed for card condition evaluation."""
+        cur_fp = int(self.buffs.get("fullPowerCharge", 0) or 0)
+        cum_fp = max(int(self.cumulative_full_power_charge or 0), int(self.full_power_times or 0) * 10 + cur_fp)
+        return {
+            "fullPowerTimes": int(self.full_power_times or 0),
+            "preservationTimes": int(self.preservation_times or 0),
+            "strengthTimes": int(self.strength_times or 0),
+            "stanceChangedTimes": int(self.stance_changed_times),
+            "cumulativeFullPowerCharge": cum_fp,
+        }
+
+    def sync_from_battle_simulator(self, sim: Any) -> None:
+        """Overwrite Anomaly stance/counters from authoritative LiveBattlePlanner simulator (no double-counting)."""
+        if sim is None:
+            return
+        sim_stance = str(getattr(sim, "stance", "none") or "none")
+        if sim_stance in _KNOWN_ANOMALY_STANCES:
+            self.stance = sim_stance
+        self.full_power_times = max(0, int(getattr(sim, "full_power_times", 0) or 0))
+        self.preservation_times = max(0, int(getattr(sim, "preservation_times", 0) or 0))
+        self.strength_times = max(0, int(getattr(sim, "strength_times", 0) or 0))
+        sim_buffs = getattr(sim, "buffs", None) or {}
+        cur_fp = max(0, int(sim_buffs.get("fullPowerCharge", 0) or 0))
+        self.cumulative_full_power_charge = max(
+            max(0, int(getattr(sim, "cumulative_full_power_charge", 0) or 0)),
+            self.full_power_times * 10 + cur_fp,
+        )
+        for bk in ("fullPowerCharge", "doubleBuffCostTurns", "lockStanceTurns"):
+            val = max(0, int(sim_buffs.get(bk, 0) or 0))
+            if val > 0 or bk in self.buffs:
+                self.buffs[bk] = val
 
     def _decrement_turn_buffs(self) -> None:
         """Decrement turn-based buffs and debuffs at turn boundary."""
@@ -1236,7 +1345,19 @@ class GameStateTracker:
         # Simulate backend Shield (元気) / Green-HP / Red-HP & Motivation / Good Impression ledger
         shield_before = self.genki
         hp_before = self.stamina
+        pre_stance = self.stance
         card_type = str(row.get("type") or "").lower() if row is not None else ""
+        stance_cost_mult = (
+            2.0
+            if pre_stance in ("strength", "strength2")
+            else 0.5
+            if pre_stance == "preservation"
+            else 0.25
+            if pre_stance == "preservation2"
+            else 0.0
+            if pre_stance == "leisure"
+            else 1.0
+        )
         if dsl_cost:
             m_cost = re.match(r"^([a-zA-Z]+)-=(\d+)$", dsl_cost)
             if m_cost:
@@ -1253,7 +1374,7 @@ class GameStateTracker:
                         eff = 0
                         self.buffs["nullifyCostActiveCards"] = max(0, int(self.buffs["nullifyCostActiveCards"]) - 1)
                     else:
-                        eff_float = float(camt)
+                        eff_float = float(camt) * stance_cost_mult
                         if int(self.buffs.get("halfCostTurns", 0) or 0) > 0:
                             eff_float *= 0.5
                         if int(self.buffs.get("doubleCostTurns", 0) or 0) > 0:
@@ -1280,9 +1401,16 @@ class GameStateTracker:
                     "goodConditionTurns",
                     "perfectConditionTurns",
                     "concentration",
+                    "fullPowerCharge",
                 ):
-                    eff_camt = camt * 2 if int(self.buffs.get("doubleBuffCostTurns", 0) or 0) > 0 else camt
+                    dbc_v = int(self.buffs.get("doubleBuffCostTurns", 0) or 0)
+                    if dbc_v > 0:
+                        eff_camt = (camt + dbc_v) if (cvar == "fullPowerCharge" or self.plan == "anomaly") else (camt * 2)
+                    else:
+                        eff_camt = camt
                     self.buffs[cvar] = max(0, int(self.buffs.get(cvar, 0) or 0) - eff_camt)
+        if pre_stance == "strength2":
+            self.stamina = max(0, self.stamina - 1)
 
         parsed_eff: Optional[Dict[str, Any]] = None
         if row is not None and (dsl_actions or "") == (row.get("dsl_actions") or ""):
@@ -1557,6 +1685,19 @@ class GameStateTracker:
                 self.stamina = min(self.max_stamina, self.stamina + int(re.match(r"^fixedStamina\+=(\d+)", clause).group(1)))
             elif re.match(r"^fixedStamina-=(\d+)", clause):
                 self.stamina = max(1, self.stamina - int(re.match(r"^fixedStamina-=(\d+)", clause).group(1)))
+            elif re.match(r"^fullPowerCharge\+=(\d+)$", clause):
+                fp_gain = int(re.match(r"^fullPowerCharge\+=(\d+)$", clause).group(1))
+                self.buffs["fullPowerCharge"] = int(self.buffs.get("fullPowerCharge", 0) or 0) + fp_gain
+                self.cumulative_full_power_charge += fp_gain
+            elif re.match(r"^setStance\(([a-zA-Z0-9_]+)\)$", clause):
+                st_arg = re.match(r"^setStance\(([a-zA-Z0-9_]+)\)$", clause).group(1)
+                self._apply_stance_transition(st_arg, from_observation=False)
+            elif re.match(r"^enthusiasm\+=(\d+)$", clause):
+                ent_g = int(re.match(r"^enthusiasm\+=(\d+)$", clause).group(1))
+                self.buffs["enthusiasm"] = int(self.buffs.get("enthusiasm", 0) or 0) + ent_g
+            elif re.match(r"^lockStanceTurns\+=(\d+)$", clause):
+                ls_g = int(re.match(r"^lockStanceTurns\+=(\d+)$", clause).group(1))
+                self.buffs["lockStanceTurns"] = int(self.buffs.get("lockStanceTurns", 0) or 0) + ls_g
 
         if direct_gi_increases > 0 and any(eid in (919, 920) for eid in self.battle_exhaust_pile):
             for _ in range(direct_gi_increases):
@@ -1682,6 +1823,24 @@ class GameStateTracker:
             m_s_sub = re.match(r"^fixedStamina-=(\d+)", clause)
             if m_s_sub:
                 self.stamina = max(1, self.stamina - int(m_s_sub.group(1)))
+                continue
+            m_fpc = re.match(r"^fullPowerCharge\+=(\d+)$", clause)
+            if m_fpc:
+                fp_g = int(m_fpc.group(1))
+                self.buffs["fullPowerCharge"] = int(self.buffs.get("fullPowerCharge", 0) or 0) + fp_g
+                self.cumulative_full_power_charge += fp_g
+                continue
+            m_st = re.match(r"^setStance\(([a-zA-Z0-9_]+)\)$", clause)
+            if m_st:
+                self._apply_stance_transition(m_st.group(1), from_observation=False)
+                continue
+            m_ent = re.match(r"^enthusiasm\+=(\d+)$", clause)
+            if m_ent:
+                self.buffs["enthusiasm"] = int(self.buffs.get("enthusiasm", 0) or 0) + int(m_ent.group(1))
+                continue
+            m_ls = re.match(r"^lockStanceTurns\+=(\d+)$", clause)
+            if m_ls:
+                self.buffs["lockStanceTurns"] = int(self.buffs.get("lockStanceTurns", 0) or 0) + int(m_ls.group(1))
         if self.genki != shield_before or self.stamina != hp_before:
             dname = (d_row.get("name") if d_row else None) or f"#{drink_id}"
             self._record_shield_event(f"喝《{dname}》: 盾 {shield_before}->{self.genki}, 血 {hp_before}->{self.stamina}")
@@ -1717,6 +1876,11 @@ class GameStateTracker:
         self.card_uses_remaining = 1
         self.genki = 0
         self._last_card_zeroed_genki = False
+        self.stance = "none"
+        self.full_power_times = 0
+        self.preservation_times = 0
+        self.strength_times = 0
+        self.cumulative_full_power_charge = 0
         self.shield_history.clear()
 
         self.battle_hand.clear()
@@ -1740,7 +1904,16 @@ class GameStateTracker:
         self.turns_remaining = turns_remaining
         self.card_uses_remaining = 1
         self.signature_gi_recast_used_turn = False
+        self.buffs.pop("enthusiasm", None)
         self._decrement_turn_buffs()
+        if self.stance == "fullPower":
+            self._apply_stance_transition("none", from_observation=False)
+        if (
+            int(self.buffs.get("fullPowerCharge", 0) or 0) >= 10
+            and int(self.buffs.get("lockStanceTurns", 0) or 0) <= 0
+        ):
+            self.buffs["fullPowerCharge"] = max(0, int(self.buffs.get("fullPowerCharge", 0) or 0) - 10)
+            self._apply_stance_transition("fullPower", from_observation=False)
 
     def reconcile_live_battle_state(self, obs: ScreenObservation, db: Optional[Any] = None) -> None:
         """Backstop transient OCR dropouts in live battle frames using backend shield/motivation/goodImpression ledger."""
@@ -1837,12 +2010,46 @@ class GameStateTracker:
             "costReduction",
             "costIncrease",
             "prideTurns",
+            "lockStanceTurns",
         ):
             val = int(obs.buffs.get(bk, 0) or 0)
             if val > 0:
                 self.buffs[bk] = val
             elif int(self.buffs.get(bk, 0) or 0) > 0:
                 obs.buffs[bk] = int(self.buffs[bk])
+
+        self._reconcile_anomaly_obs(obs)
+
+    def _reconcile_anomaly_obs(self, obs: ScreenObservation) -> None:
+        """Synchronize Anomaly stance and fullPowerCharge / cumulative counter from a battle observation."""
+        if obs.scene_type != "battle_turn":
+            return
+        prev_stance = self.stance
+        prev_fp = int(self.buffs.get("fullPowerCharge", 0) or 0)
+        obs_stance = getattr(obs, "stance", None)
+        if isinstance(obs_stance, str) and obs_stance in _KNOWN_ANOMALY_STANCES:
+            self._apply_stance_transition(obs_stance, from_observation=True)
+        elif (
+            obs_stance is None
+            and str(obs.plan or self.plan or "").strip().lower() == "anomaly"
+            and self.stance != "none"
+        ):
+            obs.stance = self.stance
+        if "fullPowerCharge" in obs.buffs and obs.buffs["fullPowerCharge"] is not None:
+            obs_fp = max(0, int(obs.buffs["fullPowerCharge"]))
+            expected_fp = (
+                max(0, prev_fp - 10)
+                if (prev_stance != "fullPower" and self.stance == "fullPower")
+                else prev_fp
+            )
+            if obs_fp > expected_fp:
+                self.cumulative_full_power_charge += obs_fp - expected_fp
+            self.buffs["fullPowerCharge"] = obs_fp
+        cur_fp = int(self.buffs.get("fullPowerCharge", 0) or 0)
+        self.cumulative_full_power_charge = max(
+            int(self.cumulative_full_power_charge or 0),
+            int(self.full_power_times or 0) * 10 + cur_fp,
+        )
 
     def get_shield_prompt_summary(self) -> str:
         """Format live backend Shield (盾/元气), HP, Good Impression, Motivation, Exhaust count and ledger."""
@@ -1890,6 +2097,7 @@ class GameStateTracker:
         if obs_stats and max((int(v or 0) for v in obs_stats.values()), default=0) > 300:
             self.idol_stats = {str(k): int(v or 0) for k, v in obs_stats.items()}
         self.card_uses_remaining = obs.card_uses_remaining
+        self._reconcile_anomaly_obs(obs)
         self.buffs = dict(obs.buffs)
         if obs.plan:
             self.plan = obs.plan.lower()
@@ -2102,6 +2310,11 @@ class GameStateTracker:
             "p_points": self.p_points,
             "idol_stats": dict(self.idol_stats),
             "buffs": dict(self.buffs),
+            "stance": self.stance,
+            "full_power_times": self.full_power_times,
+            "preservation_times": self.preservation_times,
+            "strength_times": self.strength_times,
+            "cumulative_full_power_charge": self.cumulative_full_power_charge,
             "in_battle": self.in_battle,
             "used_limit_cards": sorted(self.used_limit_cards),
             "battle_played_counts": {str(k): int(v) for k, v in self.battle_played_counts.items()},
@@ -2183,6 +2396,12 @@ class GameStateTracker:
         if isinstance(data.get("idol_stats"), dict):
             self.idol_stats = {str(k): int(v or 0) for k, v in data["idol_stats"].items()}
         self.buffs = {str(k): int(v) for k, v in (data.get("buffs") or {}).items()}
+        raw_st_ck = str(data.get("stance") or "none")
+        self.stance = raw_st_ck if raw_st_ck in _KNOWN_ANOMALY_STANCES else "none"
+        self.full_power_times = max(0, int(data.get("full_power_times", 0) or 0))
+        self.preservation_times = max(0, int(data.get("preservation_times", 0) or 0))
+        self.strength_times = max(0, int(data.get("strength_times", 0) or 0))
+        self.cumulative_full_power_charge = max(0, int(data.get("cumulative_full_power_charge", 0) or 0))
         self.in_battle = bool(data.get("in_battle", False))
         self.used_limit_cards = {int(x) for x in (data.get("used_limit_cards") or [])}
         self.battle_played_counts = {int(k): int(v) for k, v in (data.get("battle_played_counts") or {}).items()}
@@ -2286,3 +2505,8 @@ class GameStateTracker:
         self._last_card_zeroed_genki = False
         self.score = 0
         self.buffs.clear()
+        self.stance = "none"
+        self.full_power_times = 0
+        self.preservation_times = 0
+        self.strength_times = 0
+        self.cumulative_full_power_charge = 0

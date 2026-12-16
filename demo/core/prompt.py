@@ -20,6 +20,7 @@ from demo.core.idol_guides import (
     get_card_guide_annotation,
     get_memory_card_custom_meta,
     get_p_idol_guide,
+    resolve_card_family_meta,
     resolve_p_idol_id,
 )
 from demo.core.rules import (
@@ -55,12 +56,24 @@ BUFF_NAME_MAP: Dict[str, str] = {
     "good_impression": "好印象(回合末按层数跳分)",
     "fullPowerCharge": "全力充能(满10点下回合进全力)",
     "full_effort": "全力充能(满10点下回合进全力)",
+    "enthusiasm": "热意(本回合追加得分)",
+    "lockStanceTurns": "指针固定",
     "strong_spirit": "强气姿态(高倍率增伤)",
     "preserve": "温存姿态(减耗蓄力)",
     "nullifyCostCards": "免除体力消耗",
     "halfCostTurns": "体力消耗减半",
     "doubleCostTurns": "体力消耗加倍",
     "cardUsesRemaining": "额外出牌次数",
+}
+
+_STANCE_LABEL_ZH: Dict[str, str] = {
+    "fullPower": "全力",
+    "strength": "强气",
+    "strength2": "强气Lv2",
+    "preservation": "温存",
+    "preservation2": "温存Lv2",
+    "leisure": "のんびり(悠闲)",
+    "none": "无指针",
 }
 
 
@@ -162,6 +175,37 @@ class PromptBuilder:
             )
             battle_played_counts = getattr(tracker, "battle_played_counts", None) if tracker is not None else None
             tracker_hooks = getattr(tracker, "card_memory_hooks", None) if tracker is not None else None
+            tracker_custs = getattr(tracker, "card_customizations", None) if tracker is not None else None
+            active_plan = str(
+                obs.plan or (getattr(tracker, "plan", "") if tracker is not None else "") or ""
+            ).strip().lower()
+            eff_stance = str(
+                obs.stance
+                or obs.buffs.get("stance")
+                or (getattr(tracker, "stance", None) if tracker is not None else None)
+                or "none"
+            )
+            eval_buffs: Dict[str, int] = dict(obs.buffs)
+            if tracker is not None:
+                if hasattr(tracker, "get_anomaly_condition_buffs"):
+                    for ck, cv in tracker.get_anomaly_condition_buffs().items():
+                        eval_buffs[ck] = max(int(eval_buffs.get(ck, 0) or 0), int(cv or 0))
+                tr_buffs = getattr(tracker, "buffs", None) or {}
+                for bk in (
+                    "doubleBuffCostTurns",
+                    "lockStanceTurns",
+                    "costReduction",
+                    "costIncrease",
+                    "nullifyCostCards",
+                    "nullifyCostActiveCards",
+                ):
+                    bv = int(tr_buffs.get(bk, 0) or 0)
+                    if bv > 0 and bk not in eval_buffs:
+                        eval_buffs[bk] = bv
+                if "fullPowerCharge" not in eval_buffs:
+                    tr_fp = int(tr_buffs.get("fullPowerCharge", 0) or 0)
+                    if tr_fp > 0:
+                        eval_buffs["fullPowerCharge"] = tr_fp
 
             # 1. Evaluate cards
             for card in obs.cards:
@@ -172,9 +216,12 @@ class PromptBuilder:
                     if card_dict.get("rarity"):
                         card.rarity = str(card_dict["rarity"])
 
-                card_data = {
+                card_data: Dict[str, Any] = {
                     "id": card.card_id,
                     "base_id": card_dict.get("base_id", card.card_id) if card_dict else card.card_id,
+                    "plan": (card_dict.get("plan") if card_dict else None) or active_plan,
+                    "battle_plan": active_plan,
+                    "type": (card_dict.get("type") if card_dict else None) or card.type or "active",
                     "limit_count": card_dict.get("limit_count") if card_dict else None,
                     "dsl_cost": card_dict.get("dsl_cost", "") if card_dict else "",
                     "dsl_conditions": card_dict.get("dsl_conditions", "") if card_dict else "",
@@ -183,19 +230,61 @@ class PromptBuilder:
                     "is_signature": card_dict.get("is_signature", 0) if card_dict else 0,
                     "force_initial_hand": card_dict.get("force_initial_hand", 0) if card_dict else 0,
                 }
+                if tracker_custs:
+                    cust_meta_eval = resolve_card_family_meta(
+                        tracker_custs, card.card_id, db=self.db, row=card_dict
+                    )
+                    if isinstance(cust_meta_eval, dict) and cust_meta_eval:
+                        mods_e = (
+                            cust_meta_eval.get("modifiers")
+                            if isinstance(cust_meta_eval.get("modifiers"), dict)
+                            else cust_meta_eval
+                        )
+                        lvls_e = (
+                            cust_meta_eval.get("levels")
+                            if isinstance(cust_meta_eval.get("levels"), dict)
+                            else {}
+                        )
+                        if bool(mods_e.get("remove_limit")) or int(lvls_e.get("37", lvls_e.get(37, 0)) or 0) > 0:
+                            card_data["limit_count"] = None
+                        cost_red_total = 0
+                        for raw_ck, raw_cv in lvls_e.items():
+                            try:
+                                ck_i = int(raw_ck)
+                                cv_i = int(raw_cv or 0)
+                            except (TypeError, ValueError):
+                                continue
+                            if cv_i <= 0:
+                                continue
+                            if ck_i == 29 and str(card_data["dsl_cost"]).startswith("cost-="):
+                                cost_red_total += 2 * cv_i
+                            elif ck_i in (30, 31, 32, 33, 34, 35, 104):
+                                cost_red_total += cv_i
+                            elif self.db is not None and hasattr(self.db, "get_customization_by_id"):
+                                c_def = self.db.get_customization_by_id(ck_i)
+                                if c_def is not None:
+                                    if c_def.get("limit_count") == 0:
+                                        card_data["limit_count"] = None
+                                    if (c_def.get("dsl_conditions") or "").strip():
+                                        card_data["dsl_conditions"] = str(c_def["dsl_conditions"]).strip()
+                        if cost_red_total > 0 and card_data["dsl_cost"]:
+                            m_cc = re.match(r"^([a-zA-Z]+)-=(\d+)$", str(card_data["dsl_cost"]).strip())
+                            if m_cc:
+                                card_data["dsl_cost"] = f"{m_cc.group(1)}-={max(0, int(m_cc.group(2)) - cost_red_total)}"
 
                 removed_cnt = len(getattr(tracker, "battle_exhaust_pile", []) or []) if tracker is not None else 0
                 inspected = inspect_card_cost_and_conditions(
                     card=card_data,
                     stamina=obs.stamina,
                     genki=obs.genki,
-                    buffs=obs.buffs,
+                    buffs=eval_buffs,
                     card_uses_remaining=card_uses,
                     used_limit_cards=used_limit_cards,
                     max_stamina=obs.max_stamina,
                     turn=obs.turn,
                     turns_remaining=obs.turns_remaining,
                     score=obs.score,
+                    stance=eff_stance,
                     removed_count=removed_cnt,
                 )
 
@@ -216,14 +305,44 @@ class PromptBuilder:
                         card_data.get("limit_count") == 1
                         and (card.card_id in used_limit_cards or c_base in used_limit_cards)
                     )
-                    buff_only_fail = (
+                    buff_or_cond_fail = (
                         card.cost_type == "buff"
-                        or any(k in reason for k in ("motivation", "goodImpressionTurns", "goodConditionTurns", "concentration", "干劲", "好印象", "好调", "集中", "不足"))
+                        or any(
+                            k in reason
+                            for k in (
+                                "条件未满足",
+                                "需处于",
+                                "姿态",
+                                "motivation",
+                                "goodImpressionTurns",
+                                "goodConditionTurns",
+                                "concentration",
+                                "fullPowerCharge",
+                                "cumulativeFullPowerCharge",
+                                "fullPowerTimes",
+                                "preservationTimes",
+                                "stanceChangedTimes",
+                                "干劲",
+                                "好印象",
+                                "好调",
+                                "集中",
+                                "全力",
+                                "温存",
+                                "强气",
+                                "不足",
+                            )
+                        )
                     )
                     stamina_ocr_zero = (obs.stamina == 0 and card.cost_type in ("green", "red", "buff", "free"))
+                    anomaly_grown_cost_ok = (
+                        active_plan == "anomaly"
+                        and "体力不足" in reason
+                        and obs.stamina > 1
+                    )
+                    not_stamina_fail = "体力不足" not in reason
                     if (
-                        (not limit_only_fail and buff_only_fail and obs.stamina > card.hp_loss)
-                        or (limit_only_fail and (obs.stamina > card.hp_loss or stamina_ocr_zero))
+                        (not limit_only_fail and buff_or_cond_fail and (not_stamina_fail or anomaly_grown_cost_ok))
+                        or (limit_only_fail and (not_stamina_fail or stamina_ocr_zero or anomaly_grown_cost_ok))
                         or stamina_ocr_zero
                     ):
                         playable = True
@@ -465,8 +584,10 @@ class PromptBuilder:
             return self._build_detailed_battle_prompt(obs, legal_actions, tracker), legal_actions
         return self._build_detailed_option_prompt(obs, legal_actions, tracker), legal_actions
 
-    def _format_buff_str(self, buffs: Dict[str, int]) -> str:
+    def _format_buff_str(self, buffs: Dict[str, int], stance: Optional[str] = None) -> str:
         items = []
+        if stance and stance != "none":
+            items.append(f"当前指针: {_STANCE_LABEL_ZH.get(stance, stance)}")
         for k, v in buffs.items():
             if v > 0:
                 display_name = BUFF_NAME_MAP.get(k, k)
@@ -922,7 +1043,7 @@ class PromptBuilder:
             or (obs.week in (spec.midterm_week, spec.final_week))
         )
         score_progress_line = self._format_score_progress_line(obs, week_node, is_exam_stage)
-        buff_str = self._format_buff_str(obs.buffs)
+        buff_str = self._format_buff_str(obs.buffs, stance=obs.stance)
         used_str = self._format_used_limit_cards(active_tracker)
         if obs.scene_type == "battle_turn" and active_tracker.produce_deck:
             active_tracker.sync_observed_hand(
@@ -1250,7 +1371,7 @@ class PromptBuilder:
         stage_rule = stage_bonus.get("special_rule", "")
 
         # 4. Active Buffs & Used Limit Cards
-        buff_str = self._format_buff_str(obs.buffs)
+        buff_str = self._format_buff_str(obs.buffs, stance=obs.stance)
         used_str = self._format_used_limit_cards(tracker)
 
         is_exam_stage = (

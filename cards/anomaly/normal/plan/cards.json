@@ -2490,20 +2490,22 @@
       "effects": []
     },
     "availableCustomizationIds": [
-      29,
+      77,
       75,
-      77
+      29
     ],
     "availableCustomizations": [
       {
-        "id": 29,
-        "alias": "cost1",
-        "name": "コスト値-",
-        "type": "cost",
+        "id": 77,
+        "alias": "growHeldScoreAdd3",
+        "name": "成長追加",
+        "type": "effect",
         "prices": [
-          20
+          40,
+          40,
+          70
         ],
-        "maxLevel": 1
+        "maxLevel": 3
       },
       {
         "id": 75,
@@ -2518,16 +2520,14 @@
         "maxLevel": 3
       },
       {
-        "id": 77,
-        "alias": "growHeldScoreAdd3",
-        "name": "成長追加",
-        "type": "effect",
+        "id": 29,
+        "alias": "cost1",
+        "name": "コスト値-",
+        "type": "cost",
         "prices": [
-          40,
-          40,
-          70
+          20
         ],
-        "maxLevel": 3
+        "maxLevel": 1
       }
     ],
     "images": {

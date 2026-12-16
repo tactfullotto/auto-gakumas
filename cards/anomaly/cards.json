@@ -5119,7 +5119,7 @@
     "dsl": {
       "conditions": "if:isStrength",
       "cost": "stamina-=1",
-      "actions": "setStance(preservation); genki+=5; setEnthusiasmBonus(8); target:mental { g.cost-=1 }",
+      "actions": "setStance(preservation); genki+=5; setEnthusiasmBonus(8); target:mental { g.cost-=1; g.staminaCost-=1 }",
       "effects": ""
     },
     "parsedEffects": {
@@ -5197,6 +5197,15 @@
                 "type": "number",
                 "value": 1
               }
+            },
+            {
+              "type": "assignment",
+              "lhs": "g.staminaCost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
             }
           ]
         }
@@ -5264,7 +5273,7 @@
     "dsl": {
       "conditions": "if:isStrength",
       "cost": "stamina-=1",
-      "actions": "setStance(preservation); genki+=8; setEnthusiasmBonus(10); target:mental { g.cost-=1 }",
+      "actions": "setStance(preservation); genki+=8; setEnthusiasmBonus(10); target:mental { g.cost-=1; g.staminaCost-=1 }",
       "effects": ""
     },
     "parsedEffects": {
@@ -5337,6 +5346,15 @@
             {
               "type": "assignment",
               "lhs": "g.cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "g.staminaCost",
               "op": "-=",
               "rhs": {
                 "type": "number",
@@ -13356,7 +13374,7 @@
     "limit": 1,
     "contestPower": 3,
     "hidden": false,
-    "description": null,
+    "description": "スキルカード使用数追加+1\n以降1回まで、全力になった時、全力値が10以上の場合、除外以外のスキルカードを2枚まで選択し、パラメータ上昇回数増加+1・パラメータ値増加+10・体力消費コスト値増加+5\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=0",
@@ -15974,20 +15992,22 @@
       "effects": []
     },
     "availableCustomizationIds": [
-      29,
+      77,
       75,
-      77
+      29
     ],
     "availableCustomizations": [
       {
-        "id": 29,
-        "alias": "cost1",
-        "name": "コスト値-",
-        "type": "cost",
+        "id": 77,
+        "alias": "growHeldScoreAdd3",
+        "name": "成長追加",
+        "type": "effect",
         "prices": [
-          20
+          40,
+          40,
+          70
         ],
-        "maxLevel": 1
+        "maxLevel": 3
       },
       {
         "id": 75,
@@ -16002,16 +16022,14 @@
         "maxLevel": 3
       },
       {
-        "id": 77,
-        "alias": "growHeldScoreAdd3",
-        "name": "成長追加",
-        "type": "effect",
+        "id": 29,
+        "alias": "cost1",
+        "name": "コスト値-",
+        "type": "cost",
         "prices": [
-          40,
-          40,
-          70
+          20
         ],
-        "maxLevel": 3
+        "maxLevel": 1
       }
     ],
     "images": {

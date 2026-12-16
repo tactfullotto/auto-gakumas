@@ -1118,6 +1118,51 @@ class LiveScreenRecognizer:
             and int(w * 0.28) <= ((ln["bbox"][0] + ln["bbox"][2]) // 2) <= int(w * 0.72)
             for ln in lines
         )
+        norm_joined_early = _normalize_katakana_ocr(joined)
+        is_in_battle_card_modal_early = (
+            self._in_battle_scene
+            and not any(
+                k in norm_joined_early
+                for k in (
+                    "Pドリンク詳細",
+                    "ドリンク詳細",
+                    "ンク詳細",
+                    "ドリンク",
+                    "使用しますか",
+                    "受け取る",
+                    "受け取らない",
+                    "再抽選",
+                    "削除する",
+                    "削除するスキルカード",
+                    "強化する",
+                    "強化するスキルカード",
+                    "チェンジする",
+                    "チェンジで獲得",
+                    "手放すスキルカード",
+                    "カスタマイズ",
+                    "交換する",
+                    "交換確認",
+                    "交換しますか",
+                )
+            )
+            and (
+                ("使用するスキルカード" in norm_joined_early)
+                or ("使うスキルカード" in norm_joined_early)
+                or ("スキルカードを選択" in norm_joined_early)
+                or ("スキルカードを選" in norm_joined_early)
+                or ("スキルカードが選択されていません" in norm_joined_early)
+                or ("再タップで選択" in norm_joined_early)
+                or bool(re.search(r"2\s*枚\s*まで", norm_joined_early))
+                or bool(re.search(r"\b[0-2]\s*/\s*2\b", norm_joined_early))
+                or any(
+                    re.sub(r"^[ノレvV✓✔◆◇✦・\W]+", "", _normalize_katakana_ocr(ln["text"]).strip())
+                    in ("使用する", "使う", "使用", "選択", "選択する", "スキルカード選択")
+                    and ln["bbox"][1] < int(h * 0.12)
+                    and ln["bbox"][0] < int(w * 0.45)
+                    for ln in lines
+                )
+            )
+        )
         has_sys_modal = any(
             k in joined
             for k in (
@@ -1167,10 +1212,12 @@ class LiveScreenRecognizer:
                 "からいつでも変更できます",
             )
         ) or ("次回以降" in joined and "しますか" in joined) or (
-            self._in_battle_scene and dim_top_backdrop and any(k in joined for k in ("使う", "使用する"))
+            self._in_battle_scene
+            and dim_top_backdrop
+            and (not is_in_battle_card_modal_early)
+            and any(k in joined for k in ("使う", "使用する"))
         )
         has_inline_tip = any(k in joined for k in ("タップすると確認", "こちらをタップ", "確認できます"))
-        norm_joined_early = _normalize_katakana_ocr(joined)
         _explicit_lobby_headers = (
             "ミッション",
             "アチーブメント",
@@ -1356,6 +1403,7 @@ class LiveScreenRecognizer:
         )
         is_early_reward_or_change = (not is_drink_detail_popup) and (
             has_move_to_hand_btn_early
+            or is_in_battle_card_modal_early
             or any(
                 k in norm_joined_early
                 for k in (
@@ -1607,6 +1655,7 @@ class LiveScreenRecognizer:
         is_reward_or_change_modal = (not is_drink_detail_popup) and (
             is_shop_submodal_grid
             or has_move_to_hand_btn
+            or is_in_battle_card_modal_early
             or any(
                 k in norm_joined
                 for k in (
@@ -1833,6 +1882,10 @@ class LiveScreenRecognizer:
                     "受け取らない",
                 )
                 or (
+                    self._in_battle_scene
+                    and oc_reward_name in ("使用する", "使う", "選択する", "選択")
+                )
+                or (
                     oc_reward_name == "決定"
                     and any(
                         k in norm_joined
@@ -1917,6 +1970,7 @@ class LiveScreenRecognizer:
         if (not is_shop_like) and (not is_event_tooltip_hud) and (
             has_orange_reward_confirm
             or has_move_to_hand_btn
+            or is_in_battle_card_modal_early
             or is_shop_submodal_grid
             or ((not is_drink_detail_popup) and any(k in norm_joined for k in ("保留へ移動", "保留に移動", "手札に移動", "移動するスキルカード", "再タップで選択")))
             or "スキルカードを選択" in norm_joined
@@ -4883,29 +4937,113 @@ class LiveScreenRecognizer:
             and ln["bbox"][0] < int(w * 0.45)
             for ln in lines
         )
-        is_move_to_hand_flow = (
+        has_move_top_pill = has_hold_move_top_pill or any(
+            ("移動" in ln["text"])
+            and ("移動中" not in ln["text"])
+            and len(ln["text"].strip()) <= 8
+            and ln["bbox"][1] < int(h * 0.12)
+            and ln["bbox"][0] < int(w * 0.42)
+            for ln in lines
+        )
+        has_move_bottom_btn = any(
+            ln["text"].strip().lstrip("ノ◆◇✦✓✔・") in ("移動", "移動する")
+            and ln["bbox"][1] > int(h * 0.74)
+            for ln in lines
+        )
+        has_use_top_pill = any(
+            any(tok in _normalize_katakana_ocr(ln["text"]) for tok in ("使用する", "使う", "使用"))
+            and ("移動" not in ln["text"])
+            and ("使用しますか" not in ln["text"])
+            and len(ln["text"].strip()) <= 10
+            and ln["bbox"][1] < int(h * 0.12)
+            and ln["bbox"][0] < int(w * 0.45)
+            for ln in lines
+        )
+        has_use_bottom_btn = any(
+            re.sub(r"^[ノレvV✓✔◆◇✦・\W]+", "", _normalize_katakana_ocr(ln["text"]).strip()) in ("使用する", "使う", "使用")
+            and len(ln["text"].strip()) <= 8
+            and ln["bbox"][1] > int(h * 0.74)
+            for ln in lines
+        )
+        has_buff_top_pill = any(
+            ("選択" in _normalize_katakana_ocr(ln["text"]))
+            and ("移動" not in ln["text"])
+            and ("使用" not in ln["text"])
+            and ("使う" not in ln["text"])
+            and len(ln["text"].strip()) <= 12
+            and ln["bbox"][1] < int(h * 0.12)
+            and ln["bbox"][0] < int(w * 0.45)
+            for ln in lines
+        )
+        has_buff_bottom_btn = any(
+            re.sub(r"^[ノレvV✓✔◆◇✦・\W]+", "", _normalize_katakana_ocr(ln["text"]).strip()) in ("決定", "選択", "選択する")
+            and len(ln["text"].strip()) <= 8
+            and ln["bbox"][1] > int(h * 0.74)
+            for ln in lines
+        )
+        not_produce_or_shop_modal = (
             not is_customize_flow
             and not is_drink_detail_in_reward
             and not has_change_or_delete_cue
             and not has_upgrade_header
             and not has_reward_receive_cue
+        )
+        has_explicit_move_modal_cue = bool(
+            has_move_top_pill
+            or has_move_bottom_btn
+            or ("保留へ移動" in norm_joined)
+            or ("移動するスキルカード" in norm_joined)
+            or ("手札に移動" in norm_joined)
+        )
+        is_use_select_flow = bool(
+            self._in_battle_scene
+            and not_produce_or_shop_modal
+            and (not has_explicit_move_modal_cue)
+            and ("使用しますか" not in norm_joined)
+            and ("ドリンク" not in norm_joined)
+            and (
+                has_use_top_pill
+                or ("使用するスキルカード" in norm_joined)
+                or ("使うスキルカード" in norm_joined)
+                or has_use_bottom_btn
+            )
+        )
+        has_multi_select_2_cue = bool(
+            re.search(r"2\s*枚\s*まで", norm_joined)
+            or re.search(r"\b[0-2]\s*/\s*2\b", norm_joined)
+            or ("再タップで選択" in norm_joined)
+        )
+        is_buff_select_flow = bool(
+            self._in_battle_scene
+            and not_produce_or_shop_modal
+            and (not is_use_select_flow)
+            and (not has_explicit_move_modal_cue)
+            and ("使用しますか" not in norm_joined)
+            and ("ドリンク" not in norm_joined)
+            and (
+                has_buff_top_pill
+                or has_multi_select_2_cue
+                or (
+                    (
+                        "スキルカードを選択" in norm_joined
+                        or "スキルカードを選" in norm_joined
+                        or "スキルカードが選択されていません" in norm_joined
+                    )
+                    and has_buff_bottom_btn
+                )
+            )
+        )
+        is_move_to_hand_flow = (
+            not_produce_or_shop_modal
+            and not is_use_select_flow
+            and not is_buff_select_flow
             and (
                 has_hold_move_top_pill
                 or ("保留へ移動" in norm_joined)
                 or ("保留に移動" in norm_joined)
                 or ("移動するスキルカード" in norm_joined)
-                or any(
-                    ("移動" in ln["text"])
-                    and len(ln["text"].strip()) <= 8
-                    and ln["bbox"][1] < int(h * 0.12)
-                    and ln["bbox"][0] < int(w * 0.42)
-                    for ln in lines
-                )
-                or any(
-                    ln["text"].strip().lstrip("ノ◆◇✦✓✔・") in ("移動", "移動する")
-                    and ln["bbox"][1] > int(h * 0.74)
-                    for ln in lines
-                )
+                or has_move_top_pill
+                or has_move_bottom_btn
                 or (
                     self._in_battle_scene
                     and (
@@ -4923,17 +5061,37 @@ class LiveScreenRecognizer:
             is_move_to_hand_flow
             and (has_hold_move_top_pill or ("保留へ移動" in norm_joined) or ("保留に移動" in norm_joined))
         )
+        is_battle_card_select_flow = bool(
+            is_move_to_hand_flow or is_use_select_flow or is_buff_select_flow
+        )
+        battle_move_target = (
+            "held"
+            if is_hold_move_flow
+            else (
+                "use_selected"
+                if is_use_select_flow
+                else ("buff_selected" if is_buff_select_flow else "hand")
+            )
+        )
         m_max_sel = re.search(r"([23])\s*枚", norm_joined)
-        max_select_count = int(m_max_sel.group(1)) if (is_move_to_hand_flow and m_max_sel) else 1
-        self._in_battle_scene = bool(is_move_to_hand_flow)
+        m_ratio_sel = re.search(r"\b[0-3]\s*/\s*([23])\b", norm_joined)
+        if is_battle_card_select_flow and m_max_sel:
+            max_select_count = int(m_max_sel.group(1))
+        elif is_battle_card_select_flow and m_ratio_sel:
+            max_select_count = int(m_ratio_sel.group(1))
+        elif is_buff_select_flow:
+            max_select_count = 2
+        else:
+            max_select_count = 1
+        self._in_battle_scene = bool(is_battle_card_select_flow)
         is_shop_delete_flow = (
             not is_customize_flow
-            and not is_move_to_hand_flow
+            and not is_battle_card_select_flow
             and has_delete_header
         )
         is_upgrade_flow = (
             not is_customize_flow
-            and not is_move_to_hand_flow
+            and not is_battle_card_select_flow
             and not has_change_or_delete_cue
             and (has_upgrade_header or ("強化確認" in norm_joined))
         )
@@ -4941,14 +5099,14 @@ class LiveScreenRecognizer:
             want_deck_grid
             or is_upgrade_flow
             or is_shop_delete_flow
-            or is_move_to_hand_flow
+            or is_battle_card_select_flow
             or (has_change_or_delete_cue and not has_reward_receive_cue)
         )
         is_deck_trade_or_delete = (
             ("削除" in norm_joined)
             or ("手放す" in norm_joined)
             or ("チェンジ" in norm_joined and "チェンジで獲得" not in norm_joined)
-        ) and (not is_upgrade_flow) and (not is_customize_flow) and (not is_move_to_hand_flow)
+        ) and (not is_upgrade_flow) and (not is_customize_flow) and (not is_battle_card_select_flow)
 
         # 1. Inspect confirm button ("受け取る" / "決定" / "チェンジ" / "カスタマイズする"), skip pill, reroll, cancel, and optional "受け取らない" checkbox
         receive_opt: Optional[Dict[str, Any]] = None
@@ -4970,6 +5128,8 @@ class LiveScreenRecognizer:
                     or "削除する" in norm_txt
                     or (is_shop_delete_flow and "削除" in norm_txt and "削除確認" not in norm_txt)
                     or (is_move_to_hand_flow and re.sub(r"^[ノレvV✓✔◆◇✦\W]+", "", norm_txt) in ("移動", "移動する"))
+                    or (is_use_select_flow and re.sub(r"^[ノレvV✓✔◆◇✦\W]+", "", norm_txt) in ("使用", "使用する", "使う"))
+                    or (is_buff_select_flow and re.sub(r"^[ノレvV✓✔◆◇✦\W]+", "", norm_txt) in ("決定", "選択", "選択する"))
                     or "チェンジ" in norm_txt
                     or "カスタマイズする" in norm_txt
                     or ("カスタマイズ" in norm_txt and "可能" not in norm_txt and "メニュー" not in norm_txt and "確認" not in norm_txt)
@@ -4983,10 +5143,15 @@ class LiveScreenRecognizer:
                 bx1, by1, bx2, by2 = ln["bbox"]
                 btn_patch = frame[max(0, by1 - 15) : min(h, by2 + 15), max(0, bx1 - 45) : min(w, bx2 + 45)]
                 mean_r = float(btn_patch[:, :, 0].mean()) if btn_patch.size else 0.0
-                receive_active = mean_r > (205.0 if (is_shop_delete_flow or is_move_to_hand_flow) else 218.0)
+                receive_active = mean_r > (205.0 if (is_shop_delete_flow or is_battle_card_select_flow) else 218.0)
+                cleaned_norm_btn = re.sub(r"^[ノレvV✓✔◆◇✦\W]+", "", norm_txt)
                 if is_shop_delete_flow and "削除" in norm_txt:
                     opt_name = "削除する"
-                elif is_move_to_hand_flow and re.sub(r"^[ノレvV✓✔◆◇✦\W]+", "", norm_txt) in ("移動", "移動する"):
+                elif is_use_select_flow and cleaned_norm_btn in ("使用", "使用する", "使う"):
+                    opt_name = "使用する"
+                elif is_buff_select_flow and cleaned_norm_btn in ("決定", "選択", "選択する"):
+                    opt_name = "選択する" if "選択" in cleaned_norm_btn else "決定"
+                elif is_move_to_hand_flow and cleaned_norm_btn in ("移動", "移動する"):
                     opt_name = "移動する"
                 else:
                     opt_name = txt
@@ -5031,9 +5196,14 @@ class LiveScreenRecognizer:
             orange_confirm = self._ocr_bottom_orange_button(frame, w, h)
             if orange_confirm is not None and orange_confirm["bbox"]["ymin"] >= int(h * 0.74):
                 oc_name = re.sub(r"^[ノレvV✓✔◆◇✦\W]+", "", str(orange_confirm["name"] or "").strip())
-                if oc_name in ("決定", "受け取る", "強化する", "強化", "削除する", "削除", "移動する", "移動", "チェンジする", "チェンジ", "カスタマイズする", "カスタマイズ", "次へ", "確認", "はい", "OK", "受け取らない"):
+                if oc_name in ("決定", "受け取る", "強化する", "強化", "削除する", "削除", "移動する", "移動", "使用する", "使う", "使用", "選択する", "選択", "チェンジする", "チェンジ", "カスタマイズする", "カスタマイズ", "次へ", "確認", "はい", "OK", "受け取らない"):
                     if is_shop_delete_flow and oc_name in ("削除", "決定"):
                         receive_opt = dict(orange_confirm, name="削除する", title="削除する")
+                    elif is_use_select_flow and oc_name in ("使用", "使用する", "使う", "決定"):
+                        receive_opt = dict(orange_confirm, name="使用する", title="使用する")
+                    elif is_buff_select_flow and oc_name in ("選択", "選択する", "決定"):
+                        b_nm = "選択する" if "選択" in oc_name else "決定"
+                        receive_opt = dict(orange_confirm, name=b_nm, title=b_nm)
                     elif is_move_to_hand_flow and oc_name in ("移動", "移動する", "決定"):
                         receive_opt = dict(orange_confirm, name="移動する", title="移動する")
                     else:
@@ -5041,16 +5211,29 @@ class LiveScreenRecognizer:
                     receive_active = True
         selected_count_badge: Optional[int] = None
         is_two_btn_move_footer = bool(
-            is_move_to_hand_flow
+            is_battle_card_select_flow
             and (
                 cancel_opt is not None
                 or ("キャンセル" in norm_joined)
                 or ("再タップで選択" in norm_joined)
             )
         )
-        if is_move_to_hand_flow and h >= 400 and w >= 240:
+        default_battle_confirm_name = (
+            "使用する"
+            if is_use_select_flow
+            else (
+                (
+                    receive_opt["name"]
+                    if (receive_opt is not None and receive_opt.get("name") in ("決定", "選択する"))
+                    else "決定"
+                )
+                if is_buff_select_flow
+                else "移動する"
+            )
+        )
+        if is_battle_card_select_flow and h >= 400 and w >= 240:
             if is_two_btn_move_footer or max_select_count >= 2:
-                # 2-button multi-select footer: left '✕ キャンセル', right '✓ 移動' (x=0.52..0.87w, y=0.900..0.952h) with 'X/2' sub-badge
+                # 2-button multi-select footer: left '✕ キャンセル', right orange confirm (x=0.52..0.87w, y=0.900..0.952h) with 'X/2' sub-badge
                 rb_top = frame[int(h * 0.903) : int(h * 0.928), int(w * 0.54) : int(w * 0.84)]
                 rb_active = False
                 if rb_top.size > 0:
@@ -5066,16 +5249,16 @@ class LiveScreenRecognizer:
                     mode="white",
                     pad=12,
                 )
-                m_cnt = re.search(r"([0-3])\s*/\s*([23])", badge_txt)
+                m_cnt = re.search(r"([0-3])\s*/\s*([23])", badge_txt) or re.search(r"\b([0-3])\s*/\s*([23])\b", norm_joined)
                 if m_cnt:
                     selected_count_badge = int(m_cnt.group(1))
                     max_select_count = max(max_select_count, int(m_cnt.group(2)))
-                elif is_two_btn_move_footer:
+                elif is_two_btn_move_footer and not is_use_select_flow:
                     max_select_count = max(max_select_count, 2)
                     selected_count_badge = 1 if rb_active else 0
                 receive_opt = {
-                    "name": "移動する",
-                    "title": "移動する",
+                    "name": default_battle_confirm_name,
+                    "title": default_battle_confirm_name,
                     "bbox": BoundingBox(
                         xmin=int(w * 0.52),
                         ymin=int(h * 0.900),
@@ -5085,7 +5268,7 @@ class LiveScreenRecognizer:
                 }
                 receive_active = bool(rb_active and (selected_count_badge is None or selected_count_badge > 0))
             elif receive_opt is None or not receive_active:
-                # 1-button centered '✓ 移動' pill (y=0.900..0.952h, x=0.32..0.68w):
+                # 1-button centered orange pill (y=0.900..0.952h, x=0.32..0.68w):
                 # unselected brownish-orange RGB ≈ (185,116,83) vs active bright orange RGB ≈ (254,141,69).
                 mb_patch = frame[int(h * 0.904) : int(h * 0.948), int(w * 0.36) : int(w * 0.64)]
                 if mb_patch.size > 0:
@@ -5094,8 +5277,8 @@ class LiveScreenRecognizer:
                     mb_b = float(mb_patch[:, :, 2].mean())
                     if mb_r >= 220.0 and 110.0 <= mb_g <= 185.0 and mb_b <= 105.0:
                         receive_opt = {
-                            "name": "移動する",
-                            "title": "移動する",
+                            "name": default_battle_confirm_name,
+                            "title": default_battle_confirm_name,
                             "bbox": BoundingBox(
                                 xmin=int(w * 0.32),
                                 ymin=int(h * 0.900),
@@ -5130,14 +5313,15 @@ class LiveScreenRecognizer:
             )
             dont_take_checked = cb_orange >= 20
 
-        # 2. Read upper modal preview panel (upgrade uses y=0.065..0.30; 保留へ移動 uses y=0.060..0.306; deck-grid チェンジ/削除 uses y=0.155..0.345; regular rewards use y=0.37..0.59)
-        move_pv_bot_y = self._detect_move_modal_preview_bottom(frame, w, h) if is_hold_move_flow else int(h * 0.255)
+        # 2. Read upper modal preview panel (upgrade uses y=0.065..0.30; 保留へ移動 / #829 / #935 uses dynamic y=0.060..0.306; deck-grid チェンジ/削除 uses y=0.155..0.345; regular rewards use y=0.37..0.59)
+        use_dynamic_move_preview = bool(is_hold_move_flow or is_use_select_flow or is_buff_select_flow)
+        move_pv_bot_y = self._detect_move_modal_preview_bottom(frame, w, h) if use_dynamic_move_preview else int(h * 0.255)
         if is_upgrade_flow:
             pv_patch = frame[int(h * 0.065) : int(h * 0.30), int(w * 0.14) : int(w * 0.92)]
-        elif is_hold_move_flow:
+        elif use_dynamic_move_preview:
             pv_y2 = max(int(h * 0.240), min(int(h * 0.312), move_pv_bot_y + 4))
             pv_patch = frame[int(h * 0.060) : pv_y2, int(w * 0.24) : int(w * 0.94)]
-        elif is_shop_delete_flow or is_move_to_hand_flow:
+        elif is_shop_delete_flow or is_battle_card_select_flow:
             pv_patch = frame[int(h * 0.060) : int(h * 0.255), int(w * 0.14) : int(w * 0.92)]
         elif want_deck_grid:
             pv_patch = frame[int(h * 0.155) : int(h * 0.345), int(w * 0.26) : int(w * 0.92)]
@@ -5149,6 +5333,21 @@ class LiveScreenRecognizer:
             for ln in pv_res.get("lines", [])
             if ln["text"].strip() and "カスタマイズ" not in ln["text"] and "選択されていません" not in ln["text"]
         ]
+        if not pv_lines and is_battle_card_select_flow:
+            pv_band_y2 = max(int(h * 0.255), min(int(h * 0.320), move_pv_bot_y + 6))
+            pv_lines = [
+                ln["text"].strip()
+                for ln in lines
+                if ln["text"].strip()
+                and int(h * 0.060) <= ln["bbox"][1] <= pv_band_y2
+                and ln["bbox"][0] >= int(w * 0.20)
+                and "カスタマイズ" not in ln["text"]
+                and "選択されていません" not in ln["text"]
+                and "再タップで選択" not in ln["text"]
+                and "枚まで" not in ln["text"]
+                and re.sub(r"^[ノレvV✓✔◆◇✦・\W]+", "", _normalize_katakana_ocr(ln["text"]).strip())
+                not in ("移動", "移動する", "保留へ移動", "使用する", "使う", "使用", "選択", "選択する", "スキルカード選択")
+            ]
         preview_card_name = ""
         preview_effect = ""
         preview_card_id: Optional[int] = None
@@ -5168,8 +5367,8 @@ class LiveScreenRecognizer:
             matched_pv = None
         if want_deck_grid and not matched_pv and h >= 400 and w >= 240:
             # Upscaled dark-on-light fallback for short 2-char titles (e.g. 眠気) missed by full-patch OCR
-            title_y1 = int(h * (0.068 if (is_upgrade_flow or is_shop_delete_flow or is_move_to_hand_flow) else 0.158))
-            title_y2 = int(h * (0.128 if (is_upgrade_flow or is_shop_delete_flow or is_move_to_hand_flow) else 0.218))
+            title_y1 = int(h * (0.068 if (is_upgrade_flow or is_shop_delete_flow or is_battle_card_select_flow) else 0.158))
+            title_y2 = int(h * (0.128 if (is_upgrade_flow or is_shop_delete_flow or is_battle_card_select_flow) else 0.218))
             pv_title_txt = self._ocr_crop_upscaled(
                 frame,
                 (int(w * 0.25), title_y1, int(w * 0.88), title_y2),
@@ -5188,7 +5387,7 @@ class LiveScreenRecognizer:
                 elif not preview_card_name:
                     preview_card_name = cleaned_t
                     pv_lines = [cleaned_t] + pv_lines
-        if is_move_to_hand_flow and not matched_pv:
+        if is_battle_card_select_flow and not matched_pv:
             pv2_patch = frame[int(h * 0.22) : int(h * 0.46), int(w * 0.14) : int(w * 0.92)]
             pv2_res = self.ocr.recognize_array(pv2_patch)
             pv2_lines = [
@@ -5247,7 +5446,7 @@ class LiveScreenRecognizer:
 
         # 3. Check modal square card/drink slots and P-Drink cap state (3 in Hajime, 4 in H.I.F) via visual/OCR cues
         cap_count = 4 if self.scenario_id in ("hif_honsen", "hif") else 3
-        allow_trouble = ("削除" in norm_joined) and (not is_move_to_hand_flow)
+        allow_trouble = ("削除" in norm_joined) and (not is_battle_card_select_flow)
         grid_mode = (
             "customize"
             if is_customize_flow
@@ -5256,10 +5455,10 @@ class LiveScreenRecognizer:
                 if is_upgrade_flow
                 else (
                     "move_to_held"
-                    if is_hold_move_flow
+                    if use_dynamic_move_preview
                     else (
                         "move_to_hand"
-                        if is_move_to_hand_flow
+                        if is_battle_card_select_flow
                         else ("shop_delete" if is_shop_delete_flow else "default")
                     )
                 )
@@ -5301,7 +5500,7 @@ class LiveScreenRecognizer:
             else "deck_or_discard"
         )
         committed_slot_indices: List[int] = []
-        if is_move_to_hand_flow and max_select_count >= 2 and icon_slots:
+        if is_battle_card_select_flow and max_select_count >= 2 and icon_slots:
             committed_slot_indices = [
                 i
                 for i, (sx1, sy1, sx2, sy2, _) in enumerate(icon_slots)
@@ -5313,7 +5512,7 @@ class LiveScreenRecognizer:
         )
         selected_slot_indices = (
             list(committed_slot_indices)
-            if (is_move_to_hand_flow and max_select_count >= 2)
+            if (is_battle_card_select_flow and max_select_count >= 2)
             else [i for i, (_, _, _, _, is_sel) in enumerate(icon_slots) if is_sel]
         )
         effective_selected_count = (
@@ -5321,7 +5520,7 @@ class LiveScreenRecognizer:
             if selected_count_badge is not None
             else (len(committed_slot_indices) if max_select_count >= 2 else len(selected_slot_indices))
         )
-        if want_deck_grid and not receive_active and not (is_move_to_hand_flow and max_select_count >= 2):
+        if want_deck_grid and not receive_active and not (is_battle_card_select_flow and max_select_count >= 2):
             icon_slots = [(x1, y1, x2, y2, False) for x1, y1, x2, y2, _ in icon_slots]
         grid_gray_flags = [is_gray for *_, is_gray in grid_slots] if grid_slots else []
         grid_custom_flags = (
@@ -5339,7 +5538,7 @@ class LiveScreenRecognizer:
             if icon_slots
             and (is_explicit_drink_modal or ("スキルカード" not in full_joined))
             and (not want_deck_grid)
-            and (not is_move_to_hand_flow)
+            and (not is_battle_card_select_flow)
             and (not is_upgrade_flow)
             and (not is_customize_flow)
             and (not is_shop_delete_flow)
@@ -5348,7 +5547,7 @@ class LiveScreenRecognizer:
         visual_drink_hit = any(m is not None and sc >= 0.58 for m, sc in slot_matches)
         is_drink_reward = (
             (not want_deck_grid)
-            and (not is_move_to_hand_flow)
+            and (not is_battle_card_select_flow)
             and (not is_upgrade_flow)
             and (not is_customize_flow)
             and (not is_shop_delete_flow)
@@ -5460,13 +5659,20 @@ class LiveScreenRecognizer:
                 id_extra["card_id"] = preview_card_id
             elif preview_drink_id is not None:
                 id_extra["drink_id"] = preview_drink_id
-            if is_move_to_hand_flow:
-                act_name = "移動する"
-                act_title = (
-                    f"确认移动当前选中卡至保留区: {sel_label}"
-                    if is_hold_move_flow
-                    else f"确认移动当前选中卡至手牌: {sel_label}"
-                )
+            if is_battle_card_select_flow:
+                if is_use_select_flow:
+                    act_name = "使用する"
+                    act_title = f"确认使用当前选中卡: {sel_label}"
+                elif is_buff_select_flow:
+                    act_name = receive_opt["name"] if receive_opt.get("name") in ("決定", "選択する") else "決定"
+                    act_title = f"确认强化当前选中卡: {sel_label}"
+                else:
+                    act_name = "移動する"
+                    act_title = (
+                        f"确认移动当前选中卡至保留区: {sel_label}"
+                        if is_hold_move_flow
+                        else f"确认移动当前选中卡至手牌: {sel_label}"
+                    )
             elif is_upgrade_flow:
                 act_name = "強化する"
                 act_title = f"确认強化当前选中卡: {sel_label}"
@@ -5500,9 +5706,9 @@ class LiveScreenRecognizer:
                     preview_is_customized = True
             cust_tag = " 【已加点强化(カスタマイズ済)·换牌不继承!】" if preview_is_customized else ""
             move_meta_extra: Dict[str, Any] = {}
-            if is_move_to_hand_flow:
+            if is_battle_card_select_flow:
                 move_meta_extra = {
-                    "move_target": "held" if is_hold_move_flow else "hand",
+                    "move_target": battle_move_target,
                     "move_source": move_source,
                     "max_select_count": max_select_count,
                     "selected_count": effective_selected_count,
@@ -5548,13 +5754,25 @@ class LiveScreenRecognizer:
                             else f"切换查看并选中第{idx + 1}瓶候选P饮料"
                         )
                     elif want_deck_grid:
-                        if is_upgrade_flow or is_customize_flow or is_move_to_hand_flow:
+                        if is_upgrade_flow or is_customize_flow or is_battle_card_select_flow:
                             sw_name = f"预览第{idx + 1}张待选卡"
                             sw_title = f"切换选中卡库第{idx + 1}张待选卡"
                             sw_desc = (
-                                "切换查看并选中该卡库技能卡加入手牌"
-                                if is_move_to_hand_flow
-                                else "切换查看并选中该卡库技能卡进行強化/カスタマイズ"
+                                "切换查看并选中该卡库技能卡使用"
+                                if is_use_select_flow
+                                else (
+                                    "切换查看并选中该卡库技能卡强化"
+                                    if is_buff_select_flow
+                                    else (
+                                        "切换查看并选中该卡库技能卡加入保留区"
+                                        if is_hold_move_flow
+                                        else (
+                                            "切换查看并选中该卡库技能卡加入手牌"
+                                            if is_move_to_hand_flow
+                                            else "切换查看并选中该卡库技能卡进行強化/カスタマイズ"
+                                        )
+                                    )
+                                )
                             )
                         else:
                             is_gray_low = idx < len(grid_gray_flags) and grid_gray_flags[idx]
@@ -5581,10 +5799,10 @@ class LiveScreenRecognizer:
                     options.append({
                         "choice_id": len(options),
                         "slot_idx": idx,
-                        **({"is_selected": bool(idx in committed_slot_indices) if max_select_count >= 2 else bool(_is_sel)} if is_move_to_hand_flow else {}),
+                        **({"is_selected": bool(idx in committed_slot_indices) if max_select_count >= 2 else bool(_is_sel)} if is_battle_card_select_flow else {}),
                         **(
                             {
-                                "move_target": "held" if is_hold_move_flow else "hand",
+                                "move_target": battle_move_target,
                                 "move_source": move_source,
                                 "max_select_count": max_select_count,
                                 "selected_count": effective_selected_count,
@@ -5594,7 +5812,7 @@ class LiveScreenRecognizer:
                                 "preview_card_name": preview_card_name,
                                 "preview_effect": preview_effect,
                             }
-                            if is_move_to_hand_flow
+                            if is_battle_card_select_flow
                             else {}
                         ),
                         **({"drink_id": int(cd["id"])} if cd else {}),
@@ -5604,7 +5822,7 @@ class LiveScreenRecognizer:
                         "description": sw_desc,
                         "bbox": BoundingBox(xmin=x1, ymin=y1, xmax=x2, ymax=opt_y2).model_dump(),
                     })
-            if (want_deck_grid or is_deck_trade_or_delete) and cancel_opt and (not is_move_to_hand_flow):
+            if (want_deck_grid or is_deck_trade_or_delete) and cancel_opt and (not is_battle_card_select_flow):
                 options.append({
                     "choice_id": len(options),
                     "name": cancel_opt["name"],
@@ -5627,7 +5845,7 @@ class LiveScreenRecognizer:
             if want_deck_grid:
                 iter_slots = iter_slots[:24]
             for idx, (x1, y1, x2, y2, is_sel) in iter_slots:
-                if is_sel and has_unselected and not (is_move_to_hand_flow and max_select_count >= 2):
+                if is_sel and has_unselected and not (is_battle_card_select_flow and max_select_count >= 2):
                     continue
                 cd = slot_drinks[idx] if idx < len(slot_drinks) else None
                 if is_drink_reward and cd:
@@ -5642,13 +5860,13 @@ class LiveScreenRecognizer:
                         "bbox": BoundingBox(xmin=x1, ymin=y1, xmax=x2, ymax=opt_y2).model_dump(),
                     })
                 elif want_deck_grid:
-                    if is_upgrade_flow or is_customize_flow or is_move_to_hand_flow:
+                    if is_upgrade_flow or is_customize_flow or is_battle_card_select_flow:
                         options.append({
                             "choice_id": len(options),
                             "slot_idx": idx,
                             **(
                                 {
-                                    "move_target": "held" if is_hold_move_flow else "hand",
+                                    "move_target": battle_move_target,
                                     "move_source": move_source,
                                     "max_select_count": max_select_count,
                                     "selected_count": effective_selected_count,
@@ -5658,18 +5876,26 @@ class LiveScreenRecognizer:
                                     "preview_card_name": preview_card_name,
                                     "preview_effect": preview_effect,
                                 }
-                                if is_move_to_hand_flow
+                                if is_battle_card_select_flow
                                 else {}
                             ),
-                            "name": f"预览第{idx + 1}张待选卡" if (is_move_to_hand_flow and max_select_count >= 2) else f"待选卡{idx + 1}",
+                            "name": f"预览第{idx + 1}张待选卡" if (is_battle_card_select_flow and max_select_count >= 2) else f"待选卡{idx + 1}",
                             "title": f"待选卡 {idx + 1} (点击预览卡牌名称与效果)",
                             "description": (
-                                "点击预览并选中该卡库技能卡加入保留区"
-                                if is_hold_move_flow
+                                "点击预览并选中该卡库技能卡使用"
+                                if is_use_select_flow
                                 else (
-                                    "点击预览并选中该卡库技能卡加入手牌"
-                                    if is_move_to_hand_flow
-                                    else "点击预览并选中该卡库技能卡进行強化/カスタマイズ"
+                                    "点击预览并选中该卡库技能卡强化"
+                                    if is_buff_select_flow
+                                    else (
+                                        "点击预览并选中该卡库技能卡加入保留区"
+                                        if is_hold_move_flow
+                                        else (
+                                            "点击预览并选中该卡库技能卡加入手牌"
+                                            if is_move_to_hand_flow
+                                            else "点击预览并选中该卡库技能卡进行強化/カスタマイズ"
+                                        )
+                                    )
                                 )
                             ),
                             "bbox": BoundingBox(xmin=x1, ymin=y1, xmax=x2, ymax=y2).model_dump(),
@@ -5853,7 +6079,7 @@ class LiveScreenRecognizer:
             scenario_id=self.scenario_id,
             week=meta["week"],
             total_weeks=meta["total_weeks"],
-            turns_remaining=int(self._last_turns_remaining) if (is_move_to_hand_flow and self._last_turns_remaining is not None) else 10,
+            turns_remaining=int(self._last_turns_remaining) if (is_battle_card_select_flow and self._last_turns_remaining is not None) else 10,
             week_activity=f"{meta['week_label'] or ctx['week_node'].title} | 持有P点:{meta['p_points']}",
             stamina=meta["stamina"],
             max_stamina=meta["max_stamina"],

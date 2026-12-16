@@ -13695,7 +13695,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": null,
+    "description": "体力消費1\n元気が15以上の場合、使用可\n元気の130%分パラメータ上昇\nスキルカード使用数追加+1\nスキルカードを引く\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "if:genki>=15",
       "cost": "stamina-=1",
@@ -16871,7 +16871,7 @@
     "limit": 1,
     "contestPower": 15,
     "hidden": false,
-    "description": null,
+    "description": "好印象+4\n好印象強化+20%（4ターン）\nスキルカード使用数追加+1\n重複不可 レッスン中1回",
     "dsl": {
       "conditions": "",
       "cost": "cost-=0",

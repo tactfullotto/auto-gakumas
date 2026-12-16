@@ -2759,7 +2759,7 @@ ANOMALY_DSL_P_ITEM_SPECS: Tuple[Dict[str, Any], ...] = (
         "name": "たこやきテクノドッグ",
         "rarity": "SSR",
         "upgraded": False,
-        "effects_dsl": "at:stanceChanged { if:prevStance==fullPower & countCards[removed & 604]>=1 { target:604 { g.fullPowerCharge+=2; g.score+=5; g.typedCost-=2 }; holdCard(604) } limit:3 }",
+        "effects_dsl": "at:stanceChanged { if:prevStance==fullPower & countCards[removed & 604]>=1 { target:604 { g.fullPowerCharge+=2; g.score+=5; g.typedCost-=2 }; holdCard[removed](604) } limit:3 }",
         "description": "全力を解除後、除外にあるでこれーとまじっくが1枚以上の場合、でこれーとまじっくを保留に移動・でこれーとまじっくの全力値増加+2・パラメータ値増加+5・体力消費コスト値増加+2・（レッスン内3回）",
     },
     {
@@ -2768,7 +2768,7 @@ ANOMALY_DSL_P_ITEM_SPECS: Tuple[Dict[str, Any], ...] = (
         "name": "たこやきテクノドッグ+",
         "rarity": "SSR",
         "upgraded": True,
-        "effects_dsl": "at:stanceChanged { if:prevStance==fullPower & countCards[removed & 604]>=1 { target:604 { g.fullPowerCharge+=2; g.score+=12; g.typedCost-=2 }; holdCard(604) } limit:3 }",
+        "effects_dsl": "at:stanceChanged { if:prevStance==fullPower & countCards[removed & 604]>=1 { target:604 { g.fullPowerCharge+=2; g.score+=12; g.typedCost-=2 }; holdCard[removed](604) } limit:3 }",
         "description": "全力を解除後、除外にあるでこれーとまじっくが1枚以上の場合、でこれーとまじっくを保留に移動・でこれーとまじっくの全力値増加+2・パラメータ値増加+12・体力消費コスト値増加+2・（レッスン内3回）",
     },
     {

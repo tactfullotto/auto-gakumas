@@ -7,6 +7,41 @@ import sqlite3
 from typing import Any, Dict, List, Optional
 
 
+_FALLBACK_CARD_DESCRIPTIONS: Dict[int, str] = {
+    758: (
+        "体力消費1\n"
+        "元気が15以上の場合、使用可\n"
+        "元気の130%分パラメータ上昇\n"
+        "スキルカード使用数追加+1\n"
+        "スキルカードを引く\n"
+        "重複不可 レッスン中1回"
+    ),
+    833: (
+        "好印象+4\n"
+        "好印象強化+20%（4ターン）\n"
+        "スキルカード使用数追加+1\n"
+        "重複不可 レッスン中1回"
+    ),
+    935: (
+        "スキルカード使用数追加+1\n"
+        "以降1回まで、全力になった時、全力値が10以上の場合、除外以外のスキルカードを2枚まで選択し、"
+        "パラメータ上昇回数増加+1・パラメータ値増加+10・体力消費コスト値増加+5\n"
+        "重複不可 レッスン中1回"
+    ),
+}
+
+
+def _apply_card_fallbacks(row_dict: Dict[str, Any]) -> Dict[str, Any]:
+    """Populate read-only fallback descriptions for DB rows with NULL/empty description."""
+    if not (row_dict.get("description") or "").strip():
+        cid = row_dict.get("id")
+        if cid is not None:
+            fb = _FALLBACK_CARD_DESCRIPTIONS.get(int(cid))
+            if fb:
+                row_dict["description"] = fb
+    return row_dict
+
+
 class GakumasDB:
     """Provides read-only access to gakumas_library.db."""
 
@@ -61,7 +96,7 @@ class GakumasDB:
         """
         cur = self.connection.cursor()
         cur.execute(query, (plan.lower(),))
-        return [dict(row) for row in cur.fetchall()]
+        return [_apply_card_fallbacks(dict(row)) for row in cur.fetchall()]
 
     def get_drinks_for_plan(self, plan: str) -> List[Dict[str, Any]]:
         """
@@ -79,7 +114,7 @@ class GakumasDB:
         """
         cur = self.connection.cursor()
         cur.execute(query, (plan.lower(),))
-        return [dict(row) for row in cur.fetchall()]
+        return [_apply_card_fallbacks(dict(row)) for row in cur.fetchall()]
 
     def get_card_by_id(self, card_id: int) -> Optional[Dict[str, Any]]:
         """
@@ -102,7 +137,7 @@ class GakumasDB:
         cur = self.connection.cursor()
         cur.execute(query, (card_id,))
         row = cur.fetchone()
-        return dict(row) if row is not None else None
+        return _apply_card_fallbacks(dict(row)) if row is not None else None
 
     def get_drink_by_id(self, drink_id: int) -> Optional[Dict[str, Any]]:
         """

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
@@ -1203,19 +1204,40 @@ class AnomalyBattleRules(BasePlanBattleRules):
 
     FULL_POWER_AND_MISUZU_PIDS: frozenset[int] = frozenset({
         60, 65, 71, 74, 77, 82, 84, 86, 105, 109, 120, 123, 144, 147, 156, 157, 162,  # 17 fullPower
-        91, 92, 93,  # 3 preservation/fullPower Misuzu
+        91, 93,  # 2 preservation/fullPower Misuzu (#92 is strength-axis)
     })
     TOP_FP_FINISHER_BASE_IDS: frozenset[int] = frozenset({
         787, 838, 466, 406, 550, 779, 604, 797, 911, 438, 388, 905,
-        428, 434, 414, 480, 510, 522, 638, 877, 881,
+        428, 434, 414, 480, 510, 522, 638, 877, 881, 917,
     })
     FP_SETUP_CHARGE_BASE_IDS: frozenset[int] = frozenset({
-        728, 727, 753, 526, 440, 444, 718, 550, 779, 434, 414, 552, 935, 594, 737, 879, 841, 448, 486,
+        728, 727, 753, 526, 440, 444, 718, 550, 779, 434, 414, 552, 935, 594, 737, 879, 841,
+        448, 486, 492, 510, 522, 582, 638, 735, 829, 839, 847, 915,
     })
+    HOLD_ENABLER_BASE_IDS: frozenset[int] = frozenset({486, 753, 444, 528, 424, 550, 779})
+
+    @staticmethod
+    def _has_p_item(sim: "HeadlessBattleSimulator", item_ids: Tuple[int, ...]) -> bool:
+        return any(
+            int(getattr(it, "item_id", 0) or 0) in item_ids
+            for it in (getattr(sim.config, "p_items", None) or ())
+        )
+
+    @staticmethod
+    def _p_item_triggers(sim: "HeadlessBattleSimulator", item_ids: Tuple[int, ...]) -> int:
+        counts = getattr(sim, "p_item_trigger_counts", None) or {}
+        return sum(int(counts.get(iid, 0) or 0) for iid in item_ids)
+
+    @staticmethod
+    def _has_immediate_score_card(cfg: Any) -> bool:
+        top_dsl = _strip_at_blocks(str(getattr(cfg, "dsl_actions", "") or "")).lower()
+        return "score+=" in top_dsl
 
     @classmethod
     def _is_full_power_or_preservation_archetype(cls, sim: "HeadlessBattleSimulator") -> bool:
         pid = int(getattr(sim.config, "p_idol_id", 0) or 0)
+        if pid == 92:
+            return False
         if pid in cls.FULL_POWER_AND_MISUZU_PIDS:
             return True
         try:
@@ -1318,6 +1340,37 @@ class AnomalyBattleRules(BasePlanBattleRules):
                     if next_is_top or eff_rem == 2:
                         return True
 
+            # 3) #84 (#522/#523 放課後おしゃべり(+)): delayed next-turn 300% hit is wasted on final turn
+            if card_cfg.base_id == 522 and eff_rem == 1 and sim.card_uses_remaining <= 1:
+                for oc in sim.hand:
+                    if (
+                        oc.cfg.base_id != 522
+                        and self._has_immediate_score_card(oc.cfg)
+                        and sim.can_play_card(oc)
+                    ):
+                        return True
+
+            # 4) #74 (#212/#213 叶える覚悟(+)): hold #380/#381 until >=1 card is in held_pile
+            pid = int(getattr(sim.config, "p_idol_id", 0) or 0)
+            has_74_untriggered = (
+                (pid == 74 or self._has_p_item(sim, (212, 213)))
+                and self._p_item_triggers(sim, (212, 213)) < 1
+            )
+            if card_cfg.base_id == 380 and has_74_untriggered and len(sim.held_pile) == 0:
+                has_playable_hold_enabler = any(
+                    hc.cfg.base_id in self.HOLD_ENABLER_BASE_IDS and sim.can_play_card(hc)
+                    for hc in sim.hand
+                ) or any(
+                    int(getattr(dr, "drink_id", 0) or 0) == 17
+                    for dr in sim.available_drinks
+                )
+                if eff_rem >= 3 or has_playable_hold_enabler:
+                    return True
+
+            # 5) #71 (#480/#481 アイドルにしてくれた(+)): limit=1 card grows +1 scoreTimes per 全力 entry (up to 4x)
+            if card_cfg.base_id == 480 and eff_rem > 3 and int(getattr(sim, "full_power_times", 0) or 0) < 2:
+                return True
+
         if drink_cfg is not None:
             # 3) #28 初星湯 (turnsRemaining+=1; doubleCostTurns+=1): avoid doubling early-turn hand costs unnecessarily
             if drink_cfg.drink_id == 28 and eff_rem > 3:
@@ -1348,7 +1401,19 @@ class AnomalyBattleRules(BasePlanBattleRules):
         eff_rem = sim.effective_turns_remaining()
         is_fp_arch = self._is_full_power_or_preservation_archetype(sim)
         fp_chg = int(sim.buffs.get("fullPowerCharge", 0) or 0)
-        is_misuzu_pres = int(getattr(sim.config, "p_idol_id", 0) or 0) in (91, 93)
+        pid = int(getattr(sim.config, "p_idol_id", 0) or 0)
+        is_misuzu_pres = pid in (91, 93)
+        has_71_untriggered = (
+            (pid == 71 or self._has_p_item(sim, (206, 207)))
+            and self._p_item_triggers(sim, (206, 207)) < 1
+        )
+        has_74_untriggered = (
+            (pid == 74 or self._has_p_item(sim, (212, 213)))
+            and self._p_item_triggers(sim, (212, 213)) < 1
+        )
+        is_82 = pid == 82 or self._has_p_item(sim, (234, 235))
+        is_105 = pid == 105 or self._has_p_item(sim, (315, 316))
+        has_played_582 = any(c.cfg.base_id == 582 for c in sim.exhaust_pile)
 
         for a in legal_actions:
             kind, idx = action_map.get(a, ("", -1))
@@ -1356,8 +1421,14 @@ class AnomalyBattleRules(BasePlanBattleRules):
                 inst = sim.hand[idx]
                 bid = inst.cfg.base_id
                 dsl_l = (inst.cfg.dsl_actions or "").lower()
+                top_dsl_l = _strip_at_blocks(inst.cfg.dsl_actions or "").lower()
                 if sim.stance == "fullPower":
                     if bid == 787 and eff_rem == 1:
+                        if float(priors[a]) < 0.45:
+                            priors[a] = 0.45
+                            modified = True
+                    elif bid == 604:
+                        # #109 (#329/#330 たこやきテクノドッグ(+)): play #604/#605 in 全力 so it sits in 除外 at release
                         if float(priors[a]) < 0.45:
                             priors[a] = 0.45
                             modified = True
@@ -1368,6 +1439,12 @@ class AnomalyBattleRules(BasePlanBattleRules):
                     if is_misuzu_pres and "preservation" in inst.cfg._effect_names:
                         if float(priors[a]) < 0.36:
                             priors[a] = 0.36
+                            modified = True
+                    if is_105 and int(getattr(sim, "turn_cards_used", 0) or 0) < 3 and (
+                        sim.is_free_action_card(inst) or "cardusesremaining+=" in top_dsl_l
+                    ):
+                        if float(priors[a]) < 0.41:
+                            priors[a] = 0.41
                             modified = True
                 elif is_fp_arch:
                     if bid in self.FP_SETUP_CHARGE_BASE_IDS:
@@ -1381,6 +1458,67 @@ class AnomalyBattleRules(BasePlanBattleRules):
                         if float(priors[a]) < 0.38:
                             priors[a] = 0.38
                             modified = True
+
+                # Per-idol fullPower tactical boosts
+                # #84 (#522/#523 放課後おしゃべり(+)): play on turn before 全力 so next-turn 300% hit lands inside 全力
+                if (
+                    bid == 522
+                    and sim.stance != "fullPower"
+                    and eff_rem >= 2
+                    and int(sim.buffs.get("lockStanceTurns", 0) or 0) == 0
+                ):
+                    base_gain_522 = 5 if inst.cfg.upgraded else 2
+                    proj_gain_522 = int(
+                        math.ceil(float(base_gain_522) * (1.0 + max(0.0, sim.total_fp_charge_buff())) - 1e-9)
+                    )
+                    if fp_chg >= 10 or (fp_chg + proj_gain_522) >= 10:
+                        if float(priors[a]) < 0.44:
+                            priors[a] = 0.44
+                            modified = True
+
+                # #74 (#212/#213 叶える覚悟(+)): boost #380/#381 once >=1 card is held
+                if bid == 380 and has_74_untriggered and len(sim.held_pile) >= 1:
+                    if float(priors[a]) < 0.44:
+                        priors[a] = 0.44
+                        modified = True
+
+                # #71 (#206/#207 きみが見つけた私(+)): boost #394/#395 to unlock +60%(2T) & +10/+15 FP charge
+                if bid == 394 and has_71_untriggered and eff_rem >= 2:
+                    if float(priors[a]) < 0.45:
+                        priors[a] = 0.45
+                        modified = True
+
+                # #82 (#234/#235 まあるい春色(+)): ensure >=1 強気 entry before first 全力
+                if is_82 and int(getattr(sim, "strength_times", 0) or 0) == 0 and sim.stance != "fullPower":
+                    if bid == 510 or "strength" in inst.cfg._effect_names or "setstance(strength" in dsl_l:
+                        if float(priors[a]) < 0.45:
+                            priors[a] = 0.45
+                            modified = True
+
+                # #105 (#582/#583 待ち望んだ瞬間(+)): prioritize activating early when unplayed
+                if bid == 582 and not has_played_582:
+                    if float(priors[a]) < 0.45:
+                        priors[a] = 0.45
+                        modified = True
+
+                # #147 (#847/#848 星を散らせ(+) & #935 恩に報いる一番星): build toward 20-charge overcharge
+                if bid in (847, 935):
+                    if float(priors[a]) < 0.45:
+                        priors[a] = 0.45
+                        modified = True
+
+                # #162 (#915/#916 なにかを続ける尊さ(+) & #917/#918 わずかずつの歩み(+))
+                if bid == 915:
+                    if float(priors[a]) < 0.45:
+                        priors[a] = 0.45
+                        modified = True
+                if bid == 917 and (
+                    len(sim.held_pile) >= 1
+                    or (sim.stance == "fullPower" and sim.card_uses_remaining <= 1)
+                ):
+                    if float(priors[a]) < 0.44:
+                        priors[a] = 0.44
+                        modified = True
             elif kind == "drink" and 0 <= idx < len(sim.available_drinks):
                 dr = sim.available_drinks[idx]
                 if (

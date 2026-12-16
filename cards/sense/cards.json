@@ -2461,7 +2461,7 @@
         "name": "効果追加",
         "type": "effect",
         "prices": [
-          100
+          120
         ],
         "maxLevel": 1
       },
@@ -19652,7 +19652,7 @@
     "availableCustomizationIds": [
       65,
       29,
-      27
+      28
     ],
     "availableCustomizations": [
       {
@@ -19678,8 +19678,8 @@
         "maxLevel": 1
       },
       {
-        "id": 27,
-        "alias": "genkiAdd1_4",
+        "id": 28,
+        "alias": "genkiAdd1_9",
         "name": "元気追加",
         "type": "genki",
         "prices": [
@@ -24434,11 +24434,21 @@
       "effects": []
     },
     "availableCustomizationIds": [
+      29,
       52,
-      3,
-      29
+      3
     ],
     "availableCustomizations": [
+      {
+        "id": 29,
+        "alias": "cost1",
+        "name": "コスト値-",
+        "type": "cost",
+        "prices": [
+          20
+        ],
+        "maxLevel": 1
+      },
       {
         "id": 52,
         "alias": "goodConditionTurns2",
@@ -24457,16 +24467,6 @@
         "type": "score",
         "prices": [
           70
-        ],
-        "maxLevel": 1
-      },
-      {
-        "id": 29,
-        "alias": "cost1",
-        "name": "コスト値-",
-        "type": "cost",
-        "prices": [
-          20
         ],
         "maxLevel": 1
       }

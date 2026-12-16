@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 import logging
+import math
 import multiprocessing
 import os
 from pathlib import Path
@@ -171,7 +172,7 @@ for _np_id, _np_cfg in build_non_pidol_stage_p_item_configs().items():
     _KNOWN_STAGE_P_ITEMS.setdefault(_np_id, _np_cfg)
 
 _ANOMALY_FULL_POWER_OR_PRES_PIDS: frozenset[int] = frozenset({
-    60, 65, 71, 74, 77, 82, 84, 86, 91, 92, 93, 105, 109, 120, 123, 144, 147, 156, 157, 162,
+    60, 65, 71, 74, 77, 82, 84, 86, 91, 93, 105, 109, 120, 123, 144, 147, 156, 157, 162,
 })
 _ANOMALY_DSL_FALLBACK_SIGS_BY_PID: Dict[int, Tuple[int, ...]] = {
     59: (447,),
@@ -661,6 +662,7 @@ _MEMORY_PASSIVE_KEY_TO_BUFF = {
     "start_good_condition": "goodConditionTurns",
     "start_concentration": "concentration",
     "start_full_power_charge": "fullPowerCharge",
+    "start_card_score_growth": "allCardsScoreGrowth",
 }
 
 
@@ -888,6 +890,7 @@ def build_live_battle_config(
     eff_init_genki = max(0, int(initial_genki))
 
     mp_totals = _aggregate_memory_passives(memory_passives)
+    init_card_score_growth = max(0, int(mp_totals.get("allCardsScoreGrowth", 0) or 0))
     if any(mp_totals.values()):
         if not live_buffs:
             init_gi += mp_totals["goodImpressionTurns"]
@@ -932,6 +935,23 @@ def build_live_battle_config(
                     init_gi = 6
                 if raw_gi >= 6 and raw_mot < 3:
                     init_mot = 6
+        elif plan_l == "anomaly":
+            # Non-stage Anomaly pouches (#437/#438/#439) grant +8 card score growth on R1;
+            # #688 花ロボ（黄） is already modeled as a pure card-growth startOfStage stage P-item.
+            has_anom_pouch = any(
+                (
+                    int(it.get("item_id") or 0) in (437, 438, 439)
+                    or (
+                        int(it.get("item_id") or 0) != 688
+                        and "花ロボ" not in str(it.get("canonical_name") or it.get("name") or "")
+                        and "ポーチ" in str(it.get("canonical_name") or it.get("name") or "")
+                    )
+                )
+                for it in (equipped_p_items or ())
+                if isinstance(it, dict)
+            )
+            if has_anom_pouch and t_total < 11 and int(week or 0) < 8:
+                init_card_score_growth = max(init_card_score_growth, 8)
 
     eff_idol_name = idol_name
     if plan_l == "sense" and eff_idol_name == "[ガラクタロード] 秦谷 美鈴":
@@ -953,6 +973,7 @@ def build_live_battle_config(
         initial_perfect_condition=init_pc,
         initial_concentration=init_conc,
         initial_full_power_charge=init_fpc,
+        initial_card_score_growth=init_card_score_growth,
         total_turns=t_total,
         turn_schedule=schedule,
         randomize_turn_schedule=(t_total >= 4),
@@ -1352,6 +1373,7 @@ class LiveBattlePlanner:
         self._net: Optional[PolicyValueNet] = None
         self._ismcts: Optional[Any] = None
         self._sim: Optional[HeadlessBattleSimulator] = None
+        self._active_tracker: Optional[Any] = None
         self._card_memory_hooks: Dict[Any, Dict[str, Any]] = {}
         self._card_customizations: Dict[Any, Dict[str, Any]] = {}
         self._configured_start_buffs: Dict[str, int] = {}
@@ -1783,6 +1805,7 @@ class LiveBattlePlanner:
             custs_sig,
             p_item_ids,
             pre_drink_ids,
+            int(pre_battle_cfg.initial_card_score_growth or 0),
             eff_ppo_episodes,
             int(self.cfg.ppo_hidden_dim),
             int(self.cfg.finisher_hold_min_turns_remaining),
@@ -2155,6 +2178,7 @@ class LiveBattlePlanner:
         self._net = None
         self._ismcts = None
         self._sim = None
+        self._active_tracker = None
         self._card_memory_hooks = {}
         self._card_customizations = {}
         self._configured_start_buffs = {}
@@ -2354,6 +2378,7 @@ class LiveBattlePlanner:
                     self._battle_cfg.initial_good_condition,
                     self._battle_cfg.initial_concentration,
                     self._battle_cfg.initial_full_power_charge,
+                    self._battle_cfg.initial_card_score_growth,
                 )
                 if str(obs.plan or "").strip().lower() == "anomaly"
                 else (
@@ -2600,6 +2625,10 @@ class LiveBattlePlanner:
             use_misuzu_legacy=use_legacy,
         ) or _make_card_config(self.db, cid)
         inst = CardInstance(uid=new_uid, cfg=cfg_new)
+        if inst.cfg._has_score_action and self._battle_cfg is not None:
+            init_g = int(getattr(self._battle_cfg, "initial_card_score_growth", 0) or 0)
+            if init_g > 0:
+                inst.growth["g.score"] = float(inst.growth.get("g.score", 0.0) or 0.0) + float(init_g)
         self._sim._all_instances[new_uid] = inst
         return inst
 
@@ -2743,6 +2772,7 @@ class LiveBattlePlanner:
         is_new_turn = actual_turn != sim.turn
         if is_new_turn:
             if actual_turn > sim.turn:
+                enthusiasm_extended = False
                 for _ in range(actual_turn - sim.turn):
                     sim.timed_gi_effect_buffs = sim._step_timed_buffs(sim.timed_gi_effect_buffs)
                     sim.timed_gi_gain_buffs = sim._step_timed_buffs(sim.timed_gi_gain_buffs)
@@ -2761,10 +2791,18 @@ class LiveBattlePlanner:
                     sim.timed_fp_charge_buff = sim._step_timed_buffs(sim.timed_fp_charge_buff)
                     sim.timed_fp_effect_buff = sim._step_timed_buffs(sim.timed_fp_effect_buff)
                     sim.timed_strength_effect_buff = sim._step_timed_buffs(sim.timed_strength_effect_buff)
+                    if getattr(sim, "_is_anomaly_plan", False) and getattr(sim, "timed_buff_cost_increase", None):
+                        sim.timed_buff_cost_increase = sim._step_timed_buffs(sim.timed_buff_cost_increase)
+                        sim.buffs["doubleBuffCostTurns"] = sum(
+                            int(v) for v, _t, _f in sim.timed_buff_cost_increase
+                        )
                     if sim.enthusiasm_extension_turns > 0:
                         sim.enthusiasm_extension_turns -= 1
+                        enthusiasm_extended = True
                     else:
                         sim.enthusiasm = 0
+                        sim._enthusiasm_active_turn = -1
+                        enthusiasm_extended = False
                     # Step trigger ttl/delay when real game advanced a turn without sim.end_turn() running,
                     # and consume already-realized unconditional startOfTurn/afterStartOfTurn/turn triggers
                     # (e.g. #771/#772 genki+2 & delay:3 burst, #516/#517 ticks, #399 drawCard) whose effects
@@ -2788,6 +2826,8 @@ class LiveBattlePlanner:
                             continue
                         surviving_tr.append(tr)
                     sim.triggers = surviving_tr
+                if enthusiasm_extended:
+                    sim._enthusiasm_active_turn = actual_turn
             sim.turn_cards_used = 0
             sim.fresh_turn_stat_buffs.clear()
         sim.in_unfresh_phase = False
@@ -2884,6 +2924,9 @@ class LiveBattlePlanner:
                     if "goodConditionTurns-=" in c_cost_s or "goodConditionTurns>=" in c_cond_s:
                         has_grey_gc_card = True
 
+        prev_sim_stance = sim.stance
+        prev_sim_fp = int(sim.buffs.get("fullPowerCharge", 0) or 0)
+
         for k in (
             "goodImpressionTurns",
             "motivation",
@@ -2926,9 +2969,37 @@ class LiveBattlePlanner:
 
         if "enthusiasm" in obs.buffs and obs.buffs["enthusiasm"] is not None:
             sim.enthusiasm = max(0, int(obs.buffs["enthusiasm"]))
+            sim._enthusiasm_active_turn = actual_turn if sim.enthusiasm > 0 else -1
+        elif (
+            (is_new_turn or sim.turn_cards_used == 0)
+            and int(getattr(sim, "enthusiasm_extension_turns", 0) or 0) <= 0
+            and int(getattr(sim, "_enthusiasm_active_turn", -1) or -1) != actual_turn
+        ):
+            sim.enthusiasm = 0
+            sim._enthusiasm_active_turn = -1
         raw_obs_stance = getattr(obs, "stance", None) or obs.buffs.get("stance")
         if isinstance(raw_obs_stance, str) and raw_obs_stance in KNOWN_STANCE_NAMES:
+            if sim._stance_family(raw_obs_stance) != sim._stance_family(prev_sim_stance) and raw_obs_stance != "none":
+                new_fam = sim._stance_family(raw_obs_stance)
+                if new_fam == "preservation":
+                    sim.preservation_times += 1
+                elif new_fam == "strength":
+                    sim.strength_times += 1
+                elif new_fam == "fullPower":
+                    sim.full_power_times += 1
             sim.stance = raw_obs_stance
+        cur_sim_fp = int(sim.buffs.get("fullPowerCharge", 0) or 0)
+        expected_sim_fp = (
+            max(0, prev_sim_fp - 10)
+            if (prev_sim_stance != "fullPower" and sim.stance == "fullPower")
+            else prev_sim_fp
+        )
+        if cur_sim_fp > expected_sim_fp:
+            sim.cumulative_full_power_charge += cur_sim_fp - expected_sim_fp
+        sim.cumulative_full_power_charge = max(
+            int(sim.cumulative_full_power_charge or 0),
+            int(sim.full_power_times or 0) * 10 + cur_sim_fp,
+        )
         obs_held_cnt = getattr(obs, "held_count", None)
         if obs_held_cnt is not None and int(obs_held_cnt) == 0 and sim.held_pile:
             # Live HUD confirms '保留0/2': return any stale speculative held cards back to discard/draw
@@ -3090,9 +3161,14 @@ class LiveBattlePlanner:
                     cost_var, eff_amt = sim._effective_cost(inst.cfg, owner=inst)
                     vis_play = getattr(card, "visual_playable", None)
                     if cost_var not in ("cost", "stamina") and int(sim.buffs.get(cost_var, 0) or 0) < eff_amt:
-                        if cost_var in ("motivation", "concentration", "goodConditionTurns") and vis_play is not True:
+                        if cost_var in ("motivation", "concentration", "goodConditionTurns", "fullPowerCharge") and vis_play is not True:
                             continue
                         sim.buffs[cost_var] = int(eff_amt)
+                        if cost_var == "fullPowerCharge":
+                            sim.cumulative_full_power_charge = max(
+                                int(sim.cumulative_full_power_charge or 0),
+                                int(sim.full_power_times or 0) * 10 + int(eff_amt),
+                            )
                     elif (
                         vis_play is True
                         and cost_var in ("cost", "stamina")
@@ -3115,6 +3191,79 @@ class LiveBattlePlanner:
                                 continue
                             if int(sim.buffs.get(bk, 0) or 0) < int(req_s):
                                 sim.buffs[bk] = int(req_s)
+                        if vis_play is True:
+                            dsl_cond_only = str(row.get("dsl_conditions") or "")
+                            if dsl_cond_only:
+                                for ak, req_s in re.findall(
+                                    r"(fullPowerCharge|cumulativeFullPowerCharge|fullPowerTimes|preservationTimes|stanceChangedTimes)\s*>=\s*(\d+)",
+                                    dsl_cond_only,
+                                ):
+                                    req_v = int(req_s)
+                                    if ak == "fullPowerCharge":
+                                        if int(sim.buffs.get("fullPowerCharge", 0) or 0) < req_v:
+                                            sim.buffs["fullPowerCharge"] = req_v
+                                            sim.cumulative_full_power_charge = max(
+                                                int(sim.cumulative_full_power_charge or 0),
+                                                int(sim.full_power_times or 0) * 10 + req_v,
+                                            )
+                                    elif ak == "cumulativeFullPowerCharge":
+                                        if int(sim.cumulative_full_power_charge or 0) < req_v:
+                                            sim.cumulative_full_power_charge = req_v
+                                    elif ak == "fullPowerTimes":
+                                        if int(sim.full_power_times or 0) < req_v:
+                                            sim.full_power_times = req_v
+                                            sim.cumulative_full_power_charge = max(
+                                                int(sim.cumulative_full_power_charge or 0),
+                                                sim.full_power_times * 10 + int(sim.buffs.get("fullPowerCharge", 0) or 0),
+                                            )
+                                    elif ak == "preservationTimes":
+                                        if int(sim.preservation_times or 0) < req_v:
+                                            sim.preservation_times = req_v
+                                    elif ak == "stanceChangedTimes":
+                                        if sim.stance_changed_times < req_v:
+                                            deficit = req_v - sim.stance_changed_times
+                                            if sim.stance in ("strength", "strength2"):
+                                                sim.strength_times += deficit
+                                            else:
+                                                sim.preservation_times += deficit
+                                if raw_obs_stance in (None, "none"):
+                                    if "isFullPower" in dsl_cond_only and sim.stance != "fullPower":
+                                        sim.stance = "fullPower"
+                                        sim.full_power_times = max(1, int(sim.full_power_times or 0))
+                                    elif "stance==strength2" in dsl_cond_only and sim.stance != "strength2":
+                                        sim.stance = "strength2"
+                                        sim.strength_times = max(1, int(sim.strength_times or 0))
+                                    elif "isPreservation" in dsl_cond_only and sim.stance not in ("preservation", "preservation2", "leisure"):
+                                        sim.stance = "preservation"
+                                        sim.preservation_times = max(1, int(sim.preservation_times or 0))
+                                    elif "isStrength" in dsl_cond_only and sim.stance not in ("strength", "strength2"):
+                                        sim.stance = "strength"
+                                        sim.strength_times = max(1, int(sim.strength_times or 0))
+                                    elif "stance!=none" in dsl_cond_only and sim.stance == "none":
+                                        sim.stance = "preservation"
+                                        sim.preservation_times = max(1, int(sim.preservation_times or 0))
+                    if (
+                        vis_play is True
+                        and getattr(sim, "_is_anomaly_plan", False)
+                        and int(obs.stamina or 0) > 1
+                        and not sim.can_play_card(inst)
+                    ):
+                        c_var_chk, eff_chk, _ = sim._effective_cost_with_nullify(
+                            inst.cfg, owner=inst, ignore_nullify=True
+                        )
+                        if c_var_chk in ("cost", "stamina"):
+                            avail_hp = (sim.genki + sim.stamina) if c_var_chk == "cost" else sim.stamina
+                            if eff_chk > avail_hp:
+                                g_key = "g.cost" if c_var_chk == "cost" else "g.staminaCost"
+                                mult_st = max(0.25, float(sim._stance_cost_multiplier() or 1.0))
+                                for _ in range(3):
+                                    _, eff_now, _ = sim._effective_cost_with_nullify(
+                                        inst.cfg, owner=inst, ignore_nullify=True
+                                    )
+                                    if eff_now <= avail_hp:
+                                        break
+                                    bump = max(1, int(math.ceil(float(eff_now - avail_hp) / mult_st)))
+                                    inst.growth[g_key] = float(inst.growth.get(g_key, 0.0) or 0.0) + float(bump)
         elif not any(a.action_type == "play_card" for a in legal_actions):
             if sim.hand:
                 sim.discard_pile.extend(sim.hand)
@@ -3163,6 +3312,8 @@ class LiveBattlePlanner:
                     plan=eff_sync_plan,
                 )
         sim.available_drinks = live_drinks
+        if self._active_tracker is not None and hasattr(self._active_tracker, "sync_from_battle_simulator"):
+            self._active_tracker.sync_from_battle_simulator(sim)
 
     @staticmethod
     def _play_card_dup_priority(act: LegalAction) -> Tuple[int, int, int, int]:
@@ -3440,6 +3591,9 @@ class LiveBattlePlanner:
         """Run PPO+SO-ISMCTS for the current battle frame and return (choice_id, reason, debug)."""
         if not legal_actions:
             return 0, "No legal actions available", {}
+
+        if tracker is not None:
+            self._active_tracker = tracker
 
         if self._is_new_battle(obs, tracker):
             self._train_for_battle(obs, tracker)
@@ -5254,6 +5408,8 @@ class LiveBattlePlanner:
                     "pre_hand_bases": pre_hand_bases,
                     "sim_advanced_turn": bool(sim.turn > pre_turn),
                 }
+            if self._active_tracker is not None and hasattr(self._active_tracker, "sync_from_battle_simulator"):
+                self._active_tracker.sync_from_battle_simulator(sim)
         except Exception:
             # Keep live runner resilient even if UI execution differed slightly
             pass
@@ -5265,14 +5421,20 @@ class LiveBattlePlanner:
         destination: str = "hand",
         source: str = "deck_or_discard",
     ) -> None:
-        """Synchronize internal simulator held_pile/hand when live UI confirms 移動する / 保留へ移動."""
+        """Synchronize internal simulator held_pile when live UI confirms 移動する / 保留へ移動.
+
+        Safely handles all in-battle selection destinations:
+        - `"held"`: moves confirmed cards into `sim.held_pile` (cap 2 FIFO -> discard_pile).
+        - `"hand"`, `"use_selected"`, `"buff_selected"`: safe no-op (hand/play/buff state resyncs
+          directly from live HUD without polluting `held_pile`).
+        """
         if self._sim is None or not card_ids:
             return
         try:
             sim = self._sim
             dest_l = str(destination or "hand").strip().lower()
             src_l = str(source or "deck_or_discard").strip().lower()
-            if dest_l != "held":
+            if dest_l in ("hand", "use_selected", "buff_selected") or dest_l != "held":
                 return
             search_piles = (
                 (sim.hand, sim.draw_pile, sim.discard_pile)
@@ -5293,7 +5455,8 @@ class LiveBattlePlanner:
                     if idx is None:
                         idx = next((i for i, c in enumerate(pile) if c.cfg.base_id == base_id), None)
                     if idx is not None:
-                        moved_inst = pile.pop(idx)
+                        moved_inst = pile[idx]
+                        sim._remove_from_zone(pile, moved_inst)
                         break
                 if moved_inst is None:
                     cfg_new = _make_card_config(self.db, cid)

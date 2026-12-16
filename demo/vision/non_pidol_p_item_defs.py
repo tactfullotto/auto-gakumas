@@ -2129,4 +2129,15 @@ NON_PIDOL_KNOWN_P_ITEM_DEFS: List[Dict[str, Any]] = [
         "description": '相談選択時、・ランダムな特定のPドリンクを2つ獲得・Pポイント+40・相談のスキルカード削除を50%割引・以降の試験開始時、すべてのスキルカードのパラメータ値増加+12・（プロデュース中1回）',
         "effects_dsl": 'at:startOfStage { target:all { g.score+=12 }; limit:1 }',
     },
+    {
+        "item_id": 695,
+        "name": '羽もじゃ（黄）',
+        "aliases": ('羽もじゃ（黄）', '羽もじゃ(黄)'),
+        "plan": 'anomaly',
+        "mode": 'stage',
+        "source_type": 'produce',
+        "rarity": 'SSR',
+        "description": '相談選択時、・ランダムな特定のPドリンクを2つ獲得・Pポイント+20・相談のスキルカードを50%割引・以降の試験開始時、すべてのスキルカードのパラメータ値増加+12・（プロデュース中1回）',
+        "effects_dsl": 'at:startOfStage { target:all { g.score+=12 }; limit:1 }',
+    },
 ]

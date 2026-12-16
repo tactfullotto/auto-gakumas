@@ -2461,7 +2461,7 @@
         "name": "効果追加",
         "type": "effect",
         "prices": [
-          100
+          120
         ],
         "maxLevel": 1
       },

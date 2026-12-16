@@ -2781,7 +2781,7 @@
     "name": "効果追加",
     "type": "effect",
     "prices": [
-      100
+      120
     ],
     "maxLevel": 1,
     "forceInitialHand": null,
@@ -5606,7 +5606,7 @@
     "name": "元気分パラメータ+",
     "type": "score",
     "prices": [
-      70
+      100
     ],
     "maxLevel": 1,
     "forceInitialHand": null,

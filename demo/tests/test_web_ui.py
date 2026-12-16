@@ -1185,9 +1185,9 @@ def test_p_item_non_pidol_alignment_filtering_and_icons(web_server):
     missing_plans = [it["item_id"] for it in p_items if str(it.get("plan") or "") not in ("free", "sense", "logic", "anomaly")]
     assert not missing_plans, f"P-items missing plan: {missing_plans}"
 
-    # All 203 upstream non-pIdol P-items must be registered (support + produce)
+    # All 204 upstream non-pIdol P-items must be registered (support + produce)
     non_pidol = [it for it in p_items if str(it.get("source_type") or "") != "pIdol"]
-    assert len(non_pidol) == 203
+    assert len(non_pidol) == 204
 
     expected_plans = {
         404: "logic",
@@ -1202,6 +1202,7 @@ def test_p_item_non_pidol_alignment_filtering_and_icons(web_server):
         9142: "sense",
         427: "sense",
         440: "anomaly",
+        695: "anomaly",
         3: "sense",
         5: "logic",
     }
@@ -1221,6 +1222,7 @@ def test_p_item_non_pidol_alignment_filtering_and_icons(web_server):
         9142: "/assets/p_items/icons/124.png",
         3: "/assets/p_items/icons/3.png",
         427: "/assets/p_items/icons/427.png",
+        695: "/assets/p_items/icons/695.png",
     }
     for iid, exp_url in expected_icons.items():
         assert by_id[iid].get("icon_url") == exp_url

@@ -1074,7 +1074,7 @@ def evaluate_single_condition(condition_expr: str, context: Dict[str, Any]) -> T
 
     if clean_expr == "isPreservation":
         stance = str(context.get("stance", "none"))
-        is_ok = bool(context.get("isPreservation") or stance in ("preservation", "preservation2"))
+        is_ok = bool(context.get("isPreservation") or stance in ("preservation", "preservation2", "leisure"))
         return is_ok, "" if is_ok else "需处于温存姿态"
 
     if clean_expr == "isStrength":
@@ -1202,6 +1202,8 @@ def _describe_single_condition_zh(cond_expr: str, context: Optional[Dict[str, An
                 desc = f"需本场进过全力姿态≥{rhs}次"
             elif lhs == "preservationTimes":
                 desc = f"需本场进入温存≥{rhs}次"
+            elif lhs == "strengthTimes":
+                desc = f"需本场进入强气≥{rhs}次"
             elif lhs == "stanceChangedTimes":
                 desc = f"需本场切换姿态≥{rhs}次"
             else:
@@ -1237,7 +1239,14 @@ def format_card_conditions_zh(
     m_cost = re.match(r"^([a-zA-Z]+)-=(\d+)$", cost_s)
     if m_cost and m_cost.group(1) not in ("cost", "stamina"):
         var, amt = m_cost.group(1), int(m_cost.group(2))
-        eff_amt = amt * 2 if (context and int(context.get("doubleBuffCostTurns", 0) or 0) > 0) else amt
+        dbc = int(context.get("doubleBuffCostTurns", 0) or 0) if context else 0
+        is_anomaly_ctx = var == "fullPowerCharge" or (
+            bool(context) and str(context.get("plan") or "").strip().lower() == "anomaly"
+        )
+        if dbc > 0:
+            eff_amt = (amt + dbc) if is_anomaly_ctx else (amt * 2)
+        else:
+            eff_amt = amt
         var_zh = _COST_BUFF_ZH.get(var, var)
         if context is not None:
             cur_v = int(context.get(var, 0) or 0)
@@ -1248,7 +1257,7 @@ def format_card_conditions_zh(
 
     cond_s = (dsl_conditions or "").strip()
     if cond_s:
-        for sub_c in [c.strip() for c in cond_s.split(";") if c.strip()]:
+        for sub_c in [c.strip() for c in re.split(r"[;&]", cond_s) if c.strip()]:
             zh = _describe_single_condition_zh(sub_c, context=context)
             if zh:
                 parts.append(zh)
@@ -1384,22 +1393,32 @@ def inspect_card_cost_and_conditions(
     dsl_actions = (card.get("dsl_actions") or "").strip()
     dsl_effects = (card.get("dsl_effects") or "").strip()
 
-    cur_stance = str(stance or buffs.get("stance") or "none")
-    context: Dict[str, Any] = {
-        "stamina": stamina,
-        "maxStamina": max_stamina,
-        "genki": genki,
-        "score": score,
-        "turn": turn,
-        "turnsElapsed": max(0, turn - 1),
-        "turnsRemaining": turns_remaining,
-        "removedCards": removed_count,
-        "stance": cur_stance,
-        "isFullPower": cur_stance == "fullPower" or bool(buffs.get("isFullPower")),
-        "isPreservation": cur_stance in ("preservation", "preservation2", "leisure") or bool(buffs.get("isPreservation")),
-        "isStrength": cur_stance in ("strength", "strength2") or bool(buffs.get("isStrength")),
-    }
-    context.update(buffs)
+    raw_stance = stance if (stance and stance != "none") else (buffs.get("stance") or stance or "none")
+    cur_stance = str(raw_stance or "none")
+    battle_plan = str(card.get("battle_plan") or "").strip().lower()
+    card_plan = str(card.get("plan") or "").strip().lower()
+    buff_plan = str(buffs.get("plan") or "").strip().lower()
+    is_anomaly_card = "anomaly" in (battle_plan, card_plan, buff_plan)
+    eff_plan = "anomaly" if is_anomaly_card else (battle_plan or card_plan or buff_plan)
+
+    context: Dict[str, Any] = dict(buffs)
+    context.update(
+        {
+            "plan": eff_plan,
+            "stamina": stamina,
+            "maxStamina": max_stamina,
+            "genki": genki,
+            "score": score,
+            "turn": turn,
+            "turnsElapsed": max(0, turn - 1),
+            "turnsRemaining": turns_remaining,
+            "removedCards": removed_count,
+            "stance": cur_stance,
+            "isFullPower": cur_stance == "fullPower" or bool(buffs.get("isFullPower")),
+            "isPreservation": cur_stance in ("preservation", "preservation2", "leisure") or bool(buffs.get("isPreservation")),
+            "isStrength": cur_stance in ("strength", "strength2") or bool(buffs.get("isStrength")),
+        }
+    )
 
     stance_cost_mult = (
         2.0
@@ -1412,7 +1431,6 @@ def inspect_card_cost_and_conditions(
         if cur_stance == "leisure"
         else 1.0
     )
-    is_anomaly_card = str(card.get("plan") or "").strip().lower() == "anomaly"
 
     cost_type = "free"
     raw_cost = 0
@@ -1439,7 +1457,14 @@ def inspect_card_cost_and_conditions(
                     - int(buffs.get("costReduction", 0) or 0)
                     + int(buffs.get("costIncrease", 0) or 0),
                 )
-                if buffs.get("nullifyCostCards", 0) > 0:
+                is_nullified = (
+                    buffs.get("nullifyCostCards", 0) > 0
+                    or (
+                        str(card.get("type") or "").strip().lower() == "active"
+                        and buffs.get("nullifyCostActiveCards", 0) > 0
+                    )
+                )
+                if is_nullified:
                     effective_cost = 0
                 else:
                     effective_cost = unnullified_cost
@@ -1461,7 +1486,13 @@ def inspect_card_cost_and_conditions(
                 gate_hp_cost = effective_cost
             else:
                 cost_type = "buff"
-                effective_cost = raw_cost * 2 if buffs.get("doubleBuffCostTurns", 0) > 0 else raw_cost
+                dbc = int(buffs.get("doubleBuffCostTurns", 0) or 0)
+                if dbc > 0:
+                    effective_cost = (
+                        (raw_cost + dbc) if (var == "fullPowerCharge" or is_anomaly_card) else (raw_cost * 2)
+                    )
+                else:
+                    effective_cost = raw_cost
                 curr_buff_val = buffs.get(var, 0)
                 if curr_buff_val < effective_cost:
                     buff_cost_fail = f"{var}不足(需{effective_cost},当前{curr_buff_val})"
@@ -1509,7 +1540,7 @@ def inspect_card_cost_and_conditions(
         else:
             reason = f"体力不足(需扣血{gate_hp_cost},当前体力{stamina})"
     elif dsl_cond:
-        for sub_c in [c.strip() for c in dsl_cond.split(";") if c.strip()]:
+        for sub_c in [c.strip() for c in re.split(r"[;&]", dsl_cond) if c.strip()]:
             is_satisfied, fail_reason = evaluate_single_condition(sub_c, context)
             if not is_satisfied:
                 playable = False

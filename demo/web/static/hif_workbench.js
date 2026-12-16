@@ -1323,12 +1323,15 @@ async function renderMemoryTab(options = {}) {
   const hasDirtySlotDraft = Boolean(
     slotsGrid?.querySelector?.('.hif-slot-add-bar[data-dirty="1"]')
   );
-  if (!options?.forceSlotsRender && (editingSlotField || hasDirtySlotDraft)) {
+  const planChanged = slotsGrid.dataset.renderedPlan !== plan;
+  if (!options?.forceSlotsRender && !planChanged && (editingSlotField || hasDirtySlotDraft)) {
     return;
   }
 
+  slotsGrid.dataset.renderedPlan = plan;
   slotsGrid.replaceChildren();
-  const passiveTemplates = (memCat.passive_templates || []).filter(
+  const allPassiveTemplates = memCat.passive_templates || [];
+  const passiveTemplates = allPassiveTemplates.filter(
     (pt) => !pt.plans || pt.plans.includes("all") || pt.plans.includes(plan)
   );
   const slots = st.memory_slots || [];
@@ -1353,7 +1356,12 @@ async function renderMemoryTab(options = {}) {
     for (let pIdx = 0; pIdx < curPassives.length; pIdx++) {
       const mp = curPassives[pIdx];
       const pRow = makeEl("div", "hif-passive-row");
-      pRow.appendChild(makeEl("span", "", mp.label || mp.key));
+      const tmpl = allPassiveTemplates.find((pt) => pt.key === mp.key);
+      const isForeignPlan = Boolean(
+        tmpl?.plans && !tmpl.plans.includes("all") && !tmpl.plans.includes(plan)
+      );
+      const baseLbl = tmpl?.label || mp.label || mp.key;
+      pRow.appendChild(makeEl("span", "", isForeignPlan ? `${baseLbl} (非当前职业)` : baseLbl));
       if (mp.key === "custom_note") {
         pRow.appendChild(makeEl("strong", "", mp.note || ""));
       } else {
@@ -1464,13 +1472,19 @@ function renderMemorySummary(st) {
     sumEl.textContent = "尚未配置开局通用词条。可直接在下方槽位选择词条并填写数值，点击「+词条」或直接点击「保存 4 槽位设置」提交。";
     return;
   }
+  const curPlan = String(st?.plan || "").toLowerCase();
+  const allTemplates = hifState.catalog?.memory_catalog?.passive_templates || [];
   const agg = new Map();
   for (const mp of passives) {
     if (!mp || !mp.key) continue;
     if (mp.key === "custom_note") continue;
     const val = Number(mp.value || 0);
     if (val <= 0) continue;
-    const lbl = mp.label || mp.key;
+    const tmpl = allTemplates.find((pt) => pt.key === mp.key);
+    if (curPlan && tmpl?.plans && !tmpl.plans.includes("all") && !tmpl.plans.includes(curPlan)) {
+      continue;
+    }
+    const lbl = tmpl?.label || mp.label || mp.key;
     agg.set(lbl, (agg.get(lbl) || 0) + val);
   }
   const parts = Array.from(agg.entries()).map(([lbl, total]) => `${lbl.replace("+X", `+${total}`)}`);

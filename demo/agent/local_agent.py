@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 import re
@@ -13,6 +14,7 @@ from demo.core.idol_guides import PIdolGuide, get_p_idol_guide, resolve_p_idol_i
 from demo.core.rules import strip_phased_dsl_blocks
 from demo.core.tracker import GameStateTracker
 from demo.schemas import DecisionResult, LegalAction, ScreenObservation
+from demo.sim.battle_simulator import _count_direct_action_lhs
 from demo.sim.live_battle_planner import (
     LiveBattlePlanner,
     LiveBattlePlannerConfig,
@@ -21,6 +23,21 @@ from demo.sim.live_battle_planner import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _count_direct_score_hits(row: Optional[Dict[str, Any]], dsl_text: str = "") -> int:
+    """Count direct (non-`at:` phase, non-`g.score+=` growth) `score += ...` hits on a card."""
+    if isinstance(row, dict):
+        raw_pe = row.get("parsed_effects_json")
+        if raw_pe:
+            try:
+                pe = json.loads(raw_pe) if isinstance(raw_pe, str) else raw_pe
+                if isinstance(pe, dict):
+                    return _count_direct_action_lhs(pe.get("actions"), "score")
+            except Exception:
+                pass
+    top_before_at = (dsl_text or "").split("at:", 1)[0]
+    return len(re.findall(r"(?<![a-zA-Z.])score\s*\+=", top_before_at, flags=re.IGNORECASE))
 
 
 _EFFECT_KEYWORDS: Dict[str, Tuple[str, ...]] = {
@@ -171,6 +188,14 @@ _FORBIDDEN_NAME_TOKENS_BY_P_IDOL: Dict[int, Tuple[str, ...]] = {
     163: ("届いて", "キセキの魔法"),
 }
 _BANNED_DRINK_IDS = frozenset({19})  # #19 初星スペシャル青汁 (random SSR generation banned)
+_FORBID_REMOVE_LIMIT_CUSTOMIZE_BASE_IDS = frozenset({604, 915, 917})
+_FORBID_REMOVE_LIMIT_CUSTOMIZE_NAMES: Tuple[str, ...] = (
+    "でこれーとまじっく",
+    "なにかを続ける尊さ",
+    "わずかずつの歩み",
+)
+_BATTLE_SELECT_CONFIRM_NAMES: Tuple[str, ...] = ("移動する", "使用する", "決定", "選択する")
+_BATTLE_SELECT_TARGETS: Tuple[str, ...] = ("hand", "held", "use_selected", "buff_selected")
 
 
 class LocalHybridDecisionAgent:
@@ -250,6 +275,8 @@ class LocalHybridDecisionAgent:
         self._customize_clicked_tiles: Set[str] = set()
         self._customize_cards_tried: int = 0
         self._customize_done_count: int = 0
+        self._customize_target_card_id: Optional[int] = None
+        self._customize_target_card_name: str = ""
         self._shop_card_popup_guard: bool = False
         self._shop_expecting_drink_confirm: bool = False
         self._shop_pending_drink_id: Optional[int] = None
@@ -527,6 +554,8 @@ class LocalHybridDecisionAgent:
         self._customize_clicked_tiles.clear()
         self._customize_cards_tried = 0
         self._customize_done_count = 0
+        self._customize_target_card_id = None
+        self._customize_target_card_name = ""
         self._shop_card_popup_guard = False
         self._shop_expecting_drink_confirm = False
         self._shop_pending_drink_id = None
@@ -600,9 +629,13 @@ class LocalHybridDecisionAgent:
 
         rec_eff: Optional[str] = None
         if pid is not None:
-            p_row = self.db.get_p_idol_by_id(int(pid))
-            if p_row and p_row.get("recommended_effect"):
-                rec_eff = str(p_row["recommended_effect"])
+            if int(pid) == 92:
+                # #92 [ゆっくり、一歩ずつ] 秦谷 美鈴 (SR) is a 強気 (strength) axis idol (override DB preservation).
+                rec_eff = "strength"
+            else:
+                p_row = self.db.get_p_idol_by_id(int(pid))
+                if p_row and p_row.get("recommended_effect"):
+                    rec_eff = str(p_row["recommended_effect"])
 
         guide = get_p_idol_guide(pid)
         if not rec_eff and guide is not None:
@@ -885,6 +918,7 @@ class LocalHybridDecisionAgent:
         check_same_card: bool = True,
         ignore_upgrade: bool = False,
         is_customized: bool = False,
+        for_upgrade: bool = False,
     ) -> int:
         """Score a skill card by idol `recommended_effect`, PIdolGuide, rarity, and deck quality."""
         row = self.db.get_card_by_id(int(card_id)) if card_id else None
@@ -1090,8 +1124,16 @@ class LocalHybridDecisionAgent:
         if "doublecardeffectcards+=" in top_level_dsl:
             score += 1_600
 
-        # Anomaly Full-Power & Preservation (Misuzu) archetype drafting bonuses / anti-synergy guards
-        if plan.lower() == "anomaly" and target_effect in ("fullPower", "fullPowerPoint", "fullPowerCharge", "preservation"):
+        eff_pid_score = p_idol_id if p_idol_id is not None else (
+            getattr(self.tracker, "p_idol_id", None) if self.tracker is not None else None
+        )
+        is_excluded_strength_pid = eff_pid_score in (92, 129, 135, 161, 168)
+        # Anomaly Full-Power & Preservation (Misuzu #91/#93) archetype drafting bonuses / anti-synergy guards
+        if (
+            plan.lower() == "anomaly"
+            and (not is_excluded_strength_pid)
+            and target_effect in ("fullPower", "fullPowerPoint", "fullPowerCharge", "preservation")
+        ):
             m_fpc = re.findall(r"fullpowercharge\s*\+=\s*(\d+)", dsl)
             max_fpc_gain = max((int(x) for x in m_fpc), default=0)
             if (
@@ -1105,7 +1147,7 @@ class LocalHybridDecisionAgent:
                 or "holdselected" in dsl
                 or "holdthiscard" in dsl
                 or "cumulativefullpowercharge" in dsl
-                or (ctype == "active" and "isfullpower" in dsl and dsl.count("score+=") >= 2)
+                or (ctype == "active" and "isfullpower" in dsl and _count_direct_score_hits(row, dsl) >= 2)
             ):
                 score += 1_500 if base_id in (787, 753, 728, 727, 779, 718) else 850
             if base_id in (546, 590, 486, 414, 552, 594) or (
@@ -1113,12 +1155,55 @@ class LocalHybridDecisionAgent:
                 and ("cardusesremaining+=" in dsl or "fullpowercharge+=" in dsl)
             ):
                 score += 450
-            if (p_idol_id in (91, 93) or target_effect == "preservation") and (
+            if (eff_pid_score in (91, 93) or target_effect == "preservation") and (
                 "setstance(leisure" in dsl or "setstance(preservation" in dsl
             ):
                 score += 650
             if "stance==strength2" in dsl_cond.replace(" ", "") or "強気2段階目の場合" in text_l:
                 score -= 1_400
+
+        # Per-idol Anomaly Full-Power synergies (strictly scoped to the 19 Full-Power P-idols: 17 fullPower + #91/#93)
+        if plan.lower() == "anomaly" and eff_pid_score is not None and not is_excluded_strength_pid:
+            dsl_nospace = dsl.replace(" ", "")
+            dsl_cond_nospace = dsl_cond.replace(" ", "")
+            # Confirmed Ruling #4: 全力効果 includes 全力値+, 全力の場合使用可 (dsl_cond),
+            # 累積全力値增伤 (dsl actions/effects only, NOT dsl_cond like #911), and 全力強化/全力値増加量バフ.
+            is_fp_effect_card = bool(
+                "fullpowercharge+=" in dsl_nospace
+                or "isfullpower" in dsl_cond_nospace
+                or "stance==fullpower" in dsl_cond_nospace
+                or "cumulativefullpowercharge" in dsl_nospace
+                or "setfullpowereffectbuff" in dsl_nospace
+                or "setfullpowerchargebuff" in dsl_nospace
+            )
+            if eff_pid_score == 82:
+                # #82 雪解けに 麻央: boost 全力効果 Active cards & light +1使用数/強気 bridge if deck has <= 1 強気 card
+                if ctype == "active" and is_fp_effect_card:
+                    score += 550
+                if base_id in (702, 438, 432):
+                    strength_in_deck = 0
+                    if self.tracker is not None and self.tracker.produce_deck:
+                        for _cid_str in self.tracker.produce_deck:
+                            _r_str = self.db.get_card_by_id(int(_cid_str))
+                            if _r_str is None:
+                                continue
+                            _dsl_str = f"{_r_str.get('dsl_actions') or ''} {_r_str.get('dsl_effects') or ''}".lower().replace(" ", "")
+                            if "setstance(strength" in _dsl_str or str(_r_str.get("recommended_effect") or "") == "strength":
+                                strength_in_deck += 1
+                    if strength_in_deck <= 1:
+                        score += 900
+            elif eff_pid_score in (93, 123, 157):
+                # #93/#123/#157: scale #544/#545, #735/#736, #881/#882 via 全力効果 cards
+                if is_fp_effect_card:
+                    score += 500
+            elif eff_pid_score == 105:
+                # #105 Star-mine 星南: cards combining 温存 + fullpowercharge+= and +1使用数 engines
+                has_pres_fpc = (
+                    ("setstance(preservation" in dsl_nospace or "setstance(leisure" in dsl_nospace or "温存" in text_l)
+                    and ("fullpowercharge+=" in dsl_nospace)
+                )
+                if has_pres_fpc or is_free_action_card:
+                    score += 550
 
         deck_count = 0
         family_in_deck = False
@@ -1239,21 +1324,22 @@ class LocalHybridDecisionAgent:
                 score += 1_800
 
         # Protect & prioritize mandatory trigger cards required by this idol's unique P-item (`usedCardBaseId==N`)
-        eff_pid_score = p_idol_id if p_idol_id is not None else (
-            getattr(self.tracker, "p_idol_id", None) if self.tracker is not None else None
-        )
         is_idol_required_trigger = False
         if eff_pid_score is not None and base_id:
             from demo.sim.p_item_dsl import get_required_trigger_card_base_ids
 
             is_idol_required_trigger = base_id in get_required_trigger_card_base_ids(eff_pid_score)
-        has_idol_trigger_protection = bool(is_idol_required_trigger and (not for_removal or deck_count < 2))
+        has_idol_trigger_protection = bool(is_idol_required_trigger and (not for_removal or deck_count <= 1))
         if is_idol_required_trigger:
             if for_removal:
-                if deck_count < 2:
-                    score += 4_000
-            elif not family_in_deck:
-                score += 3_200
+                if deck_count <= 1:
+                    score += 15_000
+            elif deck_count == 0 or not family_in_deck:
+                score += 3_500
+            elif for_upgrade and not upgraded:
+                score += 3_500
+            elif not upgraded:
+                score += 1_200
 
         # Apply user-configured card priorities, locks, and manual numeric score overrides
         user_priority = self._is_priority_card(card_id, base_id=base_id)
@@ -1322,7 +1408,7 @@ class LocalHybridDecisionAgent:
 
         # Same-card swap preference: on Page 2 of チェンジ, if Page 1 picked a family matching this card,
         # swapping X -> X preserves deck composition when no unwanted cards remain.
-        if is_same_change_target and not (user_priority or user_keep or is_legend_card):
+        if is_same_change_target and not (user_priority or user_keep or is_legend_card or has_idol_trigger_protection):
             if has_removable_unwanted is False:
                 return 500 if not upgraded else 300
             return -100
@@ -1331,6 +1417,8 @@ class LocalHybridDecisionAgent:
         if for_removal and deck_count >= 2:
             score -= 1_200
 
+        if for_removal and has_idol_trigger_protection:
+            return min(-15_000, -score)
         return -score if for_removal else score
 
     def _decide_home(self, legal_actions: List[LegalAction]) -> DecisionResult:
@@ -1855,6 +1943,7 @@ class LocalHybridDecisionAgent:
         desc: str,
         target_effect: Optional[str],
         plan: str,
+        p_idol_id: Optional[int] = None,
     ) -> int:
         """Score a candidate P-drink by HIF utility, extra-use/retrigger power, and idol recommended_effect."""
         row = self.db.get_drink_by_id(int(drink_id)) if drink_id else None
@@ -1873,14 +1962,18 @@ class LocalHybridDecisionAgent:
 
         score = 100
         # Top-tier action-economy & retrigger drinks
+        eff_pid_dr = p_idol_id if p_idol_id is not None else (
+            getattr(self.tracker, "p_idol_id", None) if self.tracker is not None else None
+        )
+        eff_target_dr = "strength" if eff_pid_dr in (92, 129, 135, 161, 168) else target_effect
         is_anomaly_plan_dr = str(plan or "").strip().lower() == "anomaly"
-        is_fp_or_pres_eff = target_effect in ("fullPower", "fullPowerPoint", "fullPowerCharge", "preservation")
+        is_fp_or_pres_eff = eff_target_dr in ("fullPower", "fullPowerPoint", "fullPowerCharge", "preservation")
         if is_anomaly_plan_dr and ((drink_id == 28) or ("初星湯" in text_l) or ("turnsremaining+=" in dsl)):
             score += 2150
         elif is_anomaly_plan_dr and ((drink_id == 27) or ("厳選初星チャイ" in text_l)):
-            score += -400 if target_effect == "strength" else 1250
+            score += -400 if eff_target_dr == "strength" else 1250
         elif is_anomaly_plan_dr and ((drink_id == 26) or ("初星スーパーソーダ" in text_l)):
-            score += 1100 if target_effect == "strength" else 450
+            score += 1100 if eff_target_dr == "strength" else 450
         elif is_anomaly_plan_dr and ((drink_id == 17) or ("ほっと緑茶" in text_l)):
             score += 950 if is_fp_or_pres_eff else 550
         elif is_anomaly_plan_dr and ((drink_id == 8) or ("ほうじ茶" in text_l)):
@@ -1899,11 +1992,11 @@ class LocalHybridDecisionAgent:
             score += 650
 
         # Effect alignment
-        if target_effect:
-            prim_kws = _EFFECT_KEYWORDS.get(target_effect, ())
+        if eff_target_dr:
+            prim_kws = _EFFECT_KEYWORDS.get(eff_target_dr, ())
             if any(kw in text_l for kw in prim_kws):
                 score += 600
-            sec_kws = _SECONDARY_EFFECT_KEYWORDS.get(target_effect, ())
+            sec_kws = _SECONDARY_EFFECT_KEYWORDS.get(eff_target_dr, ())
             if any(kw in text_l for kw in sec_kws):
                 score += 240
 
@@ -1973,6 +2066,110 @@ class LocalHybridDecisionAgent:
         rem_turns = int(getattr(obs, "turns_remaining", 10) or 10) if obs is not None else 10
         if same_battle_sim and getattr(sim, "turns_remaining", None) is not None:
             rem_turns = min(rem_turns, int(sim.turns_remaining))
+        row_dsl_l = str(row.get("dsl_actions") or "").lower() if row else ""
+        row_cost_l = str(row.get("dsl_cost") or "").lower().replace(" ", "") if row else ""
+        row_rarity = str(row.get("rarity") or "").upper() if row else ""
+        row_upgraded = bool((row and row.get("upgraded")) or "+" in cname or "+" in title)
+
+        # #123 #829 高みへ羽ばたく一番星 (`use_selected` 1-card in-battle play selection)
+        if move_target == "use_selected":
+            if base_id == 787 or "グランドフィナーレ" in text_all:
+                if rem_turns > 1:
+                    return -50_000
+                use_score = 25_000
+            elif base_id == 838 or "勇気を届ける一番星" in text_all:
+                use_score = 23_500
+            elif base_id in (779, 466, 877, 480, 604, 550):
+                use_score = 22_000
+            elif base_id in (797, 881, 428, 406, 911, 849, 434):
+                use_score = 20_500
+            elif ctype == "active" and (
+                "isfullpower" in row_dsl_l
+                or "cumulativefullpowercharge" in row_dsl_l
+                or row_dsl_l.count("score+=") >= 2
+            ):
+                use_score = 19_500
+            elif (
+                "cardusesremaining+=" in row_dsl_l
+                or "使用数追加" in text_all
+                or base_id in (438, 718, 702, 915, 917)
+            ):
+                use_score = 20_000 if ctype == "active" else 18_500
+            elif row_rarity == "N":
+                use_score = -1_500
+            elif ctype == "active":
+                use_score = 12_500
+            else:
+                use_score = 8_500
+            if row_upgraded and use_score > 0:
+                use_score += 300
+
+            # Affordability check against live/sim stamina + genki / stamina / fullPowerCharge
+            cur_stamina: Optional[int] = None
+            cur_genki: Optional[int] = None
+            cur_fpc: Optional[int] = None
+            buff_cost_inc: int = 0
+            if same_battle_sim:
+                cur_stamina = int(getattr(sim, "stamina", 0) or 0)
+                cur_genki = int(getattr(sim, "genki", 0) or 0)
+                sim_buffs = getattr(sim, "buffs", None) or {}
+                cur_fpc = int(sim_buffs.get("fullPowerCharge", 0) or 0)
+                buff_cost_inc = int(sim_buffs.get("doubleBuffCostTurns", 0) or 0)
+            elif obs is not None:
+                cur_stamina = int(obs.stamina) if getattr(obs, "stamina", None) is not None else 30
+                cur_genki = int(obs.genki) if getattr(obs, "genki", None) is not None else 0
+                obs_buffs = getattr(obs, "buffs", None) or {}
+                cur_fpc = int(
+                    obs_buffs.get("fullPowerCharge", obs_buffs.get("fullPowerPoint", 0)) or 0
+                )
+                buff_cost_inc = int(obs_buffs.get("doubleBuffCostTurns", 0) or 0)
+            affordable = True
+            if row_cost_l:
+                if cur_stamina is not None:
+                    m_cost = re.search(r"cost-=(\d+)", row_cost_l)
+                    if m_cost and int(m_cost.group(1)) > (cur_stamina + (cur_genki or 0)):
+                        affordable = False
+                    m_stam = re.search(r"stamina-=(\d+)", row_cost_l)
+                    if m_stam and int(m_stam.group(1)) > cur_stamina:
+                        affordable = False
+                if cur_fpc is not None:
+                    m_fpc = re.search(r"fullpowercharge-=(\d+)", row_cost_l)
+                    # Confirmed Ruling #7: 強化状態コスト増加 adds +1 on T1 and stacks to steady-state +2 on T2+
+                    # (tracked additively in buffs["doubleBuffCostTurns"]), NOT * 2!
+                    if m_fpc and (int(m_fpc.group(1)) + max(0, buff_cost_inc)) > cur_fpc:
+                        affordable = False
+            if not affordable:
+                use_score -= 20_000
+            return use_score
+
+        # #147 #935 恩に報いる一番星 (`buff_selected` 2-card multi-select: 打分回数+1・参数+10・体力消費コスト+5)
+        if move_target == "buff_selected":
+            if row_rarity == "N":
+                return -5_000
+            direct_score_hits = _count_direct_score_hits(row, row_dsl_l)
+            if direct_score_hits <= 0:
+                return -6_000
+            has_stamina_cost = "stamina-=" in row_cost_l
+            if base_id in (787, 779, 466, 838, 877):
+                buff_score = 17_000 if has_stamina_cost else 24_000
+            elif base_id in (428, 550, 905, 406, 480, 881):
+                buff_score = 16_000 if has_stamina_cost else 22_000
+            elif ctype == "active" and (
+                direct_score_hits >= 2
+                or "cumulativefullpowercharge" in row_dsl_l
+                or "isfullpower" in row_dsl_l
+            ):
+                buff_score = (15_000 if has_stamina_cost else 19_500)
+            elif ctype == "active" and direct_score_hits >= 1:
+                buff_score = (10_500 if has_stamina_cost else 15_000)
+            elif direct_score_hits >= 1:
+                buff_score = (2_000 if has_stamina_cost else 6_000)
+            else:
+                buff_score = -6_000
+            if row_upgraded and buff_score > 0:
+                buff_score += 200
+            return buff_score
+
         late_window = rem_turns <= 3 or double_armed
         hand_bases: set[int] = set()
         if obs is not None and getattr(obs, "cards", None):
@@ -2051,7 +2248,18 @@ class LocalHybridDecisionAgent:
         elif is_logic_plan:
             if (base_id == 777 or "びしっとキメ顔" in text_all) and rem_turns <= 5:
                 return 18_000
-        elif plan_l == "anomaly" or move_target == "held" or "保留" in text_all:
+        elif (
+            (plan_l == "anomaly" or move_target == "held" or "保留" in text_all)
+            and not (
+                move_target == "hand"
+                and (
+                    p_idol_id
+                    if p_idol_id is not None
+                    else (getattr(self.tracker, "p_idol_id", None) if self.tracker is not None else None)
+                )
+                in (92, 129, 135, 161, 168)
+            )
+        ):
             # Anomaly mid-battle `保留へ移動` / tutor modal priority
             cur_stance = str(
                 getattr(obs, "stance", None)
@@ -2061,8 +2269,11 @@ class LocalHybridDecisionAgent:
             in_full_power = cur_stance == "fullPower"
             if base_id == 787 or "グランドフィナーレ" in text_all:
                 return 24_000
-            if base_id in (838, 466, 406, 604, 797, 911, 550, 779, 438, 388, 849, 434, 428):
-                return 21_500 if base_id in (838, 779, 550, 604, 466) else 19_000
+            if base_id in (838, 466, 406, 604, 797, 911, 550, 779, 438, 388, 849, 434, 428, 480, 877, 881):
+                return 21_500 if base_id in (838, 779, 550, 604, 466, 480, 877, 881) else 19_000
+            if base_id == 522 or "放課後おしゃべり" in text_all:
+                # Next-turn delayed hit: keep ranked strictly below immediate 全力-turn finishers
+                return 15_500
             if row:
                 rarity_a = str(row.get("rarity") or "").upper()
                 dsl_a_l = str(row.get("dsl_actions") or "").lower()
@@ -2116,6 +2327,7 @@ class LocalHybridDecisionAgent:
         card_id: Optional[int],
         title: str = "",
         desc: str = "",
+        p_idol_id: Optional[int] = None,
     ) -> bool:
         """Return True for ordinary non-exhaust Mental (M) cards worth rerolling in early pickup/change."""
         row = self.db.get_card_by_id(int(card_id)) if card_id else None
@@ -2130,6 +2342,14 @@ class LocalHybridDecisionAgent:
         if self._is_priority_card(cid_i):
             return False
         base_id = int(row.get("base_id") or cid_i)
+        eff_pid = p_idol_id if p_idol_id is not None else (
+            getattr(self.tracker, "p_idol_id", None) if self.tracker is not None else None
+        )
+        if eff_pid is not None and base_id > 0:
+            from demo.sim.p_item_dsl import get_required_trigger_card_base_ids
+
+            if base_id in get_required_trigger_card_base_ids(eff_pid):
+                return False
         dsl = f"{row.get('dsl_actions') or ''} {row.get('dsl_effects') or ''}".lower()
         if (
             cid_i in _CORE_KEEP_CARD_IDS
@@ -2226,7 +2446,43 @@ class LocalHybridDecisionAgent:
         cust_tiles = [a for a in legal_actions if (a.payload or {}).get("is_customize_tile")]
         in_cust_menu = bool(cust_tiles) or any(str((a.payload or {}).get("name") or "") == "一覧に戻る" for a in legal_actions)
         if in_cust_menu:
+            cust_exit = next(
+                (a for a in legal_actions if str((a.payload or {}).get("name") or "") in ("一覧に戻る", "終了", "戻る", "もどる", "キャンセル")),
+                None,
+            )
             if cust_tiles:
+                # Detect target card being customized to guard against #37 レッスン中1回の制限削除 anti-synergy
+                # on cards whose P-item / 再演 requires entering 除外 (removed): #604/#605, #915/#916, #917/#918.
+                forbid_remove_limit = False
+                if any(nm in raw_txt for nm in _FORBID_REMOVE_LIMIT_CUSTOMIZE_NAMES):
+                    forbid_remove_limit = True
+                if not forbid_remove_limit and self._customize_target_card_id:
+                    if self._resolve_card_base_id(self._customize_target_card_id) in _FORBID_REMOVE_LIMIT_CUSTOMIZE_BASE_IDS:
+                        forbid_remove_limit = True
+                if not forbid_remove_limit and self._customize_target_card_name:
+                    if any(nm in self._customize_target_card_name for nm in _FORBID_REMOVE_LIMIT_CUSTOMIZE_NAMES):
+                        forbid_remove_limit = True
+                if not forbid_remove_limit:
+                    for _ca in legal_actions:
+                        _cp = _ca.payload or {}
+                        for _cid_key in ("card_id", "target_card_id", "base_id"):
+                            _raw_cid = _cp.get(_cid_key)
+                            if _raw_cid:
+                                try:
+                                    if self._resolve_card_base_id(int(_raw_cid)) in _FORBID_REMOVE_LIMIT_CUSTOMIZE_BASE_IDS:
+                                        forbid_remove_limit = True
+                                        break
+                                except (TypeError, ValueError):
+                                    pass
+                        if forbid_remove_limit:
+                            break
+                        _ctext = " ".join(
+                            str(_cp.get(k) or "") for k in ("card_name", "target_card_name", "title")
+                        ) + f" {_ca.description or ''}"
+                        if any(nm in _ctext for nm in _FORBID_REMOVE_LIMIT_CUSTOMIZE_NAMES):
+                            forbid_remove_limit = True
+                            break
+
                 unvisited_tiles = [
                     a for a in cust_tiles
                     if str((a.payload or {}).get("customize_tile_key") or (a.payload or {}).get("name") or "") not in self._customize_clicked_tiles
@@ -2234,6 +2490,9 @@ class LocalHybridDecisionAgent:
                 if unvisited_tiles:
                     def _cust_tile_rank(a: LegalAction) -> int:
                         nm = str((a.payload or {}).get("customize_tile_key") or (a.payload or {}).get("name") or "")
+                        nm_all = f"{nm} {a.description or ''}"
+                        if forbid_remove_limit and any(k in nm_all for k in ("制限削除", "レッスン中1回")):
+                            return -25_000
                         if any(k in nm for k in ("制限削除", "制限")):
                             return 110
                         if any(k in nm for k in ("使用数", "回数", "ターン")):
@@ -2257,6 +2516,16 @@ class LocalHybridDecisionAgent:
                         return 40
 
                     chosen_tile = max(unvisited_tiles, key=_cust_tile_rank)
+                    chosen_rank = _cust_tile_rank(chosen_tile)
+                    if chosen_rank < 0 and cust_exit is not None:
+                        self._customize_clicked_tiles.clear()
+                        self._customize_target_card_id = None
+                        self._customize_target_card_name = ""
+                        return DecisionResult(
+                            choice_id=cust_exit.choice_id,
+                            reason=f"LocalAgent(customize): Avoiding anti-synergy 制限削除 tile; exiting -> {cust_exit.description}",
+                            source="local_hybrid",
+                        )
                     tkey = str((chosen_tile.payload or {}).get("customize_tile_key") or (chosen_tile.payload or {}).get("name") or "")
                     self._customize_clicked_tiles.add(tkey)
                     return DecisionResult(
@@ -2264,12 +2533,10 @@ class LocalHybridDecisionAgent:
                         reason=f"LocalAgent(customize): Trying option -> {chosen_tile.description}",
                         source="local_hybrid",
                     )
-            cust_exit = next(
-                (a for a in legal_actions if str((a.payload or {}).get("name") or "") in ("一覧に戻る", "終了", "戻る", "もどる", "キャンセル")),
-                None,
-            )
             if cust_exit is not None:
                 self._customize_clicked_tiles.clear()
+                self._customize_target_card_id = None
+                self._customize_target_card_name = ""
                 return DecisionResult(
                     choice_id=cust_exit.choice_id,
                     reason=f"LocalAgent(customize): Exiting menu -> {cust_exit.description}",
@@ -2314,13 +2581,19 @@ class LocalHybridDecisionAgent:
                 self._reward_reroll_attempts = 0
         self._last_reward_sig = sig
 
-        # Handle drink cap or already-confirmed "決定"
-        for a in legal_actions:
-            nm = str((a.payload or {}).get("name") or "")
-            if nm == "決定" or "已勾选『受け取らない』" in str((a.payload or {}).get("title") or ""):
-                self._reward_seen_slots.clear()
-                self._reward_slot_attempts.clear()
-                return DecisionResult(choice_id=a.choice_id, reason="LocalAgent(reward): Confirming 決定", source="local_hybrid")
+        has_battle_select_modal = any(
+            str((a.payload or {}).get("move_target") or "") in _BATTLE_SELECT_TARGETS
+            or str((a.payload or {}).get("name") or "") in ("移動する", "使用する", "選択する")
+            for a in legal_actions
+        )
+        # Handle drink cap or already-confirmed "決定" (never bypass in-battle card-selection modals!)
+        if not has_battle_select_modal:
+            for a in legal_actions:
+                nm = str((a.payload or {}).get("name") or "")
+                if nm == "決定" or "已勾选『受け取らない』" in str((a.payload or {}).get("title") or ""):
+                    self._reward_seen_slots.clear()
+                    self._reward_slot_attempts.clear()
+                    return DecisionResult(choice_id=a.choice_id, reason="LocalAgent(reward): Confirming 決定", source="local_hybrid")
 
         maybe_discard = self._maybe_pick_banned_drink_discard(
             legal_actions,
@@ -2347,7 +2620,8 @@ class LocalHybridDecisionAgent:
         claim_act = next(
             (
                 a for a in legal_actions
-                if str((a.payload or {}).get("name") or "") in ("受け取る", "強化する", "削除する", "チェンジする", "カスタマイズする", "移動する", "次へ", "スキップ")
+                if str((a.payload or {}).get("name") or "")
+                in ("受け取る", "強化する", "削除する", "チェンジする", "カスタマイズする", "移動する", "使用する", "決定", "選択する", "次へ", "スキップ")
             ),
             None,
         )
@@ -2360,6 +2634,14 @@ class LocalHybridDecisionAgent:
             None,
         )
         claim_name_peek = str((claim_act.payload or {}).get("name") or "") if claim_act is not None else ""
+        is_battle_select_claim = bool(
+            claim_act is not None
+            and (
+                claim_name_peek in ("移動する", "使用する", "選択する")
+                or (claim_name_peek == "決定" and has_battle_select_modal)
+                or str((claim_act.payload or {}).get("move_target") or "") in _BATTLE_SELECT_TARGETS
+            )
+        )
         has_grid_previews = any(
             tok in str((a.payload or {}).get("name") or "")
             for a in preview_acts
@@ -2370,7 +2652,7 @@ class LocalHybridDecisionAgent:
             and "换出候选卡" not in str((a.payload or {}).get("name") or "")
             for a in preview_acts
         )
-        is_removal = (
+        is_removal = (not has_battle_select_modal) and (
             claim_name_peek in ("削除する", "チェンジする")
             or (
                 has_grid_previews
@@ -2380,27 +2662,29 @@ class LocalHybridDecisionAgent:
             or (
                 not has_3choice_previews
                 and "チェンジで獲得" not in raw_txt
-                and claim_name_peek not in ("受け取る", "強化する", "カスタマイズする", "移動する", "次へ")
+                and claim_name_peek not in ("受け取る", "強化する", "カスタマイズする", "移動する", "使用する", "決定", "選択する", "次へ")
                 and any(k in raw_txt for k in ("削除", "手放す", "チェンジ"))
             )
         )
-        is_drink_flow = ("ドリンク" in raw_txt and "スキルカード" not in raw_txt) or any(is_drink_opt(a) for a in legal_actions)
+        is_drink_flow = (not has_battle_select_modal) and (
+            ("ドリンク" in raw_txt and "スキルカード" not in raw_txt) or any(is_drink_opt(a) for a in legal_actions)
+        )
         is_delete_removal = bool(
             claim_name_peek == "削除する"
             or (is_removal and any(k in raw_txt for k in ("削除", "手放す")) and "チェンジ" not in raw_txt)
         )
         is_change_swap = bool(is_removal and not is_delete_removal)
-        is_change_pickup = (not is_removal) and (not is_drink_flow) and (
+        is_change_pickup = (not is_removal) and (not is_drink_flow) and (not has_battle_select_modal) and (
             ("チェンジで獲得" in raw_txt) or (claim_name_peek == "次へ")
         )
 
-        # Unified 2-tap multi-select handler for Anomaly `◆保留へ移動` (e.g. #753/#754 本領発揮(+), 0/2 -> 1/2 -> 2/2):
+        # Unified 2-tap multi-select handler for Anomaly `◆保留へ移動` (#753/#754) & #935 `buff_selected` (0/2 -> 1/2 -> 2/2):
         # 1st tap on an uncommitted card only focuses/previews ('再タップで選択'); 2nd tap commits it (①/②).
         multi_meta_src = (
             (claim_act.payload or {})
             if (
                 claim_act is not None
-                and claim_name_peek == "移動する"
+                and is_battle_select_claim
                 and int((claim_act.payload or {}).get("max_select_count") or 1) >= 2
             )
             else next(
@@ -2474,17 +2758,17 @@ class LocalHybridDecisionAgent:
             # If resumed directly onto an already-full (e.g. 2/2) committed modal with no prior scan, confirm cleanly
             if (
                 claim_act is not None
-                and claim_name_peek == "移動する"
+                and is_battle_select_claim
                 and m_sel_cnt >= m_max_sel
                 and len(self._reward_seen_slots) <= 1
                 and self._last_clicked_grid_slot is None
             ):
-                if m_pv_cid and hasattr(self.battle_planner, "notify_cards_moved"):
+                if m_target in ("hand", "held") and m_pv_cid and hasattr(self.battle_planner, "notify_cards_moved"):
                     self.battle_planner.notify_cards_moved([m_pv_cid], destination=m_target, source=m_source)
                 self._clear_reward_scan_state()
                 return DecisionResult(
                     choice_id=claim_act.choice_id,
-                    reason=f"LocalAgent(multi-hold): Confirming pre-committed {m_sel_cnt}/{m_max_sel} cards -> {claim_act.description}",
+                    reason=f"LocalAgent(multi-{m_target}): Confirming pre-committed {m_sel_cnt}/{m_max_sel} cards -> {claim_act.description}",
                     source="local_hybrid",
                 )
 
@@ -2513,14 +2797,19 @@ class LocalHybridDecisionAgent:
                     source="local_hybrid",
                 )
 
-            # Phase 2: Rank seen non-trouble candidates (1 to max_select_count) and order #787 SECOND when paired
+            # Phase 2: Rank seen non-trouble candidates (1 to max_select_count) and order #787 SECOND when paired in held
+            min_valid_score_m = -4_000 if m_target == "buff_selected" else -50_000
             valid_ranked_m = sorted(
-                [(s, v) for s, v in self._reward_seen_slots.items() if v[0] > -50_000],
+                [(s, v) for s, v in self._reward_seen_slots.items() if v[0] > min_valid_score_m],
                 key=lambda kv: kv[1][0],
                 reverse=True,
             )
             if not valid_ranked_m and self._reward_seen_slots:
-                valid_ranked_m = sorted(list(self._reward_seen_slots.items()), key=lambda kv: kv[1][0], reverse=True)[:1]
+                valid_ranked_m = sorted(
+                    [(s, v) for s, v in self._reward_seen_slots.items() if v[0] > -50_000],
+                    key=lambda kv: kv[1][0],
+                    reverse=True,
+                )[:1] or sorted(list(self._reward_seen_slots.items()), key=lambda kv: kv[1][0], reverse=True)[:1]
             target_order_m = [s for s, _ in valid_ranked_m[:m_max_sel]]
 
             def _is_787_m(slot_k: int) -> bool:
@@ -2533,7 +2822,7 @@ class LocalHybridDecisionAgent:
                         return True
                 return "グランドフィナーレ" in str(_ttl or "")
 
-            if len(target_order_m) == 2 and _is_787_m(target_order_m[0]) and not _is_787_m(target_order_m[1]):
+            if m_target == "held" and len(target_order_m) == 2 and _is_787_m(target_order_m[0]) and not _is_787_m(target_order_m[1]):
                 target_order_m = [target_order_m[1], target_order_m[0]]
 
             target_set_m = set(target_order_m)
@@ -2547,12 +2836,13 @@ class LocalHybridDecisionAgent:
                     self._last_clicked_grid_slot = ds
                     return DecisionResult(
                         choice_id=d_act.choice_id,
-                        reason=f"LocalAgent(multi-hold): Deselecting non-target committed slot #{ds + 1} (target={target_order_m})",
+                        reason=f"LocalAgent(multi-{m_target}): Deselecting non-target committed slot #{ds + 1} (target={target_order_m})",
                         source="local_hybrid",
                     )
-            # 2b. If #787 was committed first ahead of its partner, deselect #787 once to preserve partner -> #787 order
+            # 2b. If #787 was committed first ahead of its partner (held only), deselect #787 once to preserve partner -> #787 order
             if (
-                len(target_order_m) == 2
+                m_target == "held"
+                and len(target_order_m) == 2
                 and _is_787_m(target_order_m[1])
                 and not _is_787_m(target_order_m[0])
                 and (
@@ -2580,22 +2870,22 @@ class LocalHybridDecisionAgent:
                         act_lbl = "Re-tapping to commit" if (m_focused == tgt_s) else "Focusing"
                         return DecisionResult(
                             choice_id=t_act.choice_id,
-                            reason=f"LocalAgent(multi-hold): {act_lbl} target slot #{tgt_s + 1} (target={target_order_m}, comm={m_committed})",
+                            reason=f"LocalAgent(multi-{m_target}): {act_lbl} target slot #{tgt_s + 1} (target={target_order_m}, comm={m_committed})",
                             source="local_hybrid",
                         )
-            # 2d. All target slots committed -> sync battle_planner & confirm 移動する!
-            if claim_act is not None and claim_name_peek == "移動する":
+            # 2d. All target slots committed -> sync battle_planner (when moving) & confirm!
+            if claim_act is not None and is_battle_select_claim:
                 moved_cids_m = [
                     int(self._reward_seen_slots[s][1])
                     for s in target_order_m
                     if s in self._reward_seen_slots and self._reward_seen_slots[s][1]
                 ]
-                if moved_cids_m and hasattr(self.battle_planner, "notify_cards_moved"):
+                if m_target in ("hand", "held") and moved_cids_m and hasattr(self.battle_planner, "notify_cards_moved"):
                     self.battle_planner.notify_cards_moved(moved_cids_m, destination=m_target, source=m_source)
                 self._clear_reward_scan_state()
                 return DecisionResult(
                     choice_id=claim_act.choice_id,
-                    reason=f"LocalAgent(multi-hold): Confirming {len(target_order_m)}/{m_max_sel} cards {moved_cids_m} -> {claim_act.description}",
+                    reason=f"LocalAgent(multi-{m_target}): Confirming {len(target_order_m)}/{m_max_sel} cards {moved_cids_m} -> {claim_act.description}",
                     source="local_hybrid",
                 )
         ignore_change_upgrade = bool(is_change_pickup or is_change_swap)
@@ -2637,9 +2927,35 @@ class LocalHybridDecisionAgent:
         direct_card_opts = [
             a for a in legal_actions
             if (a.payload or {}).get("card_id") is not None and not is_preview_tok(str((a.payload or {}).get("name") or ""))
-            and str((a.payload or {}).get("name") or "") not in ("受け取る", "強化する", "削除する", "チェンジする", "カスタマイズする", "移動する", "次へ")
+            and str((a.payload or {}).get("name") or "") not in ("受け取る", "強化する", "削除する", "チェンジする", "カスタマイズする", "移動する", "使用する", "決定", "選択する", "次へ")
         ]
         if direct_card_opts:
+            if has_battle_select_modal:
+                scored_direct_b = [
+                    (
+                        self._score_battle_tutor_card(
+                            card_id=(a.payload or {}).get("card_id"),
+                            title=str((a.payload or {}).get("title") or (a.payload or {}).get("name") or ""),
+                            desc=str(a.description or ""),
+                            obs=obs,
+                            target_effect=target_eff,
+                            guide=guide,
+                            plan=plan,
+                            p_idol_id=resolved_pid,
+                            move_target=str((a.payload or {}).get("move_target") or "hand"),
+                            move_source=str((a.payload or {}).get("move_source") or "deck_or_discard"),
+                        ),
+                        a,
+                    )
+                    for a in direct_card_opts
+                ]
+                best_b_score, best_b = max(scored_direct_b, key=lambda pair: pair[0])
+                self._clear_reward_scan_state()
+                return DecisionResult(
+                    choice_id=best_b.choice_id,
+                    reason=f"LocalAgent(battle-select): Direct pick (score={best_b_score}) -> {best_b.description}",
+                    source="local_hybrid",
+                )
             scored_direct = [
                 (
                     self._score_skill_card(
@@ -2710,6 +3026,7 @@ class LocalHybridDecisionAgent:
                 best_cid,
                 str((best_direct.payload or {}).get("title") or (best_direct.payload or {}).get("name") or ""),
                 str(best_direct.description or ""),
+                p_idol_id=resolved_pid,
             ):
                 self._reward_reroll_attempts += 1
                 self._clear_reward_scan_state()
@@ -2762,6 +3079,7 @@ class LocalHybridDecisionAgent:
                         desc=str(p.description or ""),
                         target_effect=target_eff,
                         plan=plan,
+                        p_idol_id=resolved_pid,
                     ),
                 )
                 best_prev_score = self._score_drink(
@@ -2770,6 +3088,7 @@ class LocalHybridDecisionAgent:
                     desc=str(best_drink_prev.description or ""),
                     target_effect=target_eff,
                     plan=plan,
+                    p_idol_id=resolved_pid,
                 )
                 if best_prev_score <= -50_000 and drink_skip_act is not None:
                     self._reward_seen_slots.clear()
@@ -2791,6 +3110,7 @@ class LocalHybridDecisionAgent:
                 desc=str(claim_act.description or ""),
                 target_effect=target_eff,
                 plan=plan,
+                p_idol_id=resolved_pid,
             )
             prev_slots = [s for s in (self._extract_reward_slot_idx(p) for p in preview_acts) if s is not None]
             total_slots = max(len(preview_acts) + 1, (max(prev_slots) + 1) if prev_slots else 1)
@@ -2841,6 +3161,7 @@ class LocalHybridDecisionAgent:
                     desc=str(p.description or ""),
                     target_effect=target_eff,
                     plan=plan,
+                    p_idol_id=resolved_pid,
                 ),
             )
             best_other_score = self._score_drink(
@@ -2849,6 +3170,7 @@ class LocalHybridDecisionAgent:
                 desc=str(best_other_prev.description or ""),
                 target_effect=target_eff,
                 plan=plan,
+                p_idol_id=resolved_pid,
             )
             best_other_slot = self._extract_reward_slot_idx(best_other_prev)
             best_seen_slot = max(self._reward_seen_slots, key=lambda k: self._reward_seen_slots[k][0])
@@ -2899,6 +3221,8 @@ class LocalHybridDecisionAgent:
             if claim_name == "カスタマイズする":
                 self._customize_cards_tried += 1
                 self._customize_clicked_tiles.clear()
+                self._customize_target_card_id = int(claim_cid) if claim_cid else None
+                self._customize_target_card_name = str(claim_title or "")
                 return DecisionResult(
                     choice_id=claim_act.choice_id,
                     reason=f"LocalAgent(customize): Opening customize menu -> {claim_act.description}",
@@ -3111,12 +3435,13 @@ class LocalHybridDecisionAgent:
                     source="local_hybrid",
                 )
 
-            # Skill card 3-choice reward / Upgrade / #22 Tutor: inspect candidates cleanly
+            # Skill card 3-choice reward / Upgrade / #22 Tutor / #829 use_selected / #935 buff_selected: inspect candidates cleanly
             if preview_acts and not is_removal:
                 if (
                     obs is not None
                     and int(obs.week or 0) >= 9
-                    and claim_name not in ("強化する", "移動する", "チェンジする", "削除する")
+                    and not is_battle_select_claim
+                    and claim_name not in ("強化する", "移動する", "使用する", "選択する", "チェンジする", "削除する")
                     and "次へ" in str(claim_act.description or "")
                     and len(preview_acts) >= 3
                 ):
@@ -3127,18 +3452,26 @@ class LocalHybridDecisionAgent:
                         source="local_hybrid",
                     )
                 parsed_cid = int(claim_cid) if claim_cid else None
-                in_chg_pick = is_change_pickup and (claim_name not in ("強化する", "移動する"))
+                in_chg_pick = is_change_pickup and (not is_battle_select_claim) and (claim_name not in ("強化する", "移動する"))
                 claim_payload = claim_act.payload or {}
                 move_target = str(
                     claim_payload.get("move_target")
-                    or ("held" if ("保留" in str(claim_title or "") or "保留" in str(claim_act.description or "") or "保留" in raw_txt) else "hand")
+                    or (
+                        "use_selected"
+                        if claim_name == "使用する"
+                        else (
+                            "buff_selected"
+                            if claim_name == "選択する"
+                            else ("held" if ("保留" in str(claim_title or "") or "保留" in str(claim_act.description or "") or "保留" in raw_txt) else "hand")
+                        )
+                    )
                 )
                 move_source = str(claim_payload.get("move_source") or "deck_or_discard")
-                max_select_count = max(1, int(claim_payload.get("max_select_count") or 1)) if claim_name == "移動する" else 1
+                max_select_count = max(1, int(claim_payload.get("max_select_count") or 1)) if is_battle_select_claim else 1
                 selected_slots_live: List[int] = [
                     int(s) for s in (claim_payload.get("selected_slots") or ())
                 ]
-                if claim_name == "移動する":
+                if is_battle_select_claim:
                     cur_score = self._score_battle_tutor_card(
                         card_id=parsed_cid,
                         title=claim_title,
@@ -3164,6 +3497,7 @@ class LocalHybridDecisionAgent:
                         in_change_pickup=in_chg_pick,
                         has_removable_unwanted=has_removable_unwanted if in_chg_pick else None,
                         ignore_upgrade=in_chg_pick,
+                        for_upgrade=(claim_name == "強化する"),
                     )
                 claim_slot = claim_payload.get("slot_idx")
                 prev_slots = [s for s in (self._extract_reward_slot_idx(p) for p in preview_acts) if s is not None]
@@ -3182,12 +3516,13 @@ class LocalHybridDecisionAgent:
                     cur_slot = int(self._last_clicked_grid_slot) if self._last_clicked_grid_slot is not None else 0
                 else:
                     cur_slot = self._infer_current_reward_slot(preview_acts)
-                if not selected_slots_live and claim_name == "移動する":
+                if not selected_slots_live and is_battle_select_claim:
                     selected_slots_live = [cur_slot]
                 self._reward_seen_slots[cur_slot] = (cur_score, parsed_cid, claim_title)
 
-                if claim_name == "移動する" and max_select_count == 1 and cur_score >= 18_000:
-                    if parsed_cid and hasattr(self.battle_planner, "notify_cards_moved"):
+                early_tutor_thresh = 23_500 if move_target == "use_selected" else 18_000
+                if is_battle_select_claim and max_select_count == 1 and cur_score >= early_tutor_thresh:
+                    if move_target in ("hand", "held") and parsed_cid and hasattr(self.battle_planner, "notify_cards_moved"):
                         self.battle_planner.notify_cards_moved(
                             [parsed_cid],
                             destination=move_target,
@@ -3196,7 +3531,7 @@ class LocalHybridDecisionAgent:
                     self._clear_reward_scan_state()
                     return DecisionResult(
                         choice_id=claim_act.choice_id,
-                        reason=f"LocalAgent(tutor): Found priority combo card (score={cur_score}) -> {claim_act.description}",
+                        reason=f"LocalAgent(tutor-{move_target}): Found priority combo card (score={cur_score}) -> {claim_act.description}",
                         source="local_hybrid",
                     )
 
@@ -3208,9 +3543,9 @@ class LocalHybridDecisionAgent:
                 ]
                 if claim_name == "強化する" and len(self._reward_seen_slots) >= 4:
                     unvisited_prevs = []
-                elif claim_name == "移動する":
+                elif is_battle_select_claim:
                     max_seen_score = max(v[0] for v in self._reward_seen_slots.values())
-                    max_tutor_scans = 16 if max_seen_score < 18_000 else 8
+                    max_tutor_scans = 16 if max_seen_score < early_tutor_thresh else 8
                     if len(self._reward_seen_slots) >= max_tutor_scans:
                         unvisited_prevs = []
                 if unvisited_prevs:
@@ -3229,7 +3564,7 @@ class LocalHybridDecisionAgent:
                 if self._reward_seen_slots:
                     best_slot = max(self._reward_seen_slots, key=lambda k: self._reward_seen_slots[k][0])
                     best_seen_score, best_seen_cid, best_seen_title = self._reward_seen_slots[best_slot]
-                    if claim_name not in ("強化する", "移動する") and best_seen_score <= -3_000:
+                    if (not is_battle_select_claim) and claim_name not in ("強化する", "移動する") and best_seen_score <= -3_000:
                         if avoid_reroll_ok and claim_name in ("受け取る", "次へ"):
                             self._reward_reroll_attempts += 1
                             self._clear_reward_scan_state()
@@ -3271,7 +3606,7 @@ class LocalHybridDecisionAgent:
                         (not used_avoid_fallback)
                         and early_reroll_ok
                         and claim_name in ("受け取る", "次へ")
-                        and self._is_non_exhaust_mental_card(best_seen_cid, best_seen_title, "")
+                        and self._is_non_exhaust_mental_card(best_seen_cid, best_seen_title, "", p_idol_id=resolved_pid)
                     ):
                         self._reward_reroll_attempts += 1
                         self._clear_reward_scan_state()
@@ -3307,7 +3642,7 @@ class LocalHybridDecisionAgent:
                                 reason=sw_reason,
                                 source="local_hybrid",
                             )
-                if (not used_avoid_fallback) and (not in_chg_pick) and claim_name not in ("強化する", "移動する") and cur_score <= -3_000:
+                if (not used_avoid_fallback) and (not in_chg_pick) and (not is_battle_select_claim) and claim_name not in ("強化する", "移動する") and cur_score <= -3_000:
                     if avoid_reroll_ok and claim_name in ("受け取る", "次へ"):
                         self._reward_reroll_attempts += 1
                         self._clear_reward_scan_state()
@@ -3345,7 +3680,7 @@ class LocalHybridDecisionAgent:
                         )
                     else:
                         self._pending_change_gain_base_id = None
-                if claim_name == "移動する" and parsed_cid and hasattr(self.battle_planner, "notify_cards_moved"):
+                if is_battle_select_claim and move_target in ("hand", "held") and parsed_cid and hasattr(self.battle_planner, "notify_cards_moved"):
                     self.battle_planner.notify_cards_moved(
                         [parsed_cid],
                         destination=move_target,
@@ -3431,7 +3766,9 @@ class LocalHybridDecisionAgent:
                 early_reroll_ok
                 and claim_name in ("受け取る", "次へ")
                 and claim_cid
-                and self._is_non_exhaust_mental_card(int(claim_cid), claim_title, str(claim_act.description or ""))
+                and self._is_non_exhaust_mental_card(
+                    int(claim_cid), claim_title, str(claim_act.description or ""), p_idol_id=resolved_pid
+                )
             ):
                 self._reward_reroll_attempts += 1
                 self._clear_reward_scan_state()
@@ -3511,6 +3848,7 @@ class LocalHybridDecisionAgent:
                             desc=str(p.description or ""),
                             target_effect=target_eff,
                             plan=plan,
+                            p_idol_id=resolved_pid,
                         ),
                     )
                 else:
@@ -3579,9 +3917,19 @@ class LocalHybridDecisionAgent:
                 return True
         return False
 
-    def _is_shop_buyable_priority_card(self, act: LegalAction, p_pts: int) -> bool:
-        """Return True iff `act` previews or exchanges a user `priority_card_ids` card not yet in deck and affordable."""
-        if not self._priority_card_ids and not self._priority_card_base_ids:
+    def _is_shop_buyable_priority_card(
+        self, act: LegalAction, p_pts: int, p_idol_id: Optional[int] = None
+    ) -> bool:
+        """Return True iff `act` previews/exchanges a user priority OR idol-required P-item trigger card not yet in deck and affordable."""
+        eff_pid = p_idol_id if p_idol_id is not None else (
+            getattr(self.tracker, "p_idol_id", None) if self.tracker is not None else None
+        )
+        req_bases: frozenset[int] = frozenset()
+        if eff_pid is not None:
+            from demo.sim.p_item_dsl import get_required_trigger_card_base_ids
+
+            req_bases = get_required_trigger_card_base_ids(eff_pid)
+        if not self._priority_card_ids and not self._priority_card_base_ids and not req_bases:
             return False
         p = act.payload or {}
         cid = p.get("card_id")
@@ -3595,7 +3943,7 @@ class LocalHybridDecisionAgent:
             return False
         row = self.db.get_card_by_id(cid_i)
         base_id = int(row.get("base_id") or cid_i) if row else cid_i
-        if not self._is_priority_card(cid_i, base_id=base_id):
+        if not self._is_priority_card(cid_i, base_id=base_id) and base_id not in req_bases:
             return False
         if cid_i in self._shop_attempted_card_ids or base_id in self._shop_attempted_card_ids:
             return False
@@ -3772,7 +4120,7 @@ class LocalHybridDecisionAgent:
 
         allowed = [
             a for a in legal_actions
-            if (not self._is_shop_skill_card_action(a) or self._is_shop_buyable_priority_card(a, p_pts))
+            if (not self._is_shop_skill_card_action(a) or self._is_shop_buyable_priority_card(a, p_pts, p_idol_id=resolved_pid))
             and not self._is_shop_banned_drink_action(a)
             and not str((a.payload or {}).get("name") or "").startswith("破棄候補_")
             and (
@@ -3788,7 +4136,7 @@ class LocalHybridDecisionAgent:
             ]
             allowed = [
                 a for a in legal_actions
-                if (not self._is_shop_skill_card_action(a) or self._is_shop_buyable_priority_card(a, p_pts))
+                if (not self._is_shop_skill_card_action(a) or self._is_shop_buyable_priority_card(a, p_pts, p_idol_id=resolved_pid))
                 and not self._is_shop_banned_drink_action(a)
                 and not str((a.payload or {}).get("name") or "").startswith("破棄候補_")
             ] or exit_fallback or [
@@ -3805,13 +4153,13 @@ class LocalHybridDecisionAgent:
             None,
         )
 
-        # Top priority: if an active `交換する` or `チェンジする` matches an unowned user `priority_card_ids` card, buy/exchange it BEFORE drinks!
+        # Top priority: if an active `交換する` or `チェンジする` matches an unowned user `priority_card_ids` or idol-required trigger card, buy/exchange it BEFORE drinks!
         priority_card_exchange = next(
             (
                 a for a in allowed
                 if str((a.payload or {}).get("name") or "") in ("交換する", "チェンジする", "チェンジ")
                 and (a.payload or {}).get("card_id") is not None
-                and self._is_shop_buyable_priority_card(a, p_pts)
+                and self._is_shop_buyable_priority_card(a, p_pts, p_idol_id=resolved_pid)
             ),
             None,
         )
@@ -3846,7 +4194,7 @@ class LocalHybridDecisionAgent:
         self._shop_expecting_priority_card_is_change = False
 
         has_buyable_priority_card_slot = any(
-            self._is_shop_buyable_priority_card(a, p_pts) for a in allowed
+            self._is_shop_buyable_priority_card(a, p_pts, p_idol_id=resolved_pid) for a in allowed
         )
         # Next: if an active non-banned drink exchange ("交換する" with drink_id or Pドリンク slot) is ready and affordable, buy it,
         # unless an unowned affordable ★ priority skill card is waiting in the shop!
@@ -3980,8 +4328,8 @@ class LocalHybridDecisionAgent:
                 return -5_000
             if price > p_pts and nm not in ("終了", "次へ"):
                 return -5_000
-            if self._is_shop_buyable_priority_card(act, p_pts):
-                # User-configured ★ 高优先必选卡 (not yet in deck): top priority in shop, ABOVE drinks!
+            if self._is_shop_buyable_priority_card(act, p_pts, p_idol_id=resolved_pid):
+                # User-configured ★ 高优先必选卡 or idol-required P-item trigger card (not yet in deck): top priority in shop, ABOVE drinks!
                 return 2_600
             if nm == "削除" or slot_key == "削除":
                 if has_forbidden_in_deck:
@@ -4480,15 +4828,21 @@ class LocalHybridDecisionAgent:
                 scene == "card_reward"
                 and (
                     any(
-                        str((a.payload or {}).get("name") or "") == "移動する"
+                        str((a.payload or {}).get("name") or "") in ("移動する", "使用する", "選択する")
                         or "手札に移動" in str(a.description or "")
                         or "加入手牌" in str(a.description or "")
                         or "保留" in str(a.description or "")
-                        or str((a.payload or {}).get("move_target") or "") == "held"
+                        or str((a.payload or {}).get("move_target") or "") in _BATTLE_SELECT_TARGETS
                         for a in legal_actions
                     )
                     or (
-                        ("移動" in raw_obs_txt or "手札" in raw_obs_txt or "保留" in raw_obs_txt)
+                        (
+                            "移動" in raw_obs_txt
+                            or "手札" in raw_obs_txt
+                            or "保留" in raw_obs_txt
+                            or "再タップで選択" in raw_obs_txt
+                            or "使用するスキルカード" in raw_obs_txt
+                        )
                         and not any(k in raw_obs_txt for k in ("受け取る", "チェンジ", "削除", "強化", "カスタマイズ"))
                     )
                 )
@@ -4550,6 +4904,8 @@ class LocalHybridDecisionAgent:
             self._customize_clicked_tiles.clear()
             self._customize_cards_tried = 0
             self._customize_done_count = 0
+            self._customize_target_card_id = None
+            self._customize_target_card_name = ""
         elif scene in ("produce_event", "shop"):
             self._reward_seen_slots.clear()
             self._reward_slot_attempts.clear()
@@ -4573,6 +4929,8 @@ class LocalHybridDecisionAgent:
                 self._customize_clicked_tiles.clear()
                 self._customize_cards_tried = 0
                 self._customize_done_count = 0
+                self._customize_target_card_id = None
+                self._customize_target_card_name = ""
         elif scene in ("card_reward", "popup"):
             self._shop_last_clicked_feature = None
 

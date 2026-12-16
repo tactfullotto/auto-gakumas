@@ -90,6 +90,17 @@ DIRECT_CHANGE_PHASES = frozenset({
     "cardMovedToHand",
     "cardMovedToHeld",
 })
+REACTIVE_CHANGE_PHASES = frozenset({
+    "fullPowerChargeIncreased",
+    "genkiIncreased",
+    "staminaDecreased",
+    "goodImpressionTurnsIncreased",
+    "goodConditionTurnsIncreased",
+    "concentrationIncreased",
+    "motivationIncreased",
+    "stanceChanged",
+    "stanceValueChanged",
+})
 KNOWN_PHASE_NAMES = frozenset({
     "activeCardUsed",
     "afterActiveCardUsed",
@@ -180,6 +191,32 @@ def _is_reduction_action(action: Dict[str, Any]) -> bool:
     return False
 
 
+def _expr_has_full_power_condition(node: Any) -> bool:
+    """Return True if a condition AST subtree explicitly requires Full Power (`isFullPower` or `stance == fullPower`)."""
+    if isinstance(node, list):
+        return any(_expr_has_full_power_condition(item) for item in node)
+    if not isinstance(node, dict):
+        return False
+    ntype = node.get("type")
+    if ntype == "identifier":
+        return str(node.get("name") or "") == "isFullPower"
+    if ntype == "comparison" and node.get("op") == "==":
+        left = node.get("left") or {}
+        right = node.get("right") or {}
+        pair = {
+            (left.get("type"), str(left.get("name") or "")),
+            (right.get("type"), str(right.get("name") or "")),
+        }
+        if pair == {("identifier", "stance"), ("identifier", "fullPower")}:
+            return True
+    if ntype == "unary" and node.get("op") == "!":
+        return False
+    for key in ("conditions", "left", "right", "operand", "args"):
+        if key in node and _expr_has_full_power_condition(node[key]):
+            return True
+    return False
+
+
 def _collect_card_effect_names(parsed_effects: Dict[str, Any]) -> frozenset[str]:
     """Mirror CardManager.getCardEffects: walk parsed actions + nested effects, skipping reductions."""
     if not isinstance(parsed_effects, dict):
@@ -203,7 +240,41 @@ def _collect_card_effect_names(parsed_effects: Dict[str, Any]) -> frozenset[str]
             if entry.get("effects"):
                 _walk(entry["effects"])
 
+    def _walk_fp_extra(entries: Any) -> bool:
+        if not isinstance(entries, list):
+            return False
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            for cond in entry.get("conditions") or ():
+                if _ast_contains_identifier(cond, "cumulativeFullPowerCharge"):
+                    return True
+            for act in entry.get("actions") or ():
+                if not isinstance(act, dict):
+                    continue
+                atype = act.get("type")
+                if atype == "assignment":
+                    if _ast_contains_identifier(act.get("rhs"), "cumulativeFullPowerCharge"):
+                        return True
+                elif atype == "call":
+                    cname = str(act.get("name") or "")
+                    if cname in ("setFullPowerEffectBuff", "setFullPowerChargeBuff"):
+                        return True
+                    for arg in act.get("args") or ():
+                        if _ast_contains_identifier(arg, "cumulativeFullPowerCharge"):
+                            return True
+            if entry.get("effects") and _walk_fp_extra(entry["effects"]):
+                return True
+        return False
+
     _walk(parsed_effects.get("actions") or ())
+    if "fullPowerCharge" not in names:
+        if (
+            _expr_has_full_power_condition(parsed_effects.get("conditions") or ())
+            or _walk_fp_extra(parsed_effects.get("actions") or ())
+            or _walk_fp_extra(parsed_effects.get("effects") or ())
+        ):
+            names.add("fullPowerCharge")
     return frozenset(names)
 
 
@@ -340,6 +411,29 @@ def _collect_expr_identifiers(node: Any) -> set[str]:
     return names
 
 
+def _count_direct_action_lhs(clauses: Any, target_lhs: str) -> int:
+    """Count direct (non-`at:` phase, non-`target:` growth) `target_lhs += ...` actions in parsed card actions."""
+    if not isinstance(clauses, list):
+        return 0
+    cnt = 0
+    for blk in clauses:
+        if not isinstance(blk, dict):
+            continue
+        if blk.get("phase") or blk.get("targets"):
+            continue
+        for act in blk.get("actions") or ():
+            if (
+                isinstance(act, dict)
+                and act.get("type") == "assignment"
+                and act.get("lhs") == target_lhs
+                and act.get("op") == "+="
+            ):
+                cnt += 1
+        if blk.get("effects"):
+            cnt += _count_direct_action_lhs(blk["effects"], target_lhs)
+    return cnt
+
+
 @dataclass
 class CardConfig:
     """Deck card configuration with optional H.I.F memory/custom battle hooks."""
@@ -379,10 +473,18 @@ class CardConfig:
     _exiles_deck_or_discard_trouble_dsl: bool = field(init=False, repr=False, compare=False)
     _trouble_synergy_min_count: int = field(init=False, repr=False, compare=False)
     _effect_names: frozenset[str] = field(init=False, repr=False, compare=False)
+    _direct_score_hits: int = field(init=False, repr=False, compare=False)
+    _has_score_action: bool = field(init=False, repr=False, compare=False)
+    _direct_genki_hits: int = field(init=False, repr=False, compare=False)
+    _has_genki_action: bool = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         pe = self.parsed_effects if isinstance(self.parsed_effects, dict) else {}
         self._effect_names = _collect_card_effect_names(pe)
+        self._direct_score_hits = _count_direct_action_lhs(pe.get("actions"), "score")
+        self._has_score_action = self._direct_score_hits > 0
+        self._direct_genki_hits = _count_direct_action_lhs(pe.get("actions"), "genki")
+        self._has_genki_action = self._direct_genki_hits > 0
         self._conditions = tuple(pe.get("conditions") or ())
         cost_clauses = pe.get("cost") or ()
         act_list = cost_clauses[0].get("actions") or () if cost_clauses else ()
@@ -628,6 +730,7 @@ class BattleConfig:
     initial_concentration: int = 0
     initial_full_power_charge: int = 0
     initial_score_buff: float = 0.0
+    initial_card_score_growth: int = 0
     total_turns: int = 12
     turn_schedule: List[TurnMultiplierSpec] = field(default_factory=list)
     randomize_turn_schedule: bool = False
@@ -770,7 +873,27 @@ _SCALE_VAR_TO_NAME: Dict[str, str] = {
 }
 
 
-def _reduce_cost_ast(cost_clauses: List[Dict[str, Any]], delta: float, *, cost_only: Optional[bool]) -> None:
+def _card_can_apply_growth(cfg: CardConfig, growth_lhs: str) -> bool:
+    """Return True if `growth_lhs` is eligible to take effect on `cfg`.
+
+    - `g.score` / `g.scoreTimes` / `g.scoreBy*` only apply when the card already has a direct `score += ...` action.
+    - `g.genki` only applies when the card already has a direct `genki += ...` action (NOT `fixedGenki`).
+    - All other growth fields (cost/typedCost/staminaCost/buffs/stanceLevel) keep existing behavior.
+    """
+    if growth_lhs in ("g.score", "g.scoreTimes") or growth_lhs in _SCALE_VAR_TO_NAME:
+        return bool(cfg._has_score_action)
+    if growth_lhs == "g.genki":
+        return bool(cfg._has_genki_action)
+    return True
+
+
+def _reduce_cost_ast(
+    cost_clauses: List[Dict[str, Any]],
+    delta: float,
+    *,
+    cost_only: Optional[bool],
+    stamina_only: bool = False,
+) -> None:
     """Reduce matching card cost AST clause(s) in-place by `delta` (clamped >= 0)."""
     if delta <= 0:
         return
@@ -779,9 +902,12 @@ def _reduce_cost_ast(cost_clauses: List[Dict[str, Any]], delta: float, *, cost_o
             if not isinstance(act, dict) or act.get("type") != "assignment":
                 continue
             lhs = str(act.get("lhs") or "cost")
-            if cost_only is True and lhs not in ("cost", "stamina"):
+            if stamina_only:
+                if lhs != "stamina":
+                    continue
+            elif cost_only is True and lhs != "cost":
                 continue
-            if cost_only is False and lhs == "cost":
+            elif cost_only is False and lhs == "cost":
                 continue
             rhs = act.get("rhs")
             if isinstance(rhs, dict) and rhs.get("type") == "number":
@@ -809,8 +935,14 @@ def _ast_contains_identifier(node: Any, identifier_name: str) -> bool:
     return False
 
 
-def _bump_action_lhs_ast(action_clauses: List[Dict[str, Any]], target_lhs: str, delta: float) -> None:
-    """Increment all existing `target_lhs += ...` AST assignments (or append one if none exist)."""
+def _bump_action_lhs_ast(
+    action_clauses: List[Dict[str, Any]],
+    target_lhs: str,
+    delta: float,
+    *,
+    append_if_missing: bool = True,
+) -> None:
+    """Increment all existing direct `target_lhs += ...` AST assignments (optionally append if none exist)."""
     if delta == 0:
         return
     num_val = int(delta) if abs(delta - round(delta)) < 1e-9 else round(float(delta), 4)
@@ -819,7 +951,7 @@ def _bump_action_lhs_ast(action_clauses: List[Dict[str, Any]], target_lhs: str, 
     def _walk_bump(clauses: List[Dict[str, Any]]) -> None:
         nonlocal bumped
         for blk in clauses:
-            if not isinstance(blk, dict):
+            if not isinstance(blk, dict) or blk.get("phase") or blk.get("targets"):
                 continue
             for act in blk.get("actions") or ():
                 if not isinstance(act, dict) or act.get("type") != "assignment":
@@ -843,7 +975,7 @@ def _bump_action_lhs_ast(action_clauses: List[Dict[str, Any]], target_lhs: str, 
                 _walk_bump(blk["effects"])
 
     _walk_bump(action_clauses)
-    if bumped:
+    if bumped or not append_if_missing:
         return
 
     action_clauses.append(
@@ -860,8 +992,14 @@ def _bump_action_lhs_ast(action_clauses: List[Dict[str, Any]], target_lhs: str, 
     )
 
 
-def _bump_score_multiplier_ast(action_clauses: List[Dict[str, Any]], scale_var: str, delta: float) -> None:
-    """Increase all `score += <scale_var> * K` multiplier constants by `delta` (or append one)."""
+def _bump_score_multiplier_ast(
+    action_clauses: List[Dict[str, Any]],
+    scale_var: str,
+    delta: float,
+    *,
+    append_if_missing: bool = True,
+) -> None:
+    """Increase all direct `score += <scale_var> * K` multiplier constants by `delta` (optionally append)."""
     if delta == 0:
         return
     bumped = False
@@ -869,7 +1007,7 @@ def _bump_score_multiplier_ast(action_clauses: List[Dict[str, Any]], scale_var: 
     def _walk_scale(clauses: List[Dict[str, Any]]) -> None:
         nonlocal bumped
         for blk in clauses:
-            if not isinstance(blk, dict):
+            if not isinstance(blk, dict) or blk.get("phase") or blk.get("targets"):
                 continue
             for act in blk.get("actions") or ():
                 if not isinstance(act, dict) or act.get("type") != "assignment" or act.get("lhs") != "score":
@@ -898,7 +1036,7 @@ def _bump_score_multiplier_ast(action_clauses: List[Dict[str, Any]], scale_var: 
                 _walk_scale(blk["effects"])
 
     _walk_scale(action_clauses)
-    if bumped:
+    if bumped or not append_if_missing:
         return
 
     action_clauses.append(
@@ -921,20 +1059,33 @@ def _bump_score_multiplier_ast(action_clauses: List[Dict[str, Any]], scale_var: 
 
 
 def _bump_score_times_ast(action_clauses: List[Dict[str, Any]], extra_times: int) -> None:
-    """Duplicate primary `score += ...` action `extra_times` times to model `scoreTimes+=N`."""
+    """Duplicate primary direct `score += ...` action `extra_times` times to model `scoreTimes+=N`."""
     if extra_times <= 0:
         return
-    for blk in action_clauses:
-        if not isinstance(blk, dict):
-            continue
-        acts = blk.get("actions")
-        if not isinstance(acts, list):
-            continue
-        for idx, act in enumerate(acts):
-            if isinstance(act, dict) and act.get("type") == "assignment" and act.get("lhs") == "score":
-                for _ in range(extra_times):
-                    acts.insert(idx + 1, copy.deepcopy(act))
-                return
+
+    def _walk_times(clauses: Any) -> bool:
+        if not isinstance(clauses, list):
+            return False
+        for blk in clauses:
+            if not isinstance(blk, dict) or blk.get("phase") or blk.get("targets"):
+                continue
+            acts = blk.get("actions")
+            if isinstance(acts, list):
+                for idx, act in enumerate(acts):
+                    if (
+                        isinstance(act, dict)
+                        and act.get("type") == "assignment"
+                        and act.get("lhs") == "score"
+                        and act.get("op") == "+="
+                    ):
+                        for _ in range(extra_times):
+                            acts.insert(idx + 1, copy.deepcopy(act))
+                        return True
+            if blk.get("effects") and _walk_times(blk["effects"]):
+                return True
+        return False
+
+    _walk_times(action_clauses)
 
 
 def _apply_patch_entry(
@@ -974,12 +1125,24 @@ def _apply_patch_entry(
             val = float(rhs.get("value") or 0)
             if lhs == "g.cost":
                 _reduce_cost_ast(parsed.setdefault("cost", []), val, cost_only=True)
+            elif lhs == "g.staminaCost":
+                _reduce_cost_ast(parsed.setdefault("cost", []), val, cost_only=False, stamina_only=True)
             elif lhs == "g.typedCost":
                 _reduce_cost_ast(parsed.setdefault("cost", []), val, cost_only=False)
             elif lhs in _GROWTH_VAR_TO_ACTION_LHS:
-                _bump_action_lhs_ast(parsed.setdefault("actions", []), _GROWTH_VAR_TO_ACTION_LHS[lhs], val)
+                _bump_action_lhs_ast(
+                    parsed.setdefault("actions", []),
+                    _GROWTH_VAR_TO_ACTION_LHS[lhs],
+                    val,
+                    append_if_missing=False,
+                )
             elif lhs in _SCALE_VAR_TO_NAME:
-                _bump_score_multiplier_ast(parsed.setdefault("actions", []), _SCALE_VAR_TO_NAME[lhs], val)
+                _bump_score_multiplier_ast(
+                    parsed.setdefault("actions", []),
+                    _SCALE_VAR_TO_NAME[lhs],
+                    val,
+                    append_if_missing=False,
+                )
             elif lhs == "g.scoreTimes":
                 _bump_score_times_ast(parsed.setdefault("actions", []), int(round(val)))
             elif lhs == "g.stanceLevel" and val >= 1:
@@ -1129,6 +1292,106 @@ def _make_card_config(
         )
     else:
         parsed, eff_fih, eff_lim, eff_dsl = raw_parsed, base_fih, base_lim, base_dsl
+
+    cid_int = int(row["id"])
+    bid_int = int(row.get("base_id") or row["id"])
+
+    # Ruling #2: #576/#577 日が差す方へ(+) prints BOTH green cost+1 and red stamina-cost+1 on mental cards,
+    # whereas upstream DB only encoded `g.cost -= 1`.
+    if cid_int in (576, 577):
+        for blk in parsed.get("actions") or ():
+            if isinstance(blk, dict) and blk.get("targets") == ["mental"]:
+                blk_acts = blk.setdefault("actions", [])
+                if not any(isinstance(a, dict) and a.get("lhs") == "g.staminaCost" for a in blk_acts):
+                    blk_acts.append(
+                        {
+                            "type": "assignment",
+                            "lhs": "g.staminaCost",
+                            "op": "-=",
+                            "rhs": {"type": "number", "value": 1},
+                        }
+                    )
+
+    # Ruling #9: #915/#916 なにかを続ける尊さ(+) counts ONLY skill cards played AFTER #915/#916 is already
+    # in `removed` during Full Power (never counting itself or pre-play cards), max 1/turn & 3/lesson.
+    if bid_int == 915:
+        cond_fp_and_removed = {
+            "type": "binary",
+            "op": "&",
+            "left": {"type": "identifier", "name": "isFullPower"},
+            "right": {
+                "type": "comparison",
+                "op": ">",
+                "left": {
+                    "type": "call",
+                    "name": "countCards",
+                    "target": {
+                        "type": "binary",
+                        "op": "&",
+                        "left": {
+                            "type": "call",
+                            "name": "baseId",
+                            "target": None,
+                            "args": [{"type": "number", "value": 915}],
+                        },
+                        "right": {"type": "identifier", "name": "removed"},
+                    },
+                    "args": [],
+                },
+                "right": {"type": "number", "value": 0},
+            },
+        }
+        parsed["effects"] = [
+            {
+                "phase": "afterCardUsed",
+                "conditions": [copy.deepcopy(cond_fp_and_removed)],
+                "actions": [
+                    {
+                        "type": "assignment",
+                        "lhs": "effectCounter",
+                        "op": "+=",
+                        "rhs": {"type": "number", "value": 1},
+                    }
+                ],
+            },
+            {
+                "phase": "afterCardUsed",
+                "conditions": [
+                    copy.deepcopy(cond_fp_and_removed),
+                    {
+                        "type": "comparison",
+                        "op": "==",
+                        "left": {"type": "identifier", "name": "effectCounter"},
+                        "right": {"type": "number", "value": 1},
+                    },
+                ],
+                "actions": [
+                    {
+                        "type": "call",
+                        "name": "useRandomCardFree",
+                        "target": {
+                            "type": "call",
+                            "name": "baseId",
+                            "target": None,
+                            "args": [{"type": "number", "value": 915}],
+                        },
+                        "args": [],
+                    }
+                ],
+                "limit": 3,
+            },
+            {
+                "phase": "beforeStartOfTurn",
+                "actions": [
+                    {
+                        "type": "assignment",
+                        "lhs": "effectCounter",
+                        "op": "=",
+                        "rhs": {"type": "number", "value": 0},
+                    }
+                ],
+            },
+        ]
 
     eff_extra_limit = int(memory_extra_use_limit or 0)
     eff_free_extra = bool(free_extra_use_first_play or eff_extra_limit > 0)
@@ -2603,6 +2866,8 @@ class HeadlessBattleSimulator:
         self.enthusiasm: int = 0
         self.enthusiasm_multiplier: float = 1.0
         self.enthusiasm_extension_turns: int = 0
+        self._enthusiasm_active_turn: int = -1
+        self.timed_buff_cost_increase: List[Tuple[int, int, bool]] = []
         self.perm_enthusiasm_bonus: int = 0
         self.timed_enthusiasm_bonus: List[Tuple[int, int, bool]] = []
         self.perm_enthusiasm_buff: float = 0.0
@@ -2654,6 +2919,8 @@ class HeadlessBattleSimulator:
         self.parent_phase: Optional[str] = None
         self._current_change_is_direct: bool = False
         self._active_reservation_is_card: bool = False
+        self._reactive_phase_depth: int = 0
+        self._in_fp_charge_increased: bool = False
         self._free_card_uses: int = 0
         self._buff_cost_consumed: bool = False
 
@@ -2908,6 +3175,11 @@ class HeadlessBattleSimulator:
 
         self.rng.shuffle(rest_cards)
         self.draw_pile = init_cards + rest_cards
+        init_score_growth = int(getattr(self.config, "initial_card_score_growth", 0) or 0)
+        if init_score_growth > 0:
+            for inst in self._all_instances.values():
+                if _card_can_apply_growth(inst.cfg, "g.score"):
+                    inst.growth["g.score"] = float(inst.growth.get("g.score", 0.0) or 0.0) + float(init_score_growth)
         self._register_dsl_p_item_triggers()
         self._fire_phase("startOfStage", is_direct=False)
         self._fire_phase("afterStartOfStage", is_direct=False)
@@ -2927,11 +3199,34 @@ class HeadlessBattleSimulator:
                 phase = str(blk.get("phase") or "")
                 if not phase:
                     continue
-                if phase == "startOfStage" and self.config.skip_start_of_stage_stat_items:
-                    continue
                 counts_trig = bool(blk.get("counts_as_p_item_trigger", True))
                 blk_actions = list(blk.get("actions") or [])
                 blk_effects = list(blk.get("effects") or [])
+                blk_targets = list(blk.get("targets") or [])
+                is_pure_card_growth_sos = (
+                    bool(blk_actions)
+                    and not blk_effects
+                    and all(
+                        (
+                            isinstance(a, dict)
+                            and str(a.get("type") or "") == "target_growth"
+                            and bool(a.get("actions"))
+                            and all(
+                                isinstance(sa, dict)
+                                and str(sa.get("lhs") or "").startswith("g.")
+                                for sa in (a.get("actions") or ())
+                            )
+                        )
+                        or (
+                            bool(blk_targets)
+                            and isinstance(a, dict)
+                            and str(a.get("lhs") or "").startswith("g.")
+                        )
+                        for a in blk_actions
+                    )
+                )
+                if phase == "startOfStage" and self.config.skip_start_of_stage_stat_items and not is_pure_card_growth_sos:
+                    continue
                 self.triggers.append(
                     ActiveTrigger(
                         owner_name=it.name,
@@ -3122,7 +3417,11 @@ class HeadlessBattleSimulator:
         return 0
 
     def _is_direct_change_context(self) -> bool:
-        return (self.phase in DIRECT_CHANGE_PHASES) or self._active_reservation_is_card
+        if self.phase in REACTIVE_CHANGE_PHASES:
+            return False
+        if self.phase in DIRECT_CHANGE_PHASES:
+            return True
+        return self._reactive_phase_depth == 0 and self._active_reservation_is_card
 
     def _has_active_phase_trigger(self, phase: str) -> bool:
         for tr in self.triggers:
@@ -3271,7 +3570,9 @@ class HeadlessBattleSimulator:
                 (float(base_amt) + float(self.total_enthusiasm_bonus()))
                 * (1.0 + max(0.0, self.total_enthusiasm_buff()))
             )
-            self.enthusiasm += max(0, gained)
+            if gained > 0:
+                self.enthusiasm += gained
+                self._enthusiasm_active_turn = self.turn
 
     def _add_fixed_genki(self, amt: float) -> None:
         if float(amt) > 0.0:
@@ -3301,7 +3602,14 @@ class HeadlessBattleSimulator:
         cur = int(self.buffs.get("fullPowerCharge", 0) or 0)
         self._set_buff_value("fullPowerCharge", cur + gained)
         self.cumulative_full_power_charge += gained
-        self._fire_phase("fullPowerChargeIncreased", is_direct=self._is_direct_change_context())
+        if self._in_fp_charge_increased:
+            return
+        is_direct = self._is_direct_change_context()
+        self._in_fp_charge_increased = True
+        try:
+            self._fire_phase("fullPowerChargeIncreased", is_direct=is_direct)
+        finally:
+            self._in_fp_charge_increased = False
 
     def _set_stance(self, raw_stance: str) -> None:
         raw_s = str(raw_stance or "none")
@@ -3395,7 +3703,7 @@ class HeadlessBattleSimulator:
             return (-100, 0, 0, 0, 0)
         rarity_rank = {"L": 6, "SSR": 5, "SR": 4, "R": 3, "N": 1, "T": 0}
         dsl_a = c.dsl_actions or ""
-        score_hits = dsl_a.count("score+=")
+        score_hits = c._direct_score_hits
         # Tier 100: #787 グランドフィナーレ (gains g.scoreTimes += 1 every time it enters held!)
         if c.base_id == 787:
             return (100, 10, 1, 1 if c.upgraded else 0, c.card_id)
@@ -3421,14 +3729,91 @@ class HeadlessBattleSimulator:
             tier = -10
         else:
             tier = 25
+        eff_score_times = int(round(float(inst.growth.get("g.scoreTimes", 0.0) or 0.0))) if score_hits > 0 else 0
         return (
             tier,
             rarity_rank.get(c.rarity, 1),
             1 if c.is_signature else 0,
-            score_hits + int(round(float(inst.growth.get("g.scoreTimes", 0.0) or 0.0))),
+            score_hits + eff_score_times,
             1 if c.upgraded else 0,
             c.card_id,
         )
+
+    def _rank_card_for_use_selected(self, inst: CardInstance, *, is_free: bool = False) -> Tuple[Any, ...]:
+        """Rank a candidate card for `useSelected` / `useSelectedFree`.
+
+        Strictly deprioritizes resource-zeroing finishers (#787 グランドフィナーレ / `fixedStamina-=maxStamina`)
+        whenever `effective_turns_remaining() > 1` so mid-battle triggers (e.g. #123 #829 高みへ羽ばたく一番星)
+        never self-kill, and prefers high-output Full Power scorers during `isFullPower`.
+        """
+        c = inst.cfg
+        if c.card_type == "trouble" or c.card_id == 23 or c.base_id == 23:
+            return (-2, -100, 0, 0, 0, 0, 0, c.card_id)
+        dsl_a = c.dsl_actions or ""
+        dsl_l = dsl_a.lower()
+        is_zeroing = (c.base_id == 787) or ("fixedStamina-=maxStamina" in dsl_a)
+        eff_rem = self.effective_turns_remaining()
+        if is_zeroing and eff_rem > 1:
+            return (-1, -50, 0, 0, 0, 0, 0, c.card_id)
+
+        rarity_rank = {"L": 6, "SSR": 5, "SR": 4, "R": 3, "N": 1, "T": 0}
+        # Detect direct (non-delayed) score+= outside `at:` blocks
+        top_before_at = dsl_l.split("at:", 1)[0]
+        imm_score_hits = c._direct_score_hits
+        g_score_times = int(round(float(inst.growth.get("g.scoreTimes", 0.0) or 0.0))) if imm_score_hits > 0 else 0
+        g_score = int(round(float(inst.growth.get("g.score", 0.0) or 0.0))) if imm_score_hits > 0 else 0
+
+        if self.stance == "fullPower":
+            top_fp_immediate_bids = {
+                838, 466, 406, 604, 797, 911, 550, 779, 438, 388, 372, 849, 434, 428,
+                414, 480, 877, 881, 905,
+            }
+            if is_zeroing:
+                tier = 100
+            elif c.base_id in top_fp_immediate_bids:
+                tier = 80
+            elif c.card_type == "active" and imm_score_hits >= 1 and (
+                "isfullpower" in dsl_l
+                or "cumulativefullpowercharge" in dsl_l
+                or imm_score_hits >= 2
+                or g_score_times >= 1
+                or g_score >= 20
+            ):
+                tier = 70
+            elif c.card_type == "active" and imm_score_hits >= 1:
+                tier = 55
+            elif "cardusesremaining+=" in top_before_at:
+                tier = 45
+            elif c.rarity == "N" and "基本" in c.name:
+                tier = 5
+            else:
+                tier = 25
+            return (
+                1,
+                tier,
+                imm_score_hits + g_score_times,
+                g_score,
+                rarity_rank.get(c.rarity, 1),
+                1 if c.is_signature else 0,
+                1 if c.upgraded else 0,
+                c.card_id,
+            )
+
+        if is_free:
+            rarity_rank_u = {"SSR": 5, "SR": 4, "L": 3, "R": 2, "N": 1, "T": 0}
+            return (
+                1,
+                1 if c.is_signature else 0,
+                rarity_rank_u.get(c.rarity, 1),
+                1 if c.upgraded else 0,
+                imm_score_hits + g_score_times,
+                g_score,
+                0,
+                c.card_id,
+            )
+
+        hr = self._rank_card_for_hold(inst)
+        return (1, *hr)
 
     def _compute_final_score_gain(self, raw_score: float, *, apply_sense_mods: bool = True) -> int:
         if raw_score <= 0:
@@ -3513,7 +3898,7 @@ class HeadlessBattleSimulator:
         direct_flag = (
             bool(is_direct)
             if is_direct is not None
-            else ((self.phase in DIRECT_CHANGE_PHASES) or self._active_reservation_is_card)
+            else self._is_direct_change_context()
         )
         ref_source_type = ""
         if ref_card is not None:
@@ -3619,13 +4004,14 @@ class HeadlessBattleSimulator:
         if owner is not None and owner.growth:
             if lhs == "cost":
                 g_c = float(owner.growth.get("g.cost", 0.0) or 0.0)
-                if g_c:
-                    amt = max(0, _safe_ceil(float(amt) - g_c))
+                g_tc = float(owner.growth.get("g.typedCost", 0.0) or 0.0)
+                total_g = g_c + g_tc
+                if total_g:
+                    amt = max(0, _safe_ceil(float(amt) - total_g))
             elif lhs == "stamina":
-                g_c = float(owner.growth.get("g.cost", 0.0) or 0.0)
                 g_tc = float(owner.growth.get("g.typedCost", 0.0) or 0.0)
                 g_sc = float(owner.growth.get("g.staminaCost", 0.0) or 0.0)
-                total_g = g_c + g_tc + g_sc
+                total_g = g_tc + g_sc
                 if total_g:
                     amt = max(0, _safe_ceil(float(amt) - total_g))
             else:
@@ -3649,8 +4035,17 @@ class HeadlessBattleSimulator:
             eff -= int(self.buffs.get("costReduction", 0) or 0)
             eff += int(self.buffs.get("costIncrease", 0) or 0)
             return (lhs, max(0, eff), None)
-        if self.buffs.get("doubleBuffCostTurns", 0) > 0 and lhs in CONSUMABLE_BUFF_FIELDS:
-            amt *= 2
+        if lhs in CONSUMABLE_BUFF_FIELDS:
+            if self._is_anomaly_plan:
+                inc = (
+                    sum(int(v) for v, _t, _f in self.timed_buff_cost_increase)
+                    if self.timed_buff_cost_increase
+                    else max(0, int(self.buffs.get("doubleBuffCostTurns", 0) or 0))
+                )
+                if inc > 0:
+                    amt += inc
+            elif self.buffs.get("doubleBuffCostTurns", 0) > 0:
+                amt *= 2
         return (lhs, max(0, amt), None)
 
     def _effective_cost(self, cfg: CardConfig, *, owner: Optional[CardInstance] = None) -> Tuple[str, int]:
@@ -3983,7 +4378,10 @@ class HeadlessBattleSimulator:
 
         g_gk, g_fgk, g_st, g_mot, g_gi, g_conc, g_gc, g_cr = self._immediate_unconditional_gains(cfg)
         if g_gk > 0 and int(self.buffs.get("nullifyGenkiTurns", 0) or 0) <= 0:
-            next_genki += g_gk
+            gk_add = g_gk
+            if inst.growth:
+                gk_add = max(0, gk_add + int(round(float(inst.growth.get("g.genki", 0.0) or 0.0))))
+            next_genki += gk_add
         if g_fgk > 0:
             next_genki += g_fgk
         if g_st > 0:
@@ -4943,6 +5341,8 @@ class HeadlessBattleSimulator:
             # Flush deferred card-triggered in-play self-growth (e.g. #548 第一印象) after processCard completes
             if self._deferred_in_play_growth:
                 for g_inst, g_lhs, g_op, g_val in self._deferred_in_play_growth:
+                    if not _card_can_apply_growth(g_inst.cfg, g_lhs):
+                        continue
                     cur_g = float(g_inst.growth.get(g_lhs, 0.0) or 0.0)
                     if g_op == "=":
                         g_inst.growth[g_lhs] = g_val
@@ -5045,10 +5445,16 @@ class HeadlessBattleSimulator:
 
         # 3. Decrement turn-based stat durations (respecting EOT fresh flags) & timed buffs
         for bk in EOT_DECREMENT_FIELDS:
+            if bk == "doubleBuffCostTurns" and self._is_anomaly_plan and self.timed_buff_cost_increase:
+                continue
             if bk in self.fresh_turn_stat_buffs:
                 self.fresh_turn_stat_buffs.discard(bk)
             elif self.buffs.get(bk, 0) > 0:
                 self.buffs[bk] -= 1
+
+        if self._is_anomaly_plan and self.timed_buff_cost_increase:
+            self.timed_buff_cost_increase = self._step_timed_buffs(self.timed_buff_cost_increase)
+            self.buffs["doubleBuffCostTurns"] = sum(int(v) for v, _t, _f in self.timed_buff_cost_increase)
 
         self.timed_gi_effect_buffs = self._step_timed_buffs(self.timed_gi_effect_buffs)
         self.timed_gi_gain_buffs = self._step_timed_buffs(self.timed_gi_gain_buffs)
@@ -5069,8 +5475,10 @@ class HeadlessBattleSimulator:
         self.timed_strength_effect_buff = self._step_timed_buffs(self.timed_strength_effect_buff)
         if self.enthusiasm_extension_turns > 0:
             self.enthusiasm_extension_turns -= 1
+            self._enthusiasm_active_turn = self.turn + 1
         else:
             self.enthusiasm = 0
+            self._enthusiasm_active_turn = -1
 
         # 4. Reset one-turn fields & update trigger ttl/delay & prune expired triggers (ttl < 0)
         self.card_uses_remaining = 0
@@ -5159,6 +5567,8 @@ class HeadlessBattleSimulator:
                 lhs = str(act.get("lhs") or "")
                 op = str(act.get("op") or "+=")
                 if not lhs.startswith("g."):
+                    continue
+                if not _card_can_apply_growth(inst.cfg, lhs):
                     continue
                 val = float(self._eval_expr(act.get("rhs", 0), trig=trig))
                 if defer_in_play and inst is self.in_play_card:
@@ -5294,13 +5704,21 @@ class HeadlessBattleSimulator:
         outer_parent = self.parent_phase
         outer_direct = self._current_change_is_direct
         outer_res_is_card = self._active_reservation_is_card
+        outer_reactive_depth = self._reactive_phase_depth
+        is_reactive = phase in REACTIVE_CHANGE_PHASES
         self.parent_phase = outer_phase
         self.phase = phase
         self._active_reservation_is_card = False
+        if is_reactive:
+            self._reactive_phase_depth += 1
         if is_direct is not None:
             self._current_change_is_direct = is_direct
         else:
-            self._current_change_is_direct = (outer_phase in DIRECT_CHANGE_PHASES) or outer_res_is_card
+            self._current_change_is_direct = (
+                outer_phase not in REACTIVE_CHANGE_PHASES
+                and outer_reactive_depth == 0
+                and ((outer_phase in DIRECT_CHANGE_PHASES) or outer_res_is_card)
+            )
 
         try:
             snapshot_triggers = (
@@ -6211,6 +6629,7 @@ class HeadlessBattleSimulator:
             self.parent_phase = outer_parent
             self._current_change_is_direct = outer_direct
             self._active_reservation_is_card = outer_res_is_card
+            self._reactive_phase_depth = outer_reactive_depth
 
     def _add_good_impression_direct(self, base_amt: float) -> None:
         if base_amt <= 0:
@@ -6282,7 +6701,12 @@ class HeadlessBattleSimulator:
 
             if lhs == "score" and op == "+=":
                 # Apply per-instance runtime growth (e.g. target:all { g.score+=... }) matching resolvers.js L100-118
-                if owner is not None and owner.growth:
+                if (
+                    owner is not None
+                    and owner.growth
+                    and owner.cfg._has_score_action
+                    and (not self._is_anomaly_plan or trig is None)
+                ):
                     rhs_node = act.get("rhs")
                     if owner.growth.get("g.scoreByGoodImpressionTurns") and _ast_contains_identifier(
                         rhs_node, "goodImpressionTurns"
@@ -6302,9 +6726,10 @@ class HeadlessBattleSimulator:
                 return
 
             if op == "+=" and owner is not None and owner.growth and lhs in GROWABLE_FIELDS:
-                g_add = float(owner.growth.get(f"g.{lhs}", 0.0) or 0.0)
-                if g_add:
-                    val += g_add
+                if lhs != "genki" or (owner.cfg._has_genki_action and (not self._is_anomaly_plan or trig is None)):
+                    g_add = float(owner.growth.get(f"g.{lhs}", 0.0) or 0.0)
+                    if g_add:
+                        val += g_add
 
             if lhs == "concentrationMultiplier":
                 if op == "=":
@@ -6636,6 +7061,26 @@ class HeadlessBattleSimulator:
                         self._fire_stat_increased("motivationIncreased", "motivation_delta", new_v - cur, is_direct)
                 return
 
+            if lhs == "doubleBuffCostTurns" and self._is_anomaly_plan:
+                if op == "+=" and val > 0:
+                    # Ruling #7: append (1, int(val), True) without merging so Turn 1 (+1) carries over and
+                    # stacks with Turn 2's fresh (+1) into steady-state +2.
+                    self.timed_buff_cost_increase.append((1, int(val), True))
+                    self.buffs["doubleBuffCostTurns"] = sum(int(v) for v, _t, _f in self.timed_buff_cost_increase)
+                elif op == "=" and val <= 0:
+                    self.timed_buff_cost_increase.clear()
+                    self.buffs["doubleBuffCostTurns"] = 0
+                elif op == "=" and val > 0:
+                    self.timed_buff_cost_increase = [(1, int(val), True)]
+                    self.buffs["doubleBuffCostTurns"] = sum(int(v) for v, _t, _f in self.timed_buff_cost_increase)
+                elif op == "-=" and val > 0:
+                    dec = int(val)
+                    while dec > 0 and self.timed_buff_cost_increase:
+                        self.timed_buff_cost_increase.pop(0)
+                        dec -= 1
+                    self.buffs["doubleBuffCostTurns"] = sum(int(v) for v, _t, _f in self.timed_buff_cost_increase)
+                return
+
             if (
                 lhs in ("nullifyDebuff", "costReduction", "costIncrease", "nullifyCostCards", "nullifyCostActiveCards")
                 or lhs in EOT_DECREMENT_FIELDS
@@ -6784,14 +7229,26 @@ class HeadlessBattleSimulator:
             elif cname == "holdCard":
                 if args:
                     want_id = int(args[0])
+                    target_ast = act.get("target")
                     found_inst: Optional[CardInstance] = None
-                    for zlist in (self.draw_pile, self.discard_pile, self.hand, self.exhaust_pile):
-                        for c in zlist:
-                            if c.cfg.base_id == want_id or c.cfg.card_id == want_id:
-                                found_inst = c
+                    if target_ast is not None:
+                        owner_uid = owner.uid if owner else (trig.owner_uid if trig else None)
+                        matching_uids = self._eval_target_ast(target_ast, owner_uid=owner_uid)
+                        for zlist in (self.draw_pile, self.discard_pile, self.hand, self.exhaust_pile):
+                            for c in zlist:
+                                if c.uid in matching_uids and (c.cfg.base_id == want_id or c.cfg.card_id == want_id):
+                                    found_inst = c
+                                    break
+                            if found_inst is not None:
                                 break
-                        if found_inst is not None:
-                            break
+                    else:
+                        for zlist in (self.draw_pile, self.discard_pile, self.hand):
+                            for c in zlist:
+                                if c.cfg.base_id == want_id or c.cfg.card_id == want_id:
+                                    found_inst = c
+                                    break
+                            if found_inst is not None:
+                                break
                     if found_inst is not None:
                         self._hold_instance(found_inst)
             elif cname in ("holdSelected", "holdSelectedUpto"):
@@ -7073,23 +7530,16 @@ class HeadlessBattleSimulator:
                 n_sel = int(args[0]) if args else 1
                 owner_uid = owner.uid if owner else (trig.owner_uid if trig else None)
                 matching_uids = self._eval_target_ast(act.get("target"), owner_uid=owner_uid)
-                rarity_rank_u = {"SSR": 5, "SR": 4, "L": 3, "R": 2, "N": 1, "T": 0}
                 for _ in range(max(0, n_sel)):
                     cands_u: List[Tuple[List[CardInstance], CardInstance]] = []
-                    for zlist in (self.hand, self.draw_pile, self.discard_pile, self.exhaust_pile):
+                    for zlist in (self.hand, self.held_pile, self.draw_pile, self.discard_pile, self.exhaust_pile):
                         for c in zlist:
-                            if c.uid in matching_uids:
+                            if c.uid in matching_uids and c is not self.in_play_card:
                                 cands_u.append((zlist, c))
                     if not cands_u:
                         break
                     cands_u.sort(
-                        key=lambda item: (
-                            0 if item[1].cfg.card_type == "trouble" else 1,
-                            1 if item[1].cfg.is_signature else 0,
-                            rarity_rank_u.get(item[1].cfg.rarity, 1),
-                            1 if item[1].cfg.upgraded else 0,
-                            item[1].cfg.card_id,
-                        ),
+                        key=lambda item: self._rank_card_for_use_selected(item[1], is_free=True),
                         reverse=True,
                     )
                     zlist, chosen = cands_u[0]
@@ -7132,7 +7582,10 @@ class HeadlessBattleSimulator:
                                 cands_us.append((zlist, c))
                     if not cands_us:
                         break
-                    cands_us.sort(key=lambda item: self._rank_card_for_hold(item[1]), reverse=True)
+                    cands_us.sort(
+                        key=lambda item: self._rank_card_for_use_selected(item[1], is_free=False),
+                        reverse=True,
+                    )
                     zlist, chosen = cands_us[0]
                     matching_uids.discard(chosen.uid)
                     self._remove_from_zone(zlist, chosen)
@@ -7268,7 +7721,11 @@ class HeadlessBattleSimulator:
                         hr,
                     )
                 pool_insts.sort(key=_sel_key, reverse=True)
-                chosen_insts = [inst for inst in pool_insts if self._rank_card_for_hold(inst)[0] >= 0][:k]
+                chosen_insts = [
+                    inst
+                    for inst in pool_insts
+                    if inst.cfg._has_score_action and self._rank_card_for_hold(inst)[0] >= 0
+                ][:k]
                 return {inst.uid for inst in chosen_insts}
             return set()
 
@@ -7709,6 +8166,8 @@ class HeadlessBattleSimulator:
         cloned.enthusiasm = self.enthusiasm
         cloned.enthusiasm_multiplier = self.enthusiasm_multiplier
         cloned.enthusiasm_extension_turns = self.enthusiasm_extension_turns
+        cloned._enthusiasm_active_turn = self._enthusiasm_active_turn
+        cloned.timed_buff_cost_increase = list(self.timed_buff_cost_increase)
         cloned.perm_enthusiasm_bonus = self.perm_enthusiasm_bonus
         cloned.timed_enthusiasm_bonus = list(self.timed_enthusiasm_bonus)
         cloned.perm_enthusiasm_buff = self.perm_enthusiasm_buff
@@ -7758,6 +8217,8 @@ class HeadlessBattleSimulator:
         cloned.parent_phase = self.parent_phase
         cloned._current_change_is_direct = self._current_change_is_direct
         cloned._active_reservation_is_card = self._active_reservation_is_card
+        cloned._reactive_phase_depth = self._reactive_phase_depth
+        cloned._in_fp_charge_increased = self._in_fp_charge_increased
         cloned._free_card_uses = self._free_card_uses
         cloned._buff_cost_consumed = self._buff_cost_consumed
 

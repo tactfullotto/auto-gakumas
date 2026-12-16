@@ -1757,7 +1757,7 @@
     "availableCustomizationIds": [
       67,
       9,
-      29
+      30
     ],
     "availableCustomizations": [
       {
@@ -1783,9 +1783,9 @@
         "maxLevel": 1
       },
       {
-        "id": 29,
-        "alias": "cost1",
-        "name": "コスト値-",
+        "id": 30,
+        "alias": "staminaCost1",
+        "name": "体力消費コスト値-",
         "type": "cost",
         "prices": [
           20
@@ -8141,7 +8141,7 @@
         "name": "元気分パラメータ+",
         "type": "score",
         "prices": [
-          70
+          100
         ],
         "maxLevel": 1
       },
@@ -9891,14 +9891,14 @@
       "effects": []
     },
     "availableCustomizationIds": [
-      19,
-      21
+      21,
+      19
     ],
     "availableCustomizations": [
       {
-        "id": 19,
-        "alias": "goodImpressionTurns1_3",
-        "name": "好印象+",
+        "id": 21,
+        "alias": "motivation1",
+        "name": "やる気+",
         "type": "buff",
         "prices": [
           70
@@ -9906,9 +9906,9 @@
         "maxLevel": 1
       },
       {
-        "id": 21,
-        "alias": "motivation1",
-        "name": "やる気+",
+        "id": 19,
+        "alias": "goodImpressionTurns1_3",
+        "name": "好印象+",
         "type": "buff",
         "prices": [
           70
@@ -10744,14 +10744,14 @@
       "effects": []
     },
     "availableCustomizationIds": [
-      19,
-      21
+      21,
+      19
     ],
     "availableCustomizations": [
       {
-        "id": 19,
-        "alias": "goodImpressionTurns1_3",
-        "name": "好印象+",
+        "id": 21,
+        "alias": "motivation1",
+        "name": "やる気+",
         "type": "buff",
         "prices": [
           70
@@ -10759,9 +10759,9 @@
         "maxLevel": 1
       },
       {
-        "id": 21,
-        "alias": "motivation1",
-        "name": "やる気+",
+        "id": 19,
+        "alias": "goodImpressionTurns1_3",
+        "name": "好印象+",
         "type": "buff",
         "prices": [
           70
@@ -12017,14 +12017,14 @@
       "effects": []
     },
     "availableCustomizationIds": [
-      5,
-      10
+      10,
+      5
     ],
     "availableCustomizations": [
       {
-        "id": 5,
-        "alias": "scoreByGoodImpressionTurns1_80",
-        "name": "好印象分パラメータ+",
+        "id": 10,
+        "alias": "scoreByGenki1_40",
+        "name": "元気分パラメータ+",
         "type": "score",
         "prices": [
           70
@@ -12032,9 +12032,9 @@
         "maxLevel": 1
       },
       {
-        "id": 10,
-        "alias": "scoreByGenki1_40",
-        "name": "元気分パラメータ+",
+        "id": 5,
+        "alias": "scoreByGoodImpressionTurns1_80",
+        "name": "好印象分パラメータ+",
         "type": "score",
         "prices": [
           70

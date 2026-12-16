@@ -823,12 +823,13 @@ def test_p1_5_scanner_cust39_upgrade_hand(db: GakumasDB) -> None:
 
 
 # ---------------------------------------------------------------------------
-# P1-6: #47 元気な挨拶+ with CUST#29 ({29: 1}) reduces stamina cost 3 -> 1
+# P1-6: #47 元気な挨拶+ with CUST#30 ({30: 1}) reduces stamina cost 3 -> 2;
+#       CUST#29 (green g.cost) does NOT affect red stamina-= cost (Ruling #2).
 # ---------------------------------------------------------------------------
 
 
 def test_p1_6_card47_cust29_stamina_cost_reduction(db: GakumasDB) -> None:
-    """P1-6: #47 元気な挨拶+ with CUST#29 ({29: 1}) has effective stamina cost 1 (3 - 2 = 1)."""
+    """P1-6: #47 元気な挨拶+ uses red stamina-=3; CUST#30 reduces it 3 -> 2 while green CUST#29 leaves it at 3."""
     cfg_base = build_live_battle_config(
         db=db, plan="logic", p_idol_id=163, deck_card_ids=[47, 137], equipped_p_items=[], total_turns=8
     )
@@ -843,23 +844,25 @@ def test_p1_6_card47_cust29_stamina_cost_reduction(db: GakumasDB) -> None:
         deck_card_ids=[47, 137],
         equipped_p_items=[],
         total_turns=8,
-        card_customizations={47: {"levels": {"29": 1}}},
+        card_customizations={47: {"levels": {"30": 1}}},
     )
     sim_cust = HeadlessBattleSimulator(cfg_cust, db=db, seed=1)
     c47_cust = next(c for c in sim_cust._all_instances.values() if c.cfg.card_id == 47)
-    assert sim_cust._effective_cost(c47_cust.cfg, owner=c47_cust) == ("stamina", 1)
+    assert sim_cust._effective_cost(c47_cust.cfg, owner=c47_cust) == ("stamina", 2)
 
     sim_cust.hand = [c47_cust]
     sim_cust.stamina = 30
     sim_cust.genki = 15  # stamina-= bypasses genki shield
     sim_cust.card_uses_remaining = 1
     sim_cust.play_card(0)
-    assert sim_cust.stamina == 29
+    assert sim_cust.stamina == 28
     assert sim_cust.genki == 15
 
-    # Also verify direct _make_card_config(..., customizations={29: 1}) reduces stamina cost 3 -> 1
-    c47_direct = _make_card_config(db, 47, customizations={29: 1})
-    assert sim_base._effective_cost(c47_direct, owner=CardInstance(uid=999, cfg=c47_direct)) == ("stamina", 1)
+    # Verify direct _make_card_config: CUST#30 reduces red stamina 3 -> 2, green CUST#29 leaves red stamina at 3
+    c47_c30 = _make_card_config(db, 47, customizations={30: 1})
+    assert sim_base._effective_cost(c47_c30, owner=CardInstance(uid=998, cfg=c47_c30)) == ("stamina", 2)
+    c47_c29 = _make_card_config(db, 47, customizations={29: 1})
+    assert sim_base._effective_cost(c47_c29, owner=CardInstance(uid=999, cfg=c47_c29)) == ("stamina", 3)
 
 
 # ---------------------------------------------------------------------------
