@@ -4547,6 +4547,18 @@ class LiveBattlePlanner:
                     mcts_stats["best_q_score"] = max(best_q, best_u_q)
                     override_note += f" [Unmapped fallback simQ={best_u_q:,.0f}]"
         if chosen_ui.action_type == "end_turn" and obs.stamina >= 4 and not has_active_turn_skip_trigger:
+            def _is_sim_held_card_id(cid_chk_s: int) -> bool:
+                if self._sim is None or cid_chk_s <= 0:
+                    return False
+                inst_s = next(
+                    (c for c in self._sim.hand if c.cfg.card_id == cid_chk_s or c.cfg.base_id == cid_chk_s),
+                    None,
+                )
+                return bool(
+                    inst_s is not None
+                    and self._sim.should_hold_for_finisher(card_cfg=inst_s.cfg, fin_window=fin_window)
+                )
+
             non_trouble_cards = [
                 a for a in legal_actions
                 if a.action_type == "play_card"
@@ -4554,6 +4566,7 @@ class LiveBattlePlanner:
                 and not (kimegao_hold_now and self._is_kimegao_burst_card_id(int((a.payload or {}).get("card_id") or 0)))
                 and not (senobi_hold_now and self._is_senobi_delayed_burst_card_id(int((a.payload or {}).get("card_id") or 0)))
                 and not (live_rem_turns > 1 and self._is_resource_zeroing_finisher_card(int((a.payload or {}).get("card_id") or 0), plan=active_plan))
+                and not _is_sim_held_card_id(int((a.payload or {}).get("card_id") or 0))
             ]
             if is_sense_plan and self._sim.double_card_effect_cards > 0 and live_rem_turns > 1 and has_unexhausted_813:
                 non_trouble_cards = [
@@ -4919,6 +4932,16 @@ class LiveBattlePlanner:
                 or (self._is_double_effect_enabler_card(card_id_chk) and has_unexhausted_813)
             ):
                 return True
+            if self._sim is not None and card_id_chk > 0:
+                inst_h_chk = next(
+                    (c for c in self._sim.hand if c.cfg.card_id == card_id_chk or c.cfg.base_id == card_id_chk),
+                    None,
+                )
+                if inst_h_chk is not None and self._sim.should_hold_for_finisher(
+                    card_cfg=inst_h_chk.cfg,
+                    fin_window=fin_window,
+                ):
+                    return True
             return False
 
         def _rank_non_held_card(act_c: LegalAction) -> Tuple[int, float]:
@@ -4955,6 +4978,33 @@ class LiveBattlePlanner:
             elif end_alt_km is not None:
                 chosen_ui = end_alt_km
             override_note += " [Hold Logic burst for late window]"
+
+        # Hard guard: on Anomaly, respect plan_rules.should_hold_action (e.g. #440/#441 empty-hand anti-whiff,
+        # draw-first ordering, #753/#754 hold-first ordering) even if unmapped fallback or policy selected it.
+        if (
+            active_plan == "anomaly"
+            and chosen_ui is not None
+            and chosen_ui.action_type == "play_card"
+            and _is_card_held_now(int((chosen_ui.payload or {}).get("card_id") or 0))
+        ):
+            non_held_cards_ah = [
+                a for a in legal_actions
+                if a.action_type == "play_card"
+                and int((a.payload or {}).get("card_id") or 0) != 23
+                and not _is_card_held_now(int((a.payload or {}).get("card_id") or 0))
+            ]
+            trouble_alt_ah = next(
+                (a for a in legal_actions if a.action_type == "play_card" and int((a.payload or {}).get("card_id") or 0) == 23),
+                None,
+            )
+            end_alt_ah = next((a for a in legal_actions if a.action_type == "end_turn"), None)
+            if non_held_cards_ah:
+                chosen_ui = max(non_held_cards_ah, key=_rank_non_held_card)
+            elif trouble_alt_ah is not None and self._sim.is_trouble_exile_mandatory(turns_remaining=live_rem_turns):
+                chosen_ui = trouble_alt_ah
+            elif end_alt_ah is not None:
+                chosen_ui = end_alt_ah
+            override_note += " [Hold card until valid target scope]"
 
         # Hard guard: hold #25 for #777/#778 (rem<=5) and #771/#772 (rem 5..6) while unexhausted.
         hold_d25_for_burst = bool(
@@ -5468,5 +5518,86 @@ class LiveBattlePlanner:
                 while len(sim.held_pile) > 2:
                     evicted = sim.held_pile.pop(0)
                     sim.discard_pile.append(evicted)
+        except Exception:
+            pass
+
+    def reconcile_hold_upto_selection(
+        self,
+        *,
+        pre_held_card_ids: Sequence[int],
+        newly_moved_card_ids: Sequence[int],
+        source_card_id: int = 0,
+        source_base_id: int = 0,
+    ) -> None:
+        """Reconcile `sim.held_pile` and #753/#754 `target:held` growth with the actual live UI selection.
+
+        Called after live UI either skips (`✕ キャンセル`, `newly_moved_card_ids=[]`) or confirms
+        1-2 cards on `holdSelectedUpto` (#753/#754), ensuring `sim.held_pile` matches
+        `(pre_held_card_ids + newly_moved_card_ids)[-2:]` and `g.scoreTimes`/`g.cost` reflect
+        the cards actually buffed in the real game.
+        """
+        if self._sim is None:
+            return
+        try:
+            sim = self._sim
+            expected_cids = [int(c) for c in list(pre_held_card_ids) + list(newly_moved_card_ids) if int(c or 0) > 0][-2:]
+            current_cids = [int(c.cfg.card_id) for c in sim.held_pile]
+            if current_cids == expected_cids:
+                return
+            is_753 = int(source_base_id or 0) == 753 or int(source_card_id or 0) in (753, 754)
+            cost_delta = -6.0 if int(source_card_id or 0) == 753 else -2.0
+
+            # Identify currently held instances that shouldn't be in expected_cids
+            kept_uids: set[int] = set()
+            final_held: List[CardInstance] = []
+            # First match instances already in sim.held_pile in expected order
+            pool_held = list(sim.held_pile)
+            for cid in expected_cids:
+                hit = next((c for c in pool_held if c.cfg.card_id == cid and c.uid not in kept_uids), None)
+                if hit is None:
+                    row = self.db.get_card_by_id(cid)
+                    bid = int(row.get("base_id") or cid) if row else cid
+                    hit = next((c for c in pool_held if c.cfg.base_id == bid and c.uid not in kept_uids), None)
+                if hit is not None:
+                    kept_uids.add(hit.uid)
+                    final_held.append(hit)
+                else:
+                    # Pull from discard/draw/hand (or construct if missing)
+                    row = self.db.get_card_by_id(cid)
+                    bid = int(row.get("base_id") or cid) if row else cid
+                    found: Optional[CardInstance] = None
+                    for pile in (sim.discard_pile, sim.draw_pile, sim.hand):
+                        idx = next((i for i, c in enumerate(pile) if c.cfg.card_id == cid), None)
+                        if idx is None:
+                            idx = next((i for i, c in enumerate(pile) if c.cfg.base_id == bid), None)
+                        if idx is not None:
+                            found = pile[idx]
+                            sim._remove_from_zone(pile, found)
+                            break
+                    if found is None:
+                        cfg_new = _make_card_config(self.db, cid)
+                        new_uid = sim.next_uid
+                        sim.next_uid += 1
+                        found = CardInstance(uid=new_uid, cfg=cfg_new)
+                        sim._all_instances[new_uid] = found
+                    if is_753:
+                        if found.cfg._has_score_action:
+                            found.growth["g.scoreTimes"] = float(found.growth.get("g.scoreTimes", 0.0) or 0.0) + 1.0
+                        found.growth["g.cost"] = float(found.growth.get("g.cost", 0.0) or 0.0) + cost_delta
+                    kept_uids.add(found.uid)
+                    final_held.append(found)
+
+            # Roll back predicted #753/#754 buff on displaced cards that were NOT actually moved in live UI
+            for old_c in pool_held:
+                if old_c.uid not in kept_uids:
+                    if is_753:
+                        if old_c.cfg._has_score_action:
+                            old_c.growth["g.scoreTimes"] = max(
+                                0.0, float(old_c.growth.get("g.scoreTimes", 0.0) or 0.0) - 1.0
+                            )
+                        old_c.growth["g.cost"] = float(old_c.growth.get("g.cost", 0.0) or 0.0) - cost_delta
+                    sim.discard_pile.append(old_c)
+
+            sim.held_pile = final_held[-2:]
         except Exception:
             pass

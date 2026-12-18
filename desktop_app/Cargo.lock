@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "auto_gakumas_desktop"
-version = "0.2.0-preview.2"
+version = "0.2.0"
 dependencies = [
  "crc32fast",
  "flate2",

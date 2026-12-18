@@ -4777,16 +4777,37 @@ class LiveScreenRecognizer:
                         )
                 # Protruding left/right orange L-corner arms uniquely distinguish true selection from gold SSR borders
                 o_score = o_cnt + outer_o_cnt * 3
+                corner_hits = 0
+                if multi_select:
+                    for cp in (
+                        frame[max(0, y1 - 10) : min(h, y1 + 10), max(0, x1 - 10) : min(w, x1 + 10)],
+                        frame[max(0, y1 - 10) : min(h, y1 + 10), max(0, x2 - 10) : min(w, x2 + 10)],
+                        frame[max(0, y2 - 10) : min(h, y2 + 10), max(0, x1 - 10) : min(w, x1 + 10)],
+                        frame[max(0, y2 - 10) : min(h, y2 + 10), max(0, x2 - 10) : min(w, x2 + 10)],
+                    ):
+                        if cp.size > 0 and int(
+                            ((cp[:, :, 0] > 230) & (cp[:, :, 1] > 120) & (cp[:, :, 1] < 195) & (cp[:, :, 2] < 95)).sum()
+                        ) >= 22:
+                            corner_hits += 1
                 is_basic_gray = (
                     (sat < 48.0 and (mean_v >= 130.0 or float(patch.std()) >= 22.0))
                     if grid_mode == "shop_delete"
                     else ((mean_v < 142.0) and (p95 >= 175.0 or allow_trouble_dark))
                 )
-                raw_cells.append((x1, y1, x2, y2, o_score, is_basic_gray))
+                raw_cells.append((x1, y1, x2, y2, o_score, is_basic_gray, corner_hits))
         if not raw_cells:
             return []
         max_o = max(c[4] for c in raw_cells)
         best_idx = max(range(len(raw_cells)), key=lambda i: raw_cells[i][4]) if max_o >= 120 else -1
+        multi_sel_set: set[int] = set()
+        if multi_select:
+            # 4-corner orange L-bracket detector eliminates SSR gold-border false positives while
+            # preserving multi-slot highlight detection and excluding committed circle-badge tiles.
+            multi_sel_set = {
+                i
+                for i, (x1, y1, x2, y2, _osc, _ig, ch) in enumerate(raw_cells)
+                if ch >= 3 and not self._has_multi_select_committed_circle(frame, x1, y1, x2, y2)
+            }
         # Keep spatial slot ordering invariant across clicks so grid slot_idx never shifts mid-scan
         ordered = sorted(
             [
@@ -4796,10 +4817,10 @@ class LiveScreenRecognizer:
                     y1,
                     x2,
                     y2,
-                    (o_sc >= 120 if multi_select else (i == best_idx)),
+                    ((i in multi_sel_set) if multi_select else (i == best_idx)),
                     is_gray,
                 )
-                for i, (x1, y1, x2, y2, o_sc, is_gray) in enumerate(raw_cells)
+                for i, (x1, y1, x2, y2, o_sc, is_gray, _ch) in enumerate(raw_cells)
             ],
             key=(
                 (lambda t: (-t[2], t[1]))
@@ -5008,10 +5029,17 @@ class LiveScreenRecognizer:
                 or has_use_bottom_btn
             )
         )
+        norm_no_hold_hud = re.sub(r"保留\s*[0-3]\s*/\s*[23]", "", norm_joined)
+        has_modal_overlay_cue = any(
+            k in norm_joined for k in ("スキルカード確認", "スキルカード選択", "保留へ移動", "保留に移動", "再タップで選択", "キャンセル")
+        )
         has_multi_select_2_cue = bool(
-            re.search(r"2\s*枚\s*まで", norm_joined)
-            or re.search(r"\b[0-2]\s*/\s*2\b", norm_joined)
-            or ("再タップで選択" in norm_joined)
+            (
+                re.search(r"2\s*枚\s*まで", norm_no_hold_hud)
+                or re.search(r"\b[0-2]\s*/\s*2\b", norm_no_hold_hud)
+                or ("再タップで選択" in norm_joined)
+            )
+            and (("残りターン" not in norm_joined) or has_modal_overlay_cue)
         )
         is_buff_select_flow = bool(
             self._in_battle_scene
@@ -5073,8 +5101,8 @@ class LiveScreenRecognizer:
                 else ("buff_selected" if is_buff_select_flow else "hand")
             )
         )
-        m_max_sel = re.search(r"([23])\s*枚", norm_joined)
-        m_ratio_sel = re.search(r"\b[0-3]\s*/\s*([23])\b", norm_joined)
+        m_max_sel = re.search(r"([23])\s*枚", norm_no_hold_hud)
+        m_ratio_sel = re.search(r"\b[0-3]\s*/\s*([23])\b", norm_no_hold_hud)
         if is_battle_card_select_flow and m_max_sel:
             max_select_count = int(m_max_sel.group(1))
         elif is_battle_card_select_flow and m_ratio_sel:
@@ -5210,12 +5238,44 @@ class LiveScreenRecognizer:
                         receive_opt = orange_confirm
                     receive_active = True
         selected_count_badge: Optional[int] = None
+        has_visual_two_btn_footer = False
+        if is_battle_card_select_flow and h >= 400 and w >= 240:
+            left_pill = frame[int(h * 0.908) : int(h * 0.944), int(w * 0.16) : int(w * 0.44)]
+            mid_gap = frame[int(h * 0.908) : int(h * 0.944), int(w * 0.485) : int(w * 0.515)]
+            if left_pill.size > 0 and mid_gap.size > 0:
+                lp_white = float(
+                    ((left_pill[:, :, 0] >= 215) & (left_pill[:, :, 1] >= 215) & (left_pill[:, :, 2] >= 215)).mean()
+                )
+                mid_white = float(
+                    ((mid_gap[:, :, 0] >= 215) & (mid_gap[:, :, 1] >= 215) & (mid_gap[:, :, 2] >= 215)).mean()
+                )
+                has_visual_two_btn_footer = bool(lp_white >= 0.45 and mid_white <= 0.22)
+        if has_visual_two_btn_footer and cancel_opt is None:
+            cancel_opt = {
+                "name": "キャンセル",
+                "title": "キャンセル (スキップ/選択せず進行)",
+                "bbox": BoundingBox(
+                    xmin=int(w * 0.125),
+                    ymin=int(h * 0.900),
+                    xmax=int(w * 0.480),
+                    ymax=int(h * 0.952),
+                ).model_dump(),
+            }
+        has_centered_active_confirm = bool(
+            receive_opt is not None
+            and receive_active
+            and (not has_visual_two_btn_footer)
+            and int(w * 0.38) <= (int(receive_opt["bbox"]["xmin"]) + int(receive_opt["bbox"]["xmax"])) // 2 <= int(w * 0.62)
+        )
         is_two_btn_move_footer = bool(
             is_battle_card_select_flow
             and (
-                cancel_opt is not None
-                or ("キャンセル" in norm_joined)
+                has_visual_two_btn_footer
                 or ("再タップで選択" in norm_joined)
+                or (
+                    (cancel_opt is not None or ("キャンセル" in norm_joined))
+                    and (not has_centered_active_confirm)
+                )
             )
         )
         default_battle_confirm_name = (
@@ -5249,13 +5309,14 @@ class LiveScreenRecognizer:
                     mode="white",
                     pad=12,
                 )
-                m_cnt = re.search(r"([0-3])\s*/\s*([23])", badge_txt) or re.search(r"\b([0-3])\s*/\s*([23])\b", norm_joined)
+                m_cnt = re.search(r"([0-3])\s*/\s*([23])", badge_txt) or re.search(r"\b([0-3])\s*/\s*([23])\b", norm_no_hold_hud)
                 if m_cnt:
                     selected_count_badge = int(m_cnt.group(1))
                     max_select_count = max(max_select_count, int(m_cnt.group(2)))
                 elif is_two_btn_move_footer and not is_use_select_flow:
                     max_select_count = max(max_select_count, 2)
-                    selected_count_badge = 1 if rb_active else 0
+                    # Leave selected_count_badge=None so effective_selected_count uses visual committed circle count
+                    selected_count_badge = None
                 receive_opt = {
                     "name": default_battle_confirm_name,
                     "title": default_battle_confirm_name,
@@ -5822,12 +5883,18 @@ class LiveScreenRecognizer:
                         "description": sw_desc,
                         "bbox": BoundingBox(xmin=x1, ymin=y1, xmax=x2, ymax=opt_y2).model_dump(),
                     })
-            if (want_deck_grid or is_deck_trade_or_delete) and cancel_opt and (not is_battle_card_select_flow):
+            if (want_deck_grid or is_deck_trade_or_delete) and cancel_opt and (
+                (not is_battle_card_select_flow) or is_two_btn_move_footer or max_select_count >= 2
+            ):
                 options.append({
                     "choice_id": len(options),
                     "name": cancel_opt["name"],
                     "title": cancel_opt["title"],
-                    "description": "若无可换出的多余卡，放弃チェンジ并返回",
+                    "description": (
+                        "跳过移动新卡直接生效 (#753/#754 保留区已有目标卡时可跳过)"
+                        if is_battle_card_select_flow
+                        else "若无可换出的多余卡，放弃チェンジ并返回"
+                    ),
                     "bbox": cancel_opt["bbox"],
                 })
             if dont_take_ln is not None and dont_take_bbox is not None:
@@ -6064,7 +6131,7 @@ class LiveScreenRecognizer:
                     break
         if not options:
             options = self._extract_bottom_and_list_options(lines, w, h, frame=frame)
-        if held_drinks and not (dont_take_ln is not None and dont_take_checked):
+        if held_drinks and (not is_battle_card_select_flow) and not (dont_take_ln is not None and dont_take_checked):
             self._append_banned_drink_discards(
                 options,
                 held_drinks,
@@ -6087,7 +6154,7 @@ class LiveScreenRecognizer:
             idol_stats=meta["stats"],
             p_items=ctx["p_items"],
             stage_bonuses=ctx["stage_bonuses"],
-            drinks=held_drinks,
+            drinks=[] if is_battle_card_select_flow else held_drinks,
             options=options,
             raw_text="\n".join(ln["text"] for ln in lines),
         )

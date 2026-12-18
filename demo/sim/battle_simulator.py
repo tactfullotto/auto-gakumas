@@ -3708,10 +3708,10 @@ class HeadlessBattleSimulator:
         if c.base_id == 787:
             return (100, 10, 1, 1 if c.upgraded else 0, c.card_id)
         tier = 10
-        # Top Full-Power / cumulativeFullPowerCharge / multi-hit Active finishers
+        # Top Full-Power / cumulativeFullPowerCharge / multi-hit direct Active finishers
         top_fp_bids = {
-            838, 466, 406, 604, 797, 911, 550, 779, 438, 388, 372, 849, 434, 428,
-            414, 480, 510, 522, 638, 877, 881, 905,
+            838, 466, 406, 604, 797, 550, 779, 388, 372, 849, 434, 428,
+            414, 480, 877, 881, 905,
         }
         if c.base_id in top_fp_bids:
             tier = 70
@@ -3723,6 +3723,8 @@ class HeadlessBattleSimulator:
             tier = 62
         elif self.config.p_idol_id in (91, 93) and "preservation" in c._effect_names:
             tier = 58
+        elif c.base_id in (522, 638, 438):
+            tier = 52
         elif c.card_type == "active" and score_hits >= 1:
             tier = 40
         elif c.rarity == "N" and "基本" in c.name:
@@ -5012,7 +5014,8 @@ class HeadlessBattleSimulator:
         # discard every other card currently held (e.g. #782 on rem=1) and must never force-prune other plays.
         if cfg_c._has_exchange_hand:
             return False
-        # On Anomaly, stance changes / stance locks / hand-holds / self-holds depend critically on play order.
+        # On Anomaly, stance changes / stance locks / hand-holds / self-holds / hand-or-held targeted buffs
+        # depend critically on play order and current zone contents (#440/#441 target:hand, #753/#754 target:held).
         if self._is_anomaly_plan:
             dsl_low_a = (cfg_c.dsl_actions or "").lower()
             if (
@@ -5020,6 +5023,8 @@ class HeadlessBattleSimulator:
                 or "lockstanceturns" in dsl_low_a
                 or "holdselected" in dsl_low_a
                 or "holdthiscard" in dsl_low_a
+                or "target:hand" in dsl_low_a
+                or "target:held" in dsl_low_a
             ):
                 return False
         # Any non-L card (Mental or Active) consumes double_card_effect_cards in _use_card
@@ -5078,6 +5083,9 @@ class HeadlessBattleSimulator:
                             return False
         c_var, c_amt, nullify_key = self._effective_cost_with_nullify(cfg_c, owner=inst)
         cost_waived = nullify_key is not None or (c_var in ("cost", "stamina") and self._is_stamina_cost_waived(cfg_c))
+        # Spending fullPowerCharge (e.g. #440/#441 fullPowerCharge-=3) is never resource-free and can block 全力 entry.
+        if not cost_waived and c_var == "fullPowerCharge" and c_amt > 0:
+            return False
         # Guard nullifyCostCards / nullifyCostActiveCards (#608/#609) so a cheap free card does not
         # consume the cost-waiver charge ahead of a strictly more expensive playable card in hand.
         if nullify_key is not None and other_playable:
@@ -7261,9 +7269,43 @@ class HeadlessBattleSimulator:
                         if c.uid in matching_uids and c is not self.in_play_card:
                             cands_h.append(c)
                 cands_h.sort(key=self._rank_card_for_hold, reverse=True)
+                owner_dsl = (owner.cfg.dsl_actions or "") if owner is not None else ""
+                is_held_score_times_buff = bool(
+                    owner is not None
+                    and "target:held" in owner_dsl
+                    and "g.scoreTimes" in owner_dsl
+                )
                 if cname == "holdSelectedUpto":
                     cands_h = [c for c in cands_h if self._rank_card_for_hold(c)[0] >= 0]
-                picked_h = cands_h[: max(0, n_sel)]
+                    if is_held_score_times_buff:
+                        # #753/#754 本領発揮(+): only move direct-scoring cards (non-scorers gain +0 scoreTimes
+                        # while eating +6/+2 cost), and preserve target cards ALREADY in self.held_pile!
+                        cands_h = [c for c in cands_h if c.cfg._has_score_action]
+                        sim_held = list(self.held_pile)
+                        picked_h: List[CardInstance] = []
+                        for cand in cands_h:
+                            if len(picked_h) >= max(0, n_sel):
+                                break
+                            if len(sim_held) < 2:
+                                sim_held.append(cand)
+                                picked_h.append(cand)
+                            else:
+                                oldest = sim_held[0]
+                                cand_rank = self._rank_card_for_hold(cand)
+                                old_rank = self._rank_card_for_hold(oldest)
+                                should_replace = (
+                                    (not oldest.cfg._has_score_action)
+                                    or (cand.cfg.base_id == 787 and oldest.cfg.base_id != 787)
+                                    or (cand_rank[0] >= old_rank[0] + 10)
+                                )
+                                if should_replace:
+                                    sim_held.pop(0)
+                                    sim_held.append(cand)
+                                    picked_h.append(cand)
+                    else:
+                        picked_h = cands_h[: max(0, n_sel)]
+                else:
+                    picked_h = cands_h[: max(0, n_sel)]
                 # On 2-card hold (#753 本領発揮), hold #787 second so #787's cardMovedToHeld buffs BOTH cards!
                 if len(picked_h) == 2 and picked_h[0].cfg.base_id == 787 and picked_h[1].cfg.base_id != 787:
                     picked_h = [picked_h[1], picked_h[0]]

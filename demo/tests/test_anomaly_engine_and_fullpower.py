@@ -946,3 +946,282 @@ def test_kotone_144_post_fullpower_simultaneous_before_start_of_turn_and_p_item_
         assert sim.p_item_trigger_counts.get(455, 0) == 2
 
     assert not Path("demo/state").exists()
+
+
+def test_card_440_441_hand_scope_anti_whiff_and_draw_first():
+    """Verify #440/#441 アイドルになります(+) never empty-fires on 0 hand scorers, waits for free draw, and buffs hand scorers."""
+    from demo.sim.live_battle_planner import LiveBattlePlanner, LiveBattlePlannerConfig
+    from demo.schemas import BoundingBox, LegalAction, RecognizedCard, ScreenObservation
+
+    with GakumasDB("gakumas_library.db") as db:
+        # 1. Exact reproduction of W7 Step 177: hand=[#591, #440, #556, #392] (0 direct-scoring cards in hand!)
+        sim = _make_anom_sim(
+            db,
+            [440, 591, 556, 392, 780, 551],
+            p_idol_id=144,
+            total_turns=8,
+            stamina=25,
+            max_stamina=36,
+            genki=10,
+        )
+        by_cid = {c.cfg.card_id: c for c in sim._all_instances.values()}
+        sim.buffs["fullPowerCharge"] = 4
+        sim.stance = "fullPower"
+        sim.card_uses_remaining = 1
+        sim.hand = [by_cid[591], by_cid[440], by_cid[556], by_cid[392]]
+        sim.draw_pile = [by_cid[780], by_cid[551]]
+        sim.discard_pile = []
+
+        # #440 must NOT be treated as a strictly dominating free card (costs fullPowerCharge + target:hand)
+        assert not sim.is_safe_dominating_free_card(by_cid[440])
+        # #440 must be held when 0 scoring cards are in hand
+        assert sim.should_hold_for_finisher(card_cfg=by_cid[440].cfg, fin_window=0)
+
+        # 2. Even when 1 scorer (#780) IS in hand (len(hand)=3 < 5), defer #440 behind playable free draw (#556)
+        sim.hand = [by_cid[440], by_cid[780], by_cid[556]]
+        sim.draw_pile = [by_cid[551], by_cid[591], by_cid[392]]
+        assert sim.should_hold_for_finisher(card_cfg=by_cid[440].cfg, fin_window=0)
+
+        # 3. Once no free draw card is waiting and core scorer (#780 / #551) is in hand, #440 is released & buffs ONLY hand scorers!
+        sim.hand = [by_cid[440], by_cid[780], by_cid[551], by_cid[392]]
+        sim.draw_pile = [by_cid[591], by_cid[556]]
+        assert not sim.should_hold_for_finisher(card_cfg=by_cid[440].cfg, fin_window=0)
+        sim.play_card(0)
+        assert by_cid[780].growth.get("g.scoreTimes", 0.0) == 1.0
+        assert by_cid[551].growth.get("g.scoreTimes", 0.0) == 1.0
+        assert by_cid[392].growth.get("g.scoreTimes", 0.0) == 0.0
+        assert by_cid[591].growth.get("g.scoreTimes", 0.0) == 0.0
+
+        # 4. #441 (upgraded) also holds on 0 hand scorers when rem >= 2
+        sim441 = _make_anom_sim(db, [441, 591, 392, 780], p_idol_id=144, total_turns=6, stamina=25, genki=10)
+        by441 = {c.cfg.card_id: c for c in sim441._all_instances.values()}
+        sim441.buffs["fullPowerCharge"] = 5
+        sim441.hand = [by441[441], by441[591], by441[392]]
+        sim441.draw_pile = [by441[780]]
+        assert not sim441.is_safe_dominating_free_card(by441[441])
+        assert sim441.should_hold_for_finisher(card_cfg=by441[441].cfg, fin_window=0)
+
+        # 5. LiveBattlePlanner must NOT force-play #440 via [Anti-SKIP override] when hand has 0 scoring cards
+        from demo.core.tracker import GameStateTracker
+
+        tracker = GameStateTracker(p_idol_id=144, plan="anomaly", scenario_id="hif_honsen")
+        tracker.produce_deck = [440, 392, 780, 551, 591, 556]
+        planner = LiveBattlePlanner(
+            db=db,
+            cfg=LiveBattlePlannerConfig(ppo_episodes=10, ismcts_simulations=8, async_pretrain_after_shop=False),
+        )
+        bb = BoundingBox(xmin=10, ymin=10, xmax=50, ymax=50)
+        obs = ScreenObservation(
+            scene_type="battle_turn",
+            scenario_id="hif_honsen",
+            plan="anomaly",
+            week=7,
+            turn=3,
+            turns_remaining=8,
+            stamina=20,
+            max_stamina=36,
+            genki=5,
+            score=3562,
+            stance="fullPower",
+            buffs={"fullPowerCharge": 4},
+            cards=[
+                RecognizedCard(card_id=440, name="アイドルになります", playable=True, hp_loss=0, bbox=bb),
+                RecognizedCard(card_id=392, name="ハッピー♪", playable=True, hp_loss=0, bbox=bb),
+            ],
+        )
+        legal = [
+            LegalAction(
+                choice_id=0,
+                action_type="play_card",
+                description="打出卡牌: アイドルになります [⚡免费+1使用次数(不耗行动点)]",
+                bbox=bb,
+                payload={"card_id": 440, "base_id": 440, "name": "アイドルになります"},
+            ),
+            LegalAction(
+                choice_id=1,
+                action_type="play_card",
+                description="打出卡牌: ハッピー♪",
+                bbox=bb,
+                payload={"card_id": 392, "base_id": 392, "name": "ハッピー♪"},
+            ),
+            LegalAction(
+                choice_id=2,
+                action_type="end_turn",
+                description="SKIP",
+                bbox=bb,
+                payload={"name": "SKIP"},
+            ),
+        ]
+        choice_id, _reason, _stats = planner.decide_battle_action(
+            obs=obs,
+            legal_actions=legal,
+            tracker=tracker,
+        )
+        assert choice_id != 0, f"Expected LiveBattlePlanner to hold #440 on 0 hand scorers, got choice_id={choice_id}"
+        planner.close()
+
+
+def test_card_753_754_pre_held_preserve_and_skip_and_two_card_commit():
+    """Verify #753/#754 preserves pre-held target cards in sim & live UI, skips via キャンセル, and never drops 2nd card commit."""
+    import cv2
+    import numpy as np
+    from demo.schemas import BoundingBox, LegalAction, ScreenObservation
+    from demo.vision.live_adb_recognizer import LiveScreenRecognizer
+
+    with GakumasDB("gakumas_library.db") as db:
+        # --- Part A: Simulator `holdSelectedUpto` pre-held preservation ---
+        # A1: 2 top scorers (#780, #551) ALREADY in held_pile -> #754 must move 0 new cards & buff BOTH!
+        sim_a1 = _make_anom_sim(db, [754, 780, 551, 556, 392, 585], p_idol_id=144, total_turns=6, stamina=25, genki=10)
+        m1 = {c.cfg.card_id: c for c in sim_a1._all_instances.values()}
+        sim_a1.buffs["fullPowerCharge"] = 5
+        sim_a1.hand = [m1[754]]
+        sim_a1.held_pile = [m1[780], m1[551]]
+        sim_a1.draw_pile = [m1[556], m1[392], m1[585]]
+        sim_a1.discard_pile = []
+        sim_a1.play_card(0)
+        assert [c.cfg.card_id for c in sim_a1.held_pile] == [780, 551], f"Pre-held scorers evicted: {[c.cfg.card_id for c in sim_a1.held_pile]}"
+        assert m1[780].growth.get("g.scoreTimes", 0.0) == 1.0
+        assert m1[551].growth.get("g.scoreTimes", 0.0) == 1.0
+        assert m1[556].growth.get("g.cost", 0.0) == 0.0
+
+        # A2: 1 top scorer (#780) in held_pile + only non-scoring mental cards in deck -> move 0 new cards & buff #780!
+        sim_a2 = _make_anom_sim(db, [754, 780, 556, 392, 585], p_idol_id=144, total_turns=6, stamina=25, genki=10)
+        m2 = {c.cfg.card_id: c for c in sim_a2._all_instances.values()}
+        sim_a2.buffs["fullPowerCharge"] = 5
+        sim_a2.hand = [m2[754]]
+        sim_a2.held_pile = [m2[780]]
+        sim_a2.draw_pile = [m2[556], m2[392], m2[585]]
+        sim_a2.discard_pile = []
+        sim_a2.play_card(0)
+        assert [c.cfg.card_id for c in sim_a2.held_pile] == [780]
+        assert m2[780].growth.get("g.scoreTimes", 0.0) == 1.0
+
+        # A3: 1 top scorer (#780) in held_pile + #551 & non-scorers in deck -> move ONLY #551 so held_pile=[780, 551]!
+        sim_a3 = _make_anom_sim(db, [754, 780, 551, 556, 392], p_idol_id=144, total_turns=6, stamina=25, genki=10)
+        m3 = {c.cfg.card_id: c for c in sim_a3._all_instances.values()}
+        sim_a3.buffs["fullPowerCharge"] = 5
+        sim_a3.hand = [m3[754]]
+        sim_a3.held_pile = [m3[780]]
+        sim_a3.draw_pile = [m3[551], m3[556], m3[392]]
+        sim_a3.discard_pile = []
+        sim_a3.play_card(0)
+        assert [c.cfg.card_id for c in sim_a3.held_pile] == [780, 551]
+        assert m3[780].growth.get("g.scoreTimes", 0.0) == 1.0
+        assert m3[551].growth.get("g.scoreTimes", 0.0) == 1.0
+
+        # --- Part B: Vision visual 2-button footer & 4-corner focus (synthetic + real captured frames) ---
+        rec = LiveScreenRecognizer(db=db, plan="anomaly")
+        # Synthetic 720x1600 2-button footer frame where OCR drops both 'キャンセル' and '1/2'
+        synth = np.zeros((1600, 720, 3), dtype=np.uint8)
+        synth[1440:1524, 90:346] = (248, 248, 248)  # Left white ✕ キャンセル pill
+        synth[1440:1524, 374:626] = (252, 142, 62)  # Right active orange 移動 pill
+        synth[96:490, 40:680] = (242, 244, 248)     # Upper white preview box (deck/discard height)
+        rec._in_battle_scene = True
+        obs_synth = rec._parse_card_reward_screen(
+            synth,
+            [
+                {"text": "保留へ移動", "bbox": [40, 20, 260, 65], "conf": 0.99},
+                {"text": "スキルカード確認", "bbox": [480, 20, 680, 65], "conf": 0.99},
+                {"text": "羽ばたけ！+", "bbox": [180, 120, 420, 165], "conf": 0.99},
+            ],
+            "anomaly",
+            {"week": 7, "total_weeks": 9, "week_label": "", "stamina": 19, "max_stamina": 36, "p_points": 380, "stats": {}},
+        )
+        opt_names_s = [str(o.get("name") or "") for o in obs_synth.options]
+        assert "キャンセル" in opt_names_s or any(int(o.get("max_select_count") or 1) >= 2 for o in obs_synth.options)
+        assert obs_synth.drinks == []
+
+        # Real captured frames from Step 188, 189, 190 (when present locally)
+        dbg_dir = Path("logs/anomaly_144_run_20261217_160527/debug_frames")
+        if (dbg_dir / "card_reward_W7_step190.png").exists():
+            for fn, exp_comm, exp_focus in (
+                ("card_reward_W7_step188.png", [], 2),
+                ("card_reward_W7_step189.png", [2], None),
+                ("card_reward_W7_step190.png", [2], 3),
+            ):
+                rgb = cv2.cvtColor(cv2.imread(str(dbg_dir / fn)), cv2.COLOR_BGR2RGB)
+                h_f, w_f = rgb.shape[:2]
+                slots = rec._scan_deck_grid_slots(rgb, w_f, h_f, grid_mode="move_to_held", multi_select=True)
+                comm = [i for i, (x1, y1, x2, y2, _, _) in enumerate(slots) if rec._has_multi_select_committed_circle(rgb, x1, y1, x2, y2)]
+                focused = next((i for i, (*_, is_s, _) in enumerate(slots) if is_s and i not in comm), None)
+                assert comm == exp_comm, f"{fn}: expected comm={exp_comm}, got {comm}"
+                assert focused == exp_focus, f"{fn}: expected focused={exp_focus}, got {focused}"
+
+        # --- Part C: LocalHybridDecisionAgent sticky 2-card commit & pre-held 2/2 and 1/2 skip ---
+        bb = BoundingBox(xmin=10, ymin=10, xmax=50, ymax=50)
+        obs_754 = ScreenObservation(scene_type="card_reward", scenario_id="hif_honsen", plan="anomaly", raw_text="◆保留へ移動")
+
+        # C1: 2 target cards [780, 551] ALREADY in 保留 before #754 -> immediately click キャンセル (0/2)!
+        agent_c1 = LocalHybridDecisionAgent(db=db)
+        agent_c1._last_battle_played_card_id = 754
+        agent_c1._last_battle_played_base_id = 753
+        agent_c1._pre_play_held_card_ids = [780, 551]
+        agent_c1._active_battle_multi_select_max = 2
+        acts_c1 = [
+            LegalAction(
+                choice_id=0, action_type="pick_option", description="preview 1", bbox=bb,
+                payload={"name": "预览第1张待选卡", "slot_idx": 0, "move_target": "held", "move_source": "deck_or_discard", "max_select_count": 2, "selected_count": 0, "committed_slots": [], "focused_slot": None},
+            ),
+            LegalAction(
+                choice_id=1, action_type="pick_option", description="スキップ/キャンセル", bbox=bb,
+                payload={"name": "キャンセル", "title": "キャンセル"},
+            ),
+        ]
+        dec_c1 = agent_c1._decide_card_reward(acts_c1, obs_754, p_idol_id=144)
+        assert dec_c1.choice_id == 1, f"Expected immediate キャンセル skip when [780, 551] already pre-held, got {dec_c1}"
+
+        # C2: 1 target card [780] already in 保留 + deck only has non-scoring #556/#392 -> scans then clicks キャンセル!
+        agent_c2 = LocalHybridDecisionAgent(db=db)
+        agent_c2._last_battle_played_card_id = 754
+        agent_c2._last_battle_played_base_id = 753
+        agent_c2._pre_play_held_card_ids = [780]
+        agent_c2._active_battle_multi_select_max = 2
+        c2_cards = {0: (556, "インフルエンサー"), 1: (392, "ハッピー♪")}
+        c2_focused = None
+        c2_skipped = False
+        for _ in range(8):
+            pv_cid, pv_nm = c2_cards[c2_focused] if c2_focused is not None else (None, "")
+            acts_c2 = [
+                LegalAction(
+                    choice_id=i, action_type="pick_option", description="preview", bbox=bb,
+                    payload={"name": f"预览第{i+1}张待选卡", "slot_idx": i, "move_target": "held", "move_source": "deck_or_discard", "max_select_count": 2, "selected_count": 0, "committed_slots": [], "focused_slot": c2_focused, "preview_card_id": pv_cid, "preview_card_name": pv_nm},
+                )
+                for i in range(2)
+            ] + [LegalAction(choice_id=2, action_type="pick_option", description="キャンセル", bbox=bb, payload={"name": "キャンセル", "title": "キャンセル"})]
+            dec_c2 = agent_c2._decide_card_reward(acts_c2, obs_754, p_idol_id=144)
+            if dec_c2.choice_id == 2:
+                c2_skipped = True
+                break
+            c2_focused = dec_c2.choice_id
+        assert c2_skipped, "Expected キャンセル skip when 1 target is pre-held and deck/discard has only non-scoring cards"
+
+        # C3: Step-190 regression — OCR drops max_select_count to 1 while slot 2 is committed & slot 3 (#780) is only focused!
+        # Sticky multi-select must re-tap slot 3 to commit 2/2 instead of clicking 移動する (1/2)!
+        agent_c3 = LocalHybridDecisionAgent(db=db)
+        agent_c3._last_battle_played_card_id = 754
+        agent_c3._last_battle_played_base_id = 753
+        agent_c3._pre_play_held_card_ids = []
+        agent_c3._active_battle_multi_select_max = 2
+        agent_c3._reward_seen_slots = {
+            0: (600, 251, "心のアルバム+"),
+            1: (600, 585, "夏夜に咲く思い出+"),
+            2: (21500, 551, "トレンドリーダー+"),
+            3: (21500, 780, "羽ばたけ！+"),
+        }
+        acts_c3 = [
+            LegalAction(
+                choice_id=0, action_type="pick_option", description="确认移动至保留区: 羽ばたけ！+", bbox=bb,
+                payload={"name": "移動する", "title": "羽ばたけ！+", "card_id": 780, "move_target": "held", "move_source": "deck_or_discard", "max_select_count": 1, "selected_count": 1, "committed_slots": [2], "focused_slot": 3, "preview_card_id": 780, "preview_card_name": "羽ばたけ！+"},
+            ),
+            *[
+                LegalAction(
+                    choice_id=i + 1, action_type="pick_option", description="preview", bbox=bb,
+                    payload={"name": f"预览第{i+1}张待选卡", "slot_idx": i, "move_target": "held", "move_source": "deck_or_discard", "max_select_count": 1, "selected_count": 1, "committed_slots": [2], "focused_slot": 3, "preview_card_id": 780, "preview_card_name": "羽ばたけ！+"},
+                )
+                for i in range(4)
+            ],
+        ]
+        dec_c3 = agent_c3._decide_card_reward(acts_c3, obs_754, p_idol_id=144)
+        assert dec_c3.choice_id == 4, f"Expected re-tap on slot 3 (choice_id=4) to commit 2nd card #780 instead of exiting via 移動する (0), got {dec_c3}"
+
+    assert not Path("demo/state").exists()

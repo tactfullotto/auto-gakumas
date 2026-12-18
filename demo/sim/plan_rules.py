@@ -1211,7 +1211,7 @@ class AnomalyBattleRules(BasePlanBattleRules):
         428, 434, 414, 480, 510, 522, 638, 877, 881, 917,
     })
     FP_SETUP_CHARGE_BASE_IDS: frozenset[int] = frozenset({
-        728, 727, 753, 526, 440, 444, 718, 550, 779, 434, 414, 552, 935, 594, 737, 879, 841,
+        728, 727, 753, 526, 444, 718, 550, 779, 434, 414, 552, 935, 594, 737, 879, 841,
         448, 486, 492, 510, 522, 582, 638, 735, 829, 839, 847, 915,
     })
     HOLD_ENABLER_BASE_IDS: frozenset[int] = frozenset({486, 753, 444, 528, 424, 550, 779})
@@ -1232,6 +1232,23 @@ class AnomalyBattleRules(BasePlanBattleRules):
     def _has_immediate_score_card(cfg: Any) -> bool:
         top_dsl = _strip_at_blocks(str(getattr(cfg, "dsl_actions", "") or "")).lower()
         return "score+=" in top_dsl
+
+    @staticmethod
+    def _eligible_hand_scorers(sim: "HeadlessBattleSimulator", exclude_base_id: int = 440) -> List[Any]:
+        """Return cards currently in `sim.hand` (excluding the caster family) that have direct `score += ...`."""
+        return [
+            c
+            for c in sim.hand
+            if c.cfg.base_id != exclude_base_id and bool(getattr(c.cfg, "_has_score_action", False))
+        ]
+
+    @classmethod
+    def _is_core_repeatable_or_finisher_scorer(cls, cfg: Any) -> bool:
+        if not bool(getattr(cfg, "_has_score_action", False)):
+            return False
+        if cfg.base_id in cls.TOP_FP_FINISHER_BASE_IDS and cfg.base_id not in (438, 510, 522, 638, 911, 917):
+            return True
+        return cfg.limit_count is None and str(getattr(cfg, "rarity", "") or "").upper() != "N"
 
     @classmethod
     def _is_full_power_or_preservation_archetype(cls, sim: "HeadlessBattleSimulator") -> bool:
@@ -1371,6 +1388,70 @@ class AnomalyBattleRules(BasePlanBattleRules):
             if card_cfg.base_id == 480 and eff_rem > 3 and int(getattr(sim, "full_power_times", 0) or 0) < 2:
                 return True
 
+            # 6) #440/#441 アイドルになります(+): `target:hand { g.scoreTimes+=1 }` strictly affects cards currently in hand!
+            if card_cfg.base_id == 440:
+                hand_scorers = self._eligible_hand_scorers(sim, exclude_base_id=440)
+                # 6a) Anti-whiff: never empty-fire #440 on 0 scoring cards in hand (burns 3 FP charge + limit=1 for 0 effect);
+                #     on #441 (also grants genki+4 & 温存), hold on 0 scoring cards unless final-turn Misuzu preservation scores.
+                if len(hand_scorers) == 0:
+                    if not card_cfg.upgraded:
+                        return True
+                    misuzu_final_pres = (
+                        eff_rem <= 1
+                        and pid in (91, 93)
+                        and sim._stance_family(sim.stance) != "preservation"
+                    )
+                    if not misuzu_final_pres:
+                        return True
+                # 6b) Draw-first ordering: when hand < 5 and another playable free draw card exists in hand,
+                #     draw first so newly drawn scoring cards also receive `target:hand { g.scoreTimes+=1 }`.
+                if len(sim.hand) < sim.MAX_HAND_SIZE:
+                    for oc in sim.hand:
+                        if oc.cfg.base_id == 440 or not sim.can_play_card(oc) or not sim.is_free_action_card(oc):
+                            continue
+                        if oc.cfg._has_exchange_hand:
+                            continue
+                        oc_dsl_l = (oc.cfg.dsl_actions or "").lower()
+                        has_mem_draw = (
+                            sim.has_unused_memory_extra_use(oc)
+                            and int(getattr(oc.cfg, "memory_draw_on_play", 0) or 0) > 0
+                        )
+                        if "drawcard" in oc_dsl_l or has_mem_draw:
+                            return True
+                # 6c) Early-turn ceiling guard: avoid spending limit=1 #440/#441 on a single minor 1-use scorer
+                #     when unbuffed core/repeatable finishers remain in deck/discard/held.
+                if eff_rem >= 3 and len(hand_scorers) < 2:
+                    has_core_in_hand = any(self._is_core_repeatable_or_finisher_scorer(c.cfg) for c in hand_scorers)
+                    if not has_core_in_hand:
+                        has_unbuffed_core_elsewhere = any(
+                            self._is_core_repeatable_or_finisher_scorer(c.cfg)
+                            and float(c.growth.get("g.scoreTimes", 0.0) or 0.0) < 1.0
+                            for z in (sim.draw_pile, sim.discard_pile, sim.held_pile)
+                            for c in z
+                        )
+                        if has_unbuffed_core_elsewhere:
+                            return True
+
+            # 7) #753/#754 本領発揮(+): if held_pile has an open slot (<2) and deck/discard lacks a 2nd scorer
+            #    while hand has a playable free `holdThisCard` scorer (e.g. #550/#551 outside 全力), stash it first!
+            if card_cfg.base_id == 753 and len(sim.held_pile) < 2:
+                held_or_pool_scorers = [
+                    c
+                    for z in (sim.held_pile, sim.draw_pile, sim.discard_pile)
+                    for c in z
+                    if c.cfg._has_score_action and str(getattr(c.cfg, "rarity", "") or "").upper() != "N"
+                ]
+                if len(held_or_pool_scorers) < 2:
+                    for oc in sim.hand:
+                        if (
+                            oc.cfg.base_id != 753
+                            and oc.cfg._has_score_action
+                            and "holdthiscard" in (oc.cfg.dsl_actions or "").lower()
+                            and sim.can_play_card(oc)
+                            and sim.is_free_action_card(oc)
+                        ):
+                            return True
+
         if drink_cfg is not None:
             # 3) #28 初星湯 (turnsRemaining+=1; doubleCostTurns+=1): avoid doubling early-turn hand costs unnecessarily
             if drink_cfg.drink_id == 28 and eff_rem > 3:
@@ -1448,7 +1529,7 @@ class AnomalyBattleRules(BasePlanBattleRules):
                             modified = True
                 elif is_fp_arch:
                     if bid in self.FP_SETUP_CHARGE_BASE_IDS:
-                        floor_v = 0.40 if bid in (728, 727, 753, 718, 444, 440) else 0.34
+                        floor_v = 0.40 if bid in (728, 727, 753, 718, 444) else 0.34
                         if float(priors[a]) < floor_v:
                             priors[a] = floor_v
                             modified = True
@@ -1457,6 +1538,17 @@ class AnomalyBattleRules(BasePlanBattleRules):
                     ):
                         if float(priors[a]) < 0.38:
                             priors[a] = 0.38
+                            modified = True
+
+                # #440/#441 アイドルになります(+): boost only when hand actually holds worthy scoring target(s)
+                if bid == 440 and not self.should_hold_action(sim, card_cfg=inst.cfg):
+                    hand_scorers_440 = self._eligible_hand_scorers(sim, exclude_base_id=440)
+                    if (
+                        any(self._is_core_repeatable_or_finisher_scorer(c.cfg) for c in hand_scorers_440)
+                        or len(hand_scorers_440) >= 2
+                    ):
+                        if float(priors[a]) < 0.44:
+                            priors[a] = 0.44
                             modified = True
 
                 # Per-idol fullPower tactical boosts

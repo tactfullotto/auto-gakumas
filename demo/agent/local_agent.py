@@ -304,6 +304,10 @@ class LocalHybridDecisionAgent:
         self._rest_hp_recheck_week: Optional[int] = None
         self._rest_hp_recheck_cancels: int = 0
         self._w6_rest_cancel_count: int = 0
+        self._last_battle_played_card_id: int = 0
+        self._last_battle_played_base_id: int = 0
+        self._pre_play_held_card_ids: List[int] = []
+        self._active_battle_multi_select_max: int = 0
         self.set_preferences(preferences)
 
     def _resolve_card_base_id(self, card_id: Optional[int], base_id: int = 0) -> int:
@@ -546,6 +550,7 @@ class LocalHybridDecisionAgent:
         self._reward_grid_scores.clear()
         self._last_clicked_grid_slot = None
         self._reward_grid_request_scroll = None
+        self._active_battle_multi_select_max = 0
         self._reward_grid_can_flip_scroll = False
         self._reward_reroll_attempts = 0
         self._came_from_change_pickup = False
@@ -583,15 +588,41 @@ class LocalHybridDecisionAgent:
         self._rest_hp_recheck_week = None
         self._rest_hp_recheck_cancels = 0
         self._w6_rest_cancel_count = 0
+        self._last_battle_played_card_id = 0
+        self._last_battle_played_base_id = 0
+        self._pre_play_held_card_ids.clear()
+        self._active_battle_multi_select_max = 0
         self.battle_planner.reset_session()
 
     def cancel_pretrain(self, reason: str = "") -> bool:
         return self.battle_planner.cancel_pretrain(reason)
 
     def reset_battle(self) -> None:
+        self._last_battle_played_card_id = 0
+        self._last_battle_played_base_id = 0
+        self._pre_play_held_card_ids.clear()
+        self._active_battle_multi_select_max = 0
         self.battle_planner.reset_battle()
 
     def notify_battle_action(self, action: Optional[LegalAction]) -> None:
+        if action is not None and action.action_type == "play_card":
+            p = action.payload or {}
+            cid = int(p.get("card_id") or 0)
+            bid = int(p.get("base_id") or 0) or (self._resolve_card_base_id(cid) if cid > 0 else 0)
+            sim = getattr(self.battle_planner, "_sim", None)
+            self._last_battle_played_card_id = cid
+            self._last_battle_played_base_id = bid
+            self._pre_play_held_card_ids = [
+                int(c.cfg.card_id)
+                for c in (getattr(sim, "held_pile", None) or ())
+                if getattr(c, "cfg", None) is not None and int(getattr(c.cfg, "card_id", 0) or 0) > 0
+            ]
+            self._active_battle_multi_select_max = 2 if bid in (753, 935) else 0
+        elif action is not None:
+            self._last_battle_played_card_id = 0
+            self._last_battle_played_base_id = 0
+            self._pre_play_held_card_ids.clear()
+            self._active_battle_multi_select_max = 0
         self.battle_planner.notify_action_executed(action)
 
     def export_session(self) -> Dict[str, Any]:
@@ -2269,7 +2300,7 @@ class LocalHybridDecisionAgent:
             in_full_power = cur_stance == "fullPower"
             if base_id == 787 or "グランドフィナーレ" in text_all:
                 return 24_000
-            if base_id in (838, 466, 406, 604, 797, 911, 550, 779, 438, 388, 849, 434, 428, 480, 877, 881):
+            if base_id in (838, 466, 406, 604, 797, 550, 779, 388, 849, 434, 428, 480, 877, 881):
                 return 21_500 if base_id in (838, 779, 550, 604, 466, 480, 877, 881) else 19_000
             if base_id == 522 or "放課後おしゃべり" in text_all:
                 # Next-turn delayed hit: keep ranked strictly below immediate 全力-turn finishers
@@ -2421,6 +2452,7 @@ class LocalHybridDecisionAgent:
         self._reward_grid_scores.clear()
         self._last_clicked_grid_slot = None
         self._reward_grid_request_scroll = None
+        self._active_battle_multi_select_max = 0
 
     def _decide_card_reward(
         self,
@@ -2595,15 +2627,16 @@ class LocalHybridDecisionAgent:
                     self._reward_slot_attempts.clear()
                     return DecisionResult(choice_id=a.choice_id, reason="LocalAgent(reward): Confirming 決定", source="local_hybrid")
 
-        maybe_discard = self._maybe_pick_banned_drink_discard(
-            legal_actions,
-            "card_reward",
-            int(getattr(obs, "week", 0) or 0) if obs is not None else 0,
-        )
-        if maybe_discard is not None:
-            self._reward_seen_slots.clear()
-            self._reward_slot_attempts.clear()
-            return maybe_discard
+        if not has_battle_select_modal and not bool(getattr(self.tracker, "in_battle", False)):
+            maybe_discard = self._maybe_pick_banned_drink_discard(
+                legal_actions,
+                "card_reward",
+                int(getattr(obs, "week", 0) or 0) if obs is not None else 0,
+            )
+            if maybe_discard is not None:
+                self._reward_seen_slots.clear()
+                self._reward_slot_attempts.clear()
+                return maybe_discard
 
         has_drink_cap = any(str((a.payload or {}).get("name") or "").startswith("破棄候補_") for a in legal_actions)
         if has_drink_cap:
@@ -2696,8 +2729,31 @@ class LocalHybridDecisionAgent:
                 None,
             )
         )
+        # Sticky multi-select guard: once a 2-select modal is open (or #753/#754/#935 was just played),
+        # never fall back to 1-card single-select even if a single frame's OCR misses '1/2' or 'キャンセル'.
+        # Scope strictly to 'held'/'buff_selected' so #22 move_target='hand' is never coerced into multi-select.
+        fb_src_cand = (
+            (claim_act.payload or {})
+            if (claim_act is not None and is_battle_select_claim)
+            else ((preview_acts[0].payload or {}) if preview_acts else {})
+        )
+        fb_target = str(fb_src_cand.get("move_target") or "")
+        if (
+            multi_meta_src is None
+            and has_battle_select_modal
+            and preview_acts
+            and fb_target in ("held", "buff_selected")
+            and (
+                self._active_battle_multi_select_max >= 2
+                or (fb_target == "held" and self._last_battle_played_base_id == 753)
+                or (fb_target == "buff_selected" and self._last_battle_played_base_id == 935)
+            )
+        ):
+            multi_meta_src = dict(fb_src_cand)
+            multi_meta_src["max_select_count"] = max(2, int(self._active_battle_multi_select_max or 2))
         if multi_meta_src is not None and preview_acts:
             m_max_sel = max(2, int(multi_meta_src.get("max_select_count") or 2))
+            self._active_battle_multi_select_max = max(self._active_battle_multi_select_max, m_max_sel)
             m_target = str(multi_meta_src.get("move_target") or "held")
             m_source = str(multi_meta_src.get("move_source") or "deck_or_discard")
             m_committed = [
@@ -2755,6 +2811,90 @@ class LocalHybridDecisionAgent:
                 )
                 self._reward_seen_slots[shown_slot_m] = (m_sc, m_pv_cid, m_pv_name)
 
+            # #753/#754 本領発揮(+): `holdSelectedUpto(2)` + `target:held { g.scoreTimes+=1; g.cost-=6/-2 }`.
+            # Cards ALREADY in 保留 before playing #753/#754 still receive the buff when we skip (✕ キャンセル) or pick fewer!
+            skip_hold_act = next(
+                (
+                    a for a in legal_actions
+                    if str((a.payload or {}).get("name") or "") in ("スキップ", "移動しない", "選択しない", "キャンセル")
+                ),
+                cancel_act,
+            )
+            is_753_upto_hold = bool(
+                m_target == "held"
+                and (self._last_battle_played_base_id == 753 or skip_hold_act is not None)
+            )
+
+            def _is_worthy_753_card(cid_opt: Optional[int], ttl_opt: str, dsc_opt: str, sc_val: int) -> bool:
+                if sc_val <= 4_000:
+                    return False
+                if cid_opt:
+                    r_753 = self.db.get_card_by_id(int(cid_opt))
+                    if r_753 is not None:
+                        if str(r_753.get("rarity") or "").upper() == "N":
+                            return False
+                        return _count_direct_score_hits(r_753, str(r_753.get("dsl_actions") or "").lower()) > 0
+                txt_753 = f"{ttl_opt} {dsc_opt}"
+                return ("基本" not in ttl_opt) and any(k in txt_753 for k in ("スコア+", "パラメータ+"))
+
+            worthy_pre_held: List[int] = []
+            if is_753_upto_hold and self._last_battle_played_base_id == 753 and self._pre_play_held_card_ids:
+                for hcid in self._pre_play_held_card_ids:
+                    h_sc = self._score_battle_tutor_card(
+                        card_id=hcid,
+                        title="",
+                        desc="",
+                        obs=obs,
+                        target_effect=target_eff,
+                        guide=guide,
+                        plan=plan,
+                        p_idol_id=resolved_pid,
+                        move_target="held",
+                        move_source="deck_or_discard",
+                    )
+                    if _is_worthy_753_card(hcid, "", "", h_sc):
+                        worthy_pre_held.append(int(hcid))
+
+            deck_has_unheld_787 = bool(
+                any(self._resolve_card_base_id(dcid) == 787 for dcid in (getattr(self.tracker, "produce_deck", None) or ()))
+                and not any(self._resolve_card_base_id(hcid) == 787 for hcid in worthy_pre_held)
+            )
+
+            # Fast-skip when 2 worthy scoring cards are ALREADY in 保留 (moving new cards would evict them!)
+            if (
+                is_753_upto_hold
+                and len(worthy_pre_held) >= 2
+                and not deck_has_unheld_787
+                and skip_hold_act is not None
+            ):
+                if m_committed:
+                    ds_pre = m_committed[0]
+                    d_pre_act = preview_by_slot_m.get(ds_pre)
+                    if d_pre_act is not None and self._reward_slot_attempts.get(ds_pre, 0) < 6:
+                        self._reward_slot_attempts[ds_pre] = self._reward_slot_attempts.get(ds_pre, 0) + 1
+                        self._last_clicked_grid_slot = ds_pre
+                        return DecisionResult(
+                            choice_id=d_pre_act.choice_id,
+                            reason=f"LocalAgent(multi-held): Deselecting slot #{ds_pre + 1} before skipping (2 pre-held targets {worthy_pre_held})",
+                            source="local_hybrid",
+                        )
+                if hasattr(self.battle_planner, "reconcile_hold_upto_selection"):
+                    self.battle_planner.reconcile_hold_upto_selection(
+                        pre_held_card_ids=self._pre_play_held_card_ids,
+                        newly_moved_card_ids=[],
+                        source_card_id=self._last_battle_played_card_id,
+                        source_base_id=self._last_battle_played_base_id,
+                    )
+                self._last_battle_played_card_id = 0
+                self._last_battle_played_base_id = 0
+                self._pre_play_held_card_ids.clear()
+                self._clear_reward_scan_state()
+                return DecisionResult(
+                    choice_id=skip_hold_act.choice_id,
+                    reason=f"LocalAgent(multi-held): 2 target cards {worthy_pre_held} already in 保留; skipping hold selection via {skip_hold_act.description}",
+                    source="local_hybrid",
+                )
+
             # If resumed directly onto an already-full (e.g. 2/2) committed modal with no prior scan, confirm cleanly
             if (
                 claim_act is not None
@@ -2772,8 +2912,15 @@ class LocalHybridDecisionAgent:
                     source="local_hybrid",
                 )
 
+            # Determine how many NEW cards we want to move into 保留 without evicting existing pre-held targets
+            desired_new_holds = 1 if (is_753_upto_hold and len(worthy_pre_held) == 1 and not deck_has_unheld_787) else m_max_sel
+
             # Phase 1: Free 1-tap scanning (1 tap only previews '再タップで選択' without changing 0/2!)
-            high_prio_m = [s for s, v in self._reward_seen_slots.items() if v[0] >= 18_000]
+            high_prio_m = [
+                s
+                for s, v in self._reward_seen_slots.items()
+                if v[0] >= 18_000 and (not is_753_upto_hold or _is_worthy_753_card(v[1], v[2], "", v[0]))
+            ]
             scan_cap_m = min(16, len(preview_by_slot_m))
             unvisited_m = [
                 p
@@ -2783,7 +2930,7 @@ class LocalHybridDecisionAgent:
                 and s not in m_committed
                 and self._reward_slot_attempts.get(s, 0) < 2
             ]
-            if len(high_prio_m) >= m_max_sel or len(self._reward_seen_slots) >= scan_cap_m:
+            if len(high_prio_m) >= desired_new_holds or len(self._reward_seen_slots) >= scan_cap_m:
                 unvisited_m = []
             if unvisited_m:
                 nxt_m = unvisited_m[0]
@@ -2797,20 +2944,60 @@ class LocalHybridDecisionAgent:
                     source="local_hybrid",
                 )
 
-            # Phase 2: Rank seen non-trouble candidates (1 to max_select_count) and order #787 SECOND when paired in held
+            # Phase 2: Rank seen non-trouble candidates (0 to desired_new_holds) and order #787 SECOND when paired in held
             min_valid_score_m = -4_000 if m_target == "buff_selected" else -50_000
-            valid_ranked_m = sorted(
-                [(s, v) for s, v in self._reward_seen_slots.items() if v[0] > min_valid_score_m],
-                key=lambda kv: kv[1][0],
-                reverse=True,
-            )
-            if not valid_ranked_m and self._reward_seen_slots:
+            if is_753_upto_hold:
                 valid_ranked_m = sorted(
-                    [(s, v) for s, v in self._reward_seen_slots.items() if v[0] > -50_000],
+                    [
+                        (s, v)
+                        for s, v in self._reward_seen_slots.items()
+                        if _is_worthy_753_card(v[1], v[2], "", v[0])
+                    ],
                     key=lambda kv: kv[1][0],
                     reverse=True,
-                )[:1] or sorted(list(self._reward_seen_slots.items()), key=lambda kv: kv[1][0], reverse=True)[:1]
-            target_order_m = [s for s, _ in valid_ranked_m[:m_max_sel]]
+                )
+                # If 1 pre-held target exists, only pick 2 new cards if BOTH strictly outscore the pre-held target by >=3000 (or #787)
+                eff_cap_m = desired_new_holds
+                if len(worthy_pre_held) == 1 and len(valid_ranked_m) >= 2:
+                    pre0_sc = self._score_battle_tutor_card(
+                        card_id=worthy_pre_held[0],
+                        title="",
+                        desc="",
+                        obs=obs,
+                        target_effect=target_eff,
+                        guide=guide,
+                        plan=plan,
+                        p_idol_id=resolved_pid,
+                        move_target="held",
+                        move_source="deck_or_discard",
+                    )
+                    if all(kv[1][0] >= pre0_sc + 3_000 for kv in valid_ranked_m[:2]):
+                        eff_cap_m = m_max_sel
+                if valid_ranked_m:
+                    target_order_m = [s for s, _ in valid_ranked_m[:eff_cap_m]]
+                elif skip_hold_act is not None:
+                    # 0 worthy scoring cards in deck/discard -> skip via ✕ キャンセル (buffs pre-held cards without polluting 保留!)
+                    target_order_m = []
+                else:
+                    fallback_non_trouble = sorted(
+                        [(s, v) for s, v in self._reward_seen_slots.items() if v[0] > -50_000],
+                        key=lambda kv: kv[1][0],
+                        reverse=True,
+                    )
+                    target_order_m = [s for s, _ in fallback_non_trouble[:1]]
+            else:
+                valid_ranked_m = sorted(
+                    [(s, v) for s, v in self._reward_seen_slots.items() if v[0] > min_valid_score_m],
+                    key=lambda kv: kv[1][0],
+                    reverse=True,
+                )
+                if not valid_ranked_m and self._reward_seen_slots:
+                    valid_ranked_m = sorted(
+                        [(s, v) for s, v in self._reward_seen_slots.items() if v[0] > -50_000],
+                        key=lambda kv: kv[1][0],
+                        reverse=True,
+                    )[:1] or sorted(list(self._reward_seen_slots.items()), key=lambda kv: kv[1][0], reverse=True)[:1]
+                target_order_m = [s for s, _ in valid_ranked_m[:m_max_sel]]
 
             def _is_787_m(slot_k: int) -> bool:
                 _sc, _cid, _ttl = self._reward_seen_slots.get(slot_k, (0, None, ""))
@@ -2831,7 +3018,7 @@ class LocalHybridDecisionAgent:
             if extra_comm:
                 ds = extra_comm[0]
                 d_act = preview_by_slot_m.get(ds)
-                if d_act is not None and self._reward_slot_attempts.get(ds, 0) < 6:
+                if d_act is not None and self._reward_slot_attempts.get(ds, 0) < 8:
                     self._reward_slot_attempts[ds] = self._reward_slot_attempts.get(ds, 0) + 1
                     self._last_clicked_grid_slot = ds
                     return DecisionResult(
@@ -2839,6 +3026,24 @@ class LocalHybridDecisionAgent:
                         reason=f"LocalAgent(multi-{m_target}): Deselecting non-target committed slot #{ds + 1} (target={target_order_m})",
                         source="local_hybrid",
                     )
+            # 2a-skip. If target_order_m is empty (0 worthy new holds) and nothing is committed -> skip via ✕ キャンセル!
+            if not target_order_m and skip_hold_act is not None:
+                if self._last_battle_played_base_id == 753 and hasattr(self.battle_planner, "reconcile_hold_upto_selection"):
+                    self.battle_planner.reconcile_hold_upto_selection(
+                        pre_held_card_ids=self._pre_play_held_card_ids,
+                        newly_moved_card_ids=[],
+                        source_card_id=self._last_battle_played_card_id,
+                        source_base_id=self._last_battle_played_base_id,
+                    )
+                self._last_battle_played_card_id = 0
+                self._last_battle_played_base_id = 0
+                self._pre_play_held_card_ids.clear()
+                self._clear_reward_scan_state()
+                return DecisionResult(
+                    choice_id=skip_hold_act.choice_id,
+                    reason=f"LocalAgent(multi-held): No worthy scoring cards in deck/discard (pre_held={worthy_pre_held}); skipping via {skip_hold_act.description}",
+                    source="local_hybrid",
+                )
             # 2b. If #787 was committed first ahead of its partner (held only), deselect #787 once to preserve partner -> #787 order
             if (
                 m_target == "held"
@@ -2849,7 +3054,7 @@ class LocalHybridDecisionAgent:
                     (m_committed == [target_order_m[1]] and target_order_m[0] not in m_committed)
                     or m_committed == [target_order_m[1], target_order_m[0]]
                 )
-                and self._reward_slot_attempts.get(target_order_m[1], 0) < 6
+                and self._reward_slot_attempts.get(target_order_m[1], 0) < 8
             ):
                 r_act = preview_by_slot_m.get(target_order_m[1])
                 if r_act is not None:
@@ -2860,11 +3065,12 @@ class LocalHybridDecisionAgent:
                         reason=f"LocalAgent(multi-hold): Reordering #787 slot #{target_order_m[1] + 1} behind partner #{target_order_m[0] + 1}",
                         source="local_hybrid",
                     )
-            # 2c. Focus (1st tap) or Commit (2nd tap on already-focused slot) each missing target in target_order_m
+            # 2c. Focus (1st tap) or Commit (2nd tap on already-focused slot) each missing target in target_order_m.
+            # NEVER fall through to 移動する while any target slot is still uncommitted (including focused '再タップで選択')!
             for tgt_s in target_order_m:
                 if tgt_s not in m_committed:
                     t_act = preview_by_slot_m.get(tgt_s)
-                    if t_act is not None and self._reward_slot_attempts.get(tgt_s, 0) < 6:
+                    if t_act is not None and self._reward_slot_attempts.get(tgt_s, 0) < 8:
                         self._reward_slot_attempts[tgt_s] = self._reward_slot_attempts.get(tgt_s, 0) + 1
                         self._last_clicked_grid_slot = tgt_s
                         act_lbl = "Re-tapping to commit" if (m_focused == tgt_s) else "Focusing"
@@ -2882,6 +3088,20 @@ class LocalHybridDecisionAgent:
                 ]
                 if m_target in ("hand", "held") and moved_cids_m and hasattr(self.battle_planner, "notify_cards_moved"):
                     self.battle_planner.notify_cards_moved(moved_cids_m, destination=m_target, source=m_source)
+                if (
+                    m_target == "held"
+                    and self._last_battle_played_base_id == 753
+                    and hasattr(self.battle_planner, "reconcile_hold_upto_selection")
+                ):
+                    self.battle_planner.reconcile_hold_upto_selection(
+                        pre_held_card_ids=self._pre_play_held_card_ids,
+                        newly_moved_card_ids=moved_cids_m,
+                        source_card_id=self._last_battle_played_card_id,
+                        source_base_id=753,
+                    )
+                self._last_battle_played_card_id = 0
+                self._last_battle_played_base_id = 0
+                self._pre_play_held_card_ids.clear()
                 self._clear_reward_scan_state()
                 return DecisionResult(
                     choice_id=claim_act.choice_id,
