@@ -268,12 +268,12 @@ def test_hif_catalog_and_idol_selection(web_server):
     assert js_status == 200
     assert b"/api/hif/catalog" in js_bytes
 
-    # H.I.F catalog exposes 3 professions, 168 P-Idols, P-items, and memory catalog
+    # H.I.F catalog exposes 3 professions, 175 P-Idols, P-items, and memory catalog
     c_status, _, c_raw = _get_bytes(f"{base_url}/api/hif/catalog")
     assert c_status == 200
     cat = json.loads(c_raw.decode("utf-8"))
     assert set(cat["plans"].keys()) == {"sense", "logic", "anomaly"}
-    assert len(cat["p_idols"]) == 168
+    assert len(cat["p_idols"]) == 175
     assert any(p["icon_url"] for p in cat["p_idols"])
     assert len(cat["p_items"]) >= 8
     mem_cat = cat["memory_catalog"]
@@ -918,7 +918,7 @@ def test_full_library_card_pool_and_card_customizations_roundtrip(web_server):
     #     ALL 62 non-#131 Sense P-idols (incl. #139) have has_guide=True, #131 has has_guide=False,
     #     #139 pairs 9139 <-> 425 without duplicate hash-ID 憧れ続けた輝き item, and select-idol works across key archetypes.
     sense_catalog_pidols = [p for p in p_idols_cat.values() if str(p.get("plan") or "").lower() == "sense"]
-    assert len(sense_catalog_pidols) == 63
+    assert len(sense_catalog_pidols) == 66
     assert p_idols_cat[131]["has_guide"] is False
     for sp in sense_catalog_pidols:
         if int(sp["id"]) != 131:
@@ -967,10 +967,10 @@ def test_full_library_card_pool_and_card_customizations_roundtrip(web_server):
     #      ZERO synthetic hash-ID duplicate P-items on Logic idols (legacy #136 keeps 9136 <-> 91361; #407/#416/#417 absent),
     #      and select-idol + upgrade toggle succeed across newly adapted Logic SSR/SR/R idols.
     logic_catalog_pidols = [p for p in p_idols_cat.values() if str(p.get("plan") or "").lower() == "logic"]
-    assert len(logic_catalog_pidols) == 64
+    assert len(logic_catalog_pidols) == 67
     assert p_idols_cat[132]["has_guide"] is False
     playable_logic_pids = {int(lp["id"]) for lp in logic_catalog_pidols if int(lp["id"]) != 132}
-    assert len(playable_logic_pids) == 63
+    assert len(playable_logic_pids) == 66
     for lp in logic_catalog_pidols:
         if int(lp["id"]) != 132:
             assert lp["has_guide"] is True, f"Expected has_guide=True for Logic P-idol #{lp['id']}"
@@ -989,7 +989,8 @@ def test_full_library_card_pool_and_card_customizations_roundtrip(web_server):
             logic_pidol_items_by_pid.setdefault(int(it["p_idol_id"]), []).append(it)
     assert set(logic_pidol_items_by_pid.keys()) == playable_logic_pids
     for pid, its in logic_pidol_items_by_pid.items():
-        assert len(its) == 2, f"Expected exact base/+ pair (2 items) for Logic #{pid}, got {len(its)}: {its}"
+        expected_cnt = 1 if pid == 175 else 2
+        assert len(its) == expected_cnt, f"Expected {expected_cnt} items for Logic #{pid}, got {len(its)}: {its}"
 
     for pid, expected_sigs, base_iid, base_name, plus_iid, plus_name, stat_order in (
         (159, {888}, 496, "規格外の魅力", 497, "規格外の魅力+", ("visual", "dance", "vocal")),
@@ -1025,6 +1026,25 @@ def test_full_library_card_pool_and_card_customizations_roundtrip(web_server):
         assert int(sw_res["state"]["p_items"][0]["item_id"]) == plus_iid
         assert sw_res["state"]["p_items"][0]["canonical_name"] == plus_name
         assert sw_res["state"]["p_items"][0].get("upgraded") is True
+
+    # 18c. Newly synced P-idols #169-#175 select-idol verification (incl. #173 excluding generated token #950)
+    for pid, expected_sigs, excluded_sigs, expected_iid in (
+        (169, {937}, set(), 526),
+        (170, {939}, set(), 528),
+        (171, {941}, set(), 530),
+        (172, {943, 945}, set(), 533),
+        (173, {947, 949}, {950, 951}, 534),
+        (174, {953, 955}, set(), 536),
+        (175, {957, 959}, set(), 539),
+    ):
+        st_n, res_n = _post_json(f"{base_url}/api/hif/select-idol", {"p_idol_id": pid, "auto_seed_signature": True})
+        assert st_n == 200
+        assert res_n["state"]["p_idol"]["has_guide"] is True
+        deck_n = set(int(c) for c in res_n["state"]["deck_ids"])
+        assert expected_sigs.issubset(deck_n), f"PID #{pid}: expected {expected_sigs} in {deck_n}"
+        assert deck_n.isdisjoint(excluded_sigs), f"PID #{pid}: generated tokens {excluded_sigs} leaked into {deck_n}"
+        items_n = res_n["state"]["p_items"]
+        assert len(items_n) >= 1 and int(items_n[0]["item_id"]) == expected_iid
 
 
 def test_unlimited_preferences_and_pref_search_filters(web_server):
@@ -1185,9 +1205,9 @@ def test_p_item_non_pidol_alignment_filtering_and_icons(web_server):
     missing_plans = [it["item_id"] for it in p_items if str(it.get("plan") or "") not in ("free", "sense", "logic", "anomaly")]
     assert not missing_plans, f"P-items missing plan: {missing_plans}"
 
-    # All 204 upstream non-pIdol P-items must be registered (support + produce)
+    # All 209 upstream non-TOPS non-pIdol P-items must be registered (support + produce)
     non_pidol = [it for it in p_items if str(it.get("source_type") or "") != "pIdol"]
-    assert len(non_pidol) == 204
+    assert len(non_pidol) == 209
 
     expected_plans = {
         404: "logic",

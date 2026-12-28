@@ -396,6 +396,21 @@ class SenseBattleRules(BasePlanBattleRules):
         # Hold Sense zeroing finisher (#618/#619) until final turn (effective_turns_remaining == 1).
         if card_cfg is not None and self.is_resource_zeroing_finisher(card_cfg) and eff_rem > 1:
             return True
+        # Hold #938/#939 私のなりたい姿(+) (limit=1) until concentration >= 10 so its 3rd 2x-conc hit fires.
+        if (
+            card_cfg is not None
+            and card_cfg.base_id == 938
+            and int(sim.buffs.get("concentration", 0) or 0) < 10
+            and eff_rem >= 2
+        ):
+            return True
+        # Hold #950 皆さんを夢中に（輝） while #948/#949 皆さんを夢中に(+) is playable in hand so #948/#949 buffs it first.
+        if (
+            card_cfg is not None
+            and card_cfg.base_id == 950
+            and any(c.cfg.base_id == 948 and sim.can_play_card(c) for c in sim.hand)
+        ):
+            return True
         if fin_window <= 0:
             return False
         has_fin = has_813 if has_813 is not None else sim.has_unexhausted_card_family(813)
@@ -530,6 +545,52 @@ class SenseBattleRules(BasePlanBattleRules):
                 return pruned, True
         return None, False
 
+    def apply_ismcts_priors(
+        self,
+        sim: "HeadlessBattleSimulator",
+        legal_actions: List[int],
+        action_map: Dict[int, Tuple[str, int]],
+        priors: Any,
+        cfg: Any,
+    ) -> bool:
+        eff_rem = sim.effective_turns_remaining()
+        conc = int(sim.buffs.get("concentration", 0) or 0)
+        gc = int(sim.buffs.get("goodConditionTurns", 0) or 0)
+        has_playable_948_in_hand = any(
+            c.cfg.base_id == 948 and sim.can_play_card(c) for c in sim.hand
+        )
+        modified = False
+        for a in legal_actions:
+            kind, idx = action_map.get(a, ("", -1))
+            if kind != "card" or not (0 <= idx < len(sim.hand)):
+                continue
+            inst = sim.hand[idx]
+            bid = inst.cfg.base_id
+            # #169 (#936/#937 スーパースターの光(+)): concentration>=6 -> +5/+7 concentration & +7 fixed HP
+            if bid == 936 and eff_rem >= 2 and float(priors[a]) < 0.45:
+                priors[a] = 0.45
+                modified = True
+            # #170 (#938/#939 私のなりたい姿(+)): unlock 3rd 2x-concentration hit at conc>=10
+            elif bid == 938 and conc >= 10 and float(priors[a]) < 0.42:
+                priors[a] = 0.42
+                modified = True
+            # #173 (#948/#949 皆さんを夢中に(+)): activate before #950 so every #950 grants +3 goodConditionTurns
+            elif bid == 948 and float(priors[a]) < 0.45:
+                priors[a] = 0.45
+                modified = True
+            # #173 (#946/#947 叶えた夢は、いまも(+)): get into removed before rem<=3 for up to 3x final-3-turn 再演
+            elif bid == 946 and eff_rem >= 2:
+                fl_946 = 0.46 if gc >= 20 else 0.43
+                if float(priors[a]) < fl_946:
+                    priors[a] = fl_946
+                    modified = True
+            # #173 (#950 皆さんを夢中に（輝）): free +1 use + draw scaling with removed #950 count (after #948/#949)
+            elif bid == 950 and not has_playable_948_in_hand and (gc >= 10 or eff_rem >= 2):
+                if float(priors[a]) < 0.42:
+                    priors[a] = 0.42
+                    modified = True
+        return modified
+
 
 class LogicBattleRules(BasePlanBattleRules):
     """Logic-plan (ロジック / 好印象・やる気) independent cards, drinks, and battle rules."""
@@ -632,7 +693,7 @@ class LogicBattleRules(BasePlanBattleRules):
         if _should_forbid_zeroing_double(sim, self, card_cfg, has_other_double_target=has_other_double_target):
             return True
         if (
-            self.is_senobi_delayed_burst_card(card_cfg)
+            (self.is_senobi_delayed_burst_card(card_cfg) or card_cfg.base_id == 940)
             and sim.effective_turns_remaining() < self.SENOBI_PLAY_MIN_TURNS_REMAINING
             and has_other_double_target
         ):
@@ -805,6 +866,13 @@ class LogicBattleRules(BasePlanBattleRules):
             if self.should_hold_senobi_now(sim):
                 return True
             if eff_rem <= 1:
+                return True
+        # Hold #940/#941 海底のゆりかご(+) (`delay:3` 4-turn genki*1.0/1.3 burst) until rem <= 6
+        # (unless draw pile at rem == 7 is too deep to reshuffle before rem == 5).
+        if card_cfg is not None and card_cfg.base_id == 940 and eff_rem > self.SENOBI_PLAY_MAX_TURNS_REMAINING:
+            if eff_rem > self.SENOBI_PLAY_MAX_TURNS_REMAINING + 1 or len(sim.draw_pile) < 2 * max(
+                1, int(getattr(sim, "TURN_DRAW", 3) or 3)
+            ):
                 return True
         if drink_cfg is not None:
             if self.is_active_retrigger_drink(drink_cfg):
@@ -1172,6 +1240,28 @@ class LogicBattleRules(BasePlanBattleRules):
                     # #516/#517 デイドリーミング(+) fires live startOfTurn genki-score ticks on every remaining turn
                     priors[a] = 0.32
                     modified = True
+                # #171 (#940/#941 海底のゆりかご(+)): delay:3 (4-turns-later) genki*1.3 nuke lands on final 2 turns at rem=5..6
+                if inst.cfg.base_id == 940 and eff_rem in (5, 6):
+                    fl_940 = 0.42 if eff_rem == 5 else 0.36
+                    if float(priors[a]) < fl_940:
+                        priors[a] = fl_940
+                        modified = True
+                # #174 (#952/#953 夢みたいな現実(+)): get into removed early for every-2T motivation>=12 再演
+                if inst.cfg.base_id == 952 and eff_rem >= 2 and float(priors[a]) < 0.45:
+                    priors[a] = 0.45
+                    modified = True
+                # #174 (#954/#955 伝われ～～～っ！(+)): +1/+2 turns & draw/uses engine (doubled by #536/#537)
+                if inst.cfg.base_id == 954 and float(priors[a]) < 0.45:
+                    priors[a] = 0.45
+                    modified = True
+                # #175 (#957 ぜんぶを掴み取って+): get into removed early for up to 5x direct-GI 再演
+                if inst.cfg.base_id == 956 and eff_rem >= 2 and float(priors[a]) < 0.45:
+                    priors[a] = 0.45
+                    modified = True
+                # #175 (#959 走り続ける姿+): limit=1 free +1 use permanent 240% GI chase trigger (activate ASAP once GI>=10!)
+                if inst.cfg.base_id == 958 and float(priors[a]) < 0.46:
+                    priors[a] = 0.46
+                    modified = True
                 if want_penultimate_draw_probe:
                     has_next_turn_draw = any(
                         blk.get("phase") in ("turn", "startOfTurn", "afterStartOfTurn")
@@ -1203,16 +1293,16 @@ class AnomalyBattleRules(BasePlanBattleRules):
     plan_name: str = "anomaly"
 
     FULL_POWER_AND_MISUZU_PIDS: frozenset[int] = frozenset({
-        60, 65, 71, 74, 77, 82, 84, 86, 105, 109, 120, 123, 144, 147, 156, 157, 162,  # 17 fullPower
+        60, 65, 71, 74, 77, 82, 84, 86, 105, 109, 120, 123, 144, 147, 156, 157, 162, 172,  # 18 fullPower
         91, 93,  # 2 preservation/fullPower Misuzu (#92 is strength-axis)
     })
     TOP_FP_FINISHER_BASE_IDS: frozenset[int] = frozenset({
         787, 838, 466, 406, 550, 779, 604, 797, 911, 438, 388, 905,
-        428, 434, 414, 480, 510, 522, 638, 877, 881, 917,
+        428, 434, 414, 480, 510, 522, 638, 877, 881, 917, 942,
     })
     FP_SETUP_CHARGE_BASE_IDS: frozenset[int] = frozenset({
         728, 727, 753, 526, 444, 718, 550, 779, 434, 414, 552, 935, 594, 737, 879, 841,
-        448, 486, 492, 510, 522, 582, 638, 735, 829, 839, 847, 915,
+        448, 486, 492, 510, 522, 582, 638, 735, 829, 839, 847, 915, 944,
     })
     HOLD_ENABLER_BASE_IDS: frozenset[int] = frozenset({486, 753, 444, 528, 424, 550, 779})
 
@@ -1388,6 +1478,14 @@ class AnomalyBattleRules(BasePlanBattleRules):
             if card_cfg.base_id == 480 and eff_rem > 3 and int(getattr(sim, "full_power_times", 0) or 0) < 2:
                 return True
 
+            # 5b) #172 (#943 未来に向かうために+): limit=1 with no usability gate — never burn during slump or outside 全力!
+            if (
+                card_cfg.base_id == 942
+                and eff_rem >= 2
+                and (sim.stance != "fullPower" or int(sim.buffs.get("poorConditionTurns", 0) or 0) > 0)
+            ):
+                return True
+
             # 6) #440/#441 アイドルになります(+): `target:hand { g.scoreTimes+=1 }` strictly affects cards currently in hand!
             if card_cfg.base_id == 440:
                 hand_scorers = self._eligible_hand_scorers(sim, exclude_base_id=440)
@@ -1513,6 +1611,11 @@ class AnomalyBattleRules(BasePlanBattleRules):
                         if float(priors[a]) < 0.45:
                             priors[a] = 0.45
                             modified = True
+                    elif bid == 942:
+                        # #172 (#943 未来に向かうために+): play on first 全力 so it enters 除外 for 2x free 全力 再演
+                        if float(priors[a]) < 0.45:
+                            priors[a] = 0.45
+                            modified = True
                     elif bid in self.TOP_FP_FINISHER_BASE_IDS and bid != 787:
                         if float(priors[a]) < 0.38:
                             priors[a] = 0.38
@@ -1529,7 +1632,7 @@ class AnomalyBattleRules(BasePlanBattleRules):
                             modified = True
                 elif is_fp_arch:
                     if bid in self.FP_SETUP_CHARGE_BASE_IDS:
-                        floor_v = 0.40 if bid in (728, 727, 753, 718, 444) else 0.34
+                        floor_v = 0.45 if bid == 944 else (0.40 if bid in (728, 727, 753, 718, 444) else 0.34)
                         if float(priors[a]) < floor_v:
                             priors[a] = floor_v
                             modified = True

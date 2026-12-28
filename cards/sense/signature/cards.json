@@ -17616,5 +17616,1613 @@
       "repoDetails": "cards/sense/signature/images/details/930.png",
       "repoIconVariants": {}
     }
+  },
+  {
+    "id": 936,
+    "baseId": 936,
+    "upgradedId": 937,
+    "name": "スーパースターの光",
+    "rarity": "SSR",
+    "type": "mental",
+    "plan": "sense",
+    "planZh": "感性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": false,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 169,
+    "pIdol": {
+      "id": 169,
+      "idolId": 2,
+      "idolName": "月村 手毬",
+      "title": "標",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "concentration"
+    },
+    "relatedPIdolId": 169,
+    "relatedPIdol": {
+      "id": 169,
+      "idolId": 2,
+      "idolName": "月村 手毬",
+      "title": "標",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "concentration"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 3,
+    "hidden": false,
+    "description": "集中が6以上の場合、使用可\n集中+5\n体力回復7\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "if:concentration>=6",
+      "cost": "cost-=3",
+      "actions": "concentration+=5; fixedStamina+=7",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [
+        {
+          "conditions": [
+            {
+              "type": "comparison",
+              "op": ">=",
+              "left": {
+                "type": "identifier",
+                "name": "concentration"
+              },
+              "right": {
+                "type": "number",
+                "value": 6
+              }
+            }
+          ]
+        }
+      ],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 3
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "concentration",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 5
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "fixedStamina",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 7
+              }
+            }
+          ]
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/936.png",
+      "details": "images/details/936.png",
+      "iconVariants": {},
+      "repoIcon": "cards/sense/signature/images/icons/936.png",
+      "repoDetails": "cards/sense/signature/images/details/936.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 937,
+    "baseId": 936,
+    "upgradedId": null,
+    "name": "スーパースターの光+",
+    "rarity": "SSR",
+    "type": "mental",
+    "plan": "sense",
+    "planZh": "感性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": true,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 169,
+    "pIdol": {
+      "id": 169,
+      "idolId": 2,
+      "idolName": "月村 手毬",
+      "title": "標",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "concentration"
+    },
+    "relatedPIdolId": 169,
+    "relatedPIdol": {
+      "id": 169,
+      "idolId": 2,
+      "idolName": "月村 手毬",
+      "title": "標",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "concentration"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 15,
+    "hidden": false,
+    "description": "集中が6以上の場合、使用可\n集中+7\n体力回復7\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "if:concentration>=6",
+      "cost": "cost-=2",
+      "actions": "concentration+=7; fixedStamina+=7",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [
+        {
+          "conditions": [
+            {
+              "type": "comparison",
+              "op": ">=",
+              "left": {
+                "type": "identifier",
+                "name": "concentration"
+              },
+              "right": {
+                "type": "number",
+                "value": 6
+              }
+            }
+          ]
+        }
+      ],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "concentration",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 7
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "fixedStamina",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 7
+              }
+            }
+          ]
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/937.png",
+      "details": "images/details/937.png",
+      "iconVariants": {},
+      "repoIcon": "cards/sense/signature/images/icons/937.png",
+      "repoDetails": "cards/sense/signature/images/details/937.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 938,
+    "baseId": 938,
+    "upgradedId": 939,
+    "name": "私のなりたい姿",
+    "rarity": "SSR",
+    "type": "active",
+    "plan": "sense",
+    "planZh": "感性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": false,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 170,
+    "pIdol": {
+      "id": 170,
+      "idolId": 9,
+      "idolName": "姫崎 莉波",
+      "title": "標",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "concentration"
+    },
+    "relatedPIdolId": 170,
+    "relatedPIdol": {
+      "id": 170,
+      "idolId": 9,
+      "idolName": "姫崎 莉波",
+      "title": "標",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "concentration"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 3,
+    "hidden": false,
+    "description": "パラメータ+10（2回）\n集中が10以上の場合、パラメータ+3（集中効果を2倍適用）\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "cost-=5",
+      "actions": "score+=10; score+=10; if:concentration>=10 { concentrationMultiplier=2; score+=3 }",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 5
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 10
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 10
+              }
+            }
+          ]
+        },
+        {
+          "conditions": [
+            {
+              "type": "comparison",
+              "op": ">=",
+              "left": {
+                "type": "identifier",
+                "name": "concentration"
+              },
+              "right": {
+                "type": "number",
+                "value": 10
+              }
+            }
+          ],
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "concentrationMultiplier",
+              "op": "=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 3
+              }
+            }
+          ]
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/938.png",
+      "details": "images/details/938.png",
+      "iconVariants": {},
+      "repoIcon": "cards/sense/signature/images/icons/938.png",
+      "repoDetails": "cards/sense/signature/images/details/938.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 939,
+    "baseId": 938,
+    "upgradedId": null,
+    "name": "私のなりたい姿+",
+    "rarity": "SSR",
+    "type": "active",
+    "plan": "sense",
+    "planZh": "感性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": true,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 170,
+    "pIdol": {
+      "id": 170,
+      "idolId": 9,
+      "idolName": "姫崎 莉波",
+      "title": "標",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "concentration"
+    },
+    "relatedPIdolId": 170,
+    "relatedPIdol": {
+      "id": 170,
+      "idolId": 9,
+      "idolName": "姫崎 莉波",
+      "title": "標",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "concentration"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 15,
+    "hidden": false,
+    "description": "パラメータ+10（2回）\n集中が10以上の場合、パラメータ+6（集中効果を2倍適用）\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "cost-=3",
+      "actions": "score+=10; score+=10; if:concentration>=10 { concentrationMultiplier=2; score+=6 }",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 3
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 10
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 10
+              }
+            }
+          ]
+        },
+        {
+          "conditions": [
+            {
+              "type": "comparison",
+              "op": ">=",
+              "left": {
+                "type": "identifier",
+                "name": "concentration"
+              },
+              "right": {
+                "type": "number",
+                "value": 10
+              }
+            }
+          ],
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "concentrationMultiplier",
+              "op": "=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 6
+              }
+            }
+          ]
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/939.png",
+      "details": "images/details/939.png",
+      "iconVariants": {},
+      "repoIcon": "cards/sense/signature/images/icons/939.png",
+      "repoDetails": "cards/sense/signature/images/details/939.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 946,
+    "baseId": 946,
+    "upgradedId": 947,
+    "name": "叶えた夢は、いまも",
+    "rarity": "SSR",
+    "type": "mental",
+    "plan": "sense",
+    "planZh": "感性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": false,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 173,
+    "pIdol": {
+      "id": 173,
+      "idolId": 10,
+      "idolName": "花海 佑芽",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "goodConditionTurns"
+    },
+    "relatedPIdolId": 173,
+    "relatedPIdol": {
+      "id": 173,
+      "idolId": 10,
+      "idolName": "花海 佑芽",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "goodConditionTurns"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 3,
+    "hidden": false,
+    "description": "好調が20ターン以上の場合、使用可\n元気+7\n集中+2\n絶好調2ターン\n除外にある皆さんを夢中に（輝）1枚につき、好調1ターン\n再演：残り3ターン以内のターン開始後、自身を再使用（3回まで・ターン内1回まで）\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "if:goodConditionTurns>=20",
+      "cost": "cost-=4",
+      "actions": "genki+=7; concentration+=2; perfectConditionTurns+=2; goodConditionTurns+=countCards[baseId(950) & removed]",
+      "effects": "at:startOfTurn { if:turnsRemaining<=3 & countCards[baseId(946) & removed] > 0 { useRandomCardFree[baseId(946)]; limit:3 } }"
+    },
+    "parsedEffects": {
+      "conditions": [
+        {
+          "conditions": [
+            {
+              "type": "comparison",
+              "op": ">=",
+              "left": {
+                "type": "identifier",
+                "name": "goodConditionTurns"
+              },
+              "right": {
+                "type": "number",
+                "value": 20
+              }
+            }
+          ]
+        }
+      ],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 4
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "genki",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 7
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "concentration",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "perfectConditionTurns",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "goodConditionTurns",
+              "op": "+=",
+              "rhs": {
+                "type": "call",
+                "name": "countCards",
+                "target": {
+                  "type": "binary",
+                  "op": "&",
+                  "left": {
+                    "type": "call",
+                    "name": "baseId",
+                    "target": null,
+                    "args": [
+                      {
+                        "type": "number",
+                        "value": 950
+                      }
+                    ]
+                  },
+                  "right": {
+                    "type": "identifier",
+                    "name": "removed"
+                  }
+                },
+                "args": []
+              }
+            }
+          ]
+        }
+      ],
+      "effects": [
+        {
+          "phase": "startOfTurn",
+          "conditions": [
+            {
+              "type": "binary",
+              "op": "&",
+              "left": {
+                "type": "comparison",
+                "op": "<=",
+                "left": {
+                  "type": "identifier",
+                  "name": "turnsRemaining"
+                },
+                "right": {
+                  "type": "number",
+                  "value": 3
+                }
+              },
+              "right": {
+                "type": "comparison",
+                "op": ">",
+                "left": {
+                  "type": "call",
+                  "name": "countCards",
+                  "target": {
+                    "type": "binary",
+                    "op": "&",
+                    "left": {
+                      "type": "call",
+                      "name": "baseId",
+                      "target": null,
+                      "args": [
+                        {
+                          "type": "number",
+                          "value": 946
+                        }
+                      ]
+                    },
+                    "right": {
+                      "type": "identifier",
+                      "name": "removed"
+                    }
+                  },
+                  "args": []
+                },
+                "right": {
+                  "type": "number",
+                  "value": 0
+                }
+              }
+            }
+          ],
+          "actions": [
+            {
+              "type": "call",
+              "name": "useRandomCardFree",
+              "target": {
+                "type": "call",
+                "name": "baseId",
+                "target": null,
+                "args": [
+                  {
+                    "type": "number",
+                    "value": 946
+                  }
+                ]
+              },
+              "args": []
+            }
+          ],
+          "limit": 3
+        }
+      ]
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/946.png",
+      "details": "images/details/946.png",
+      "iconVariants": {},
+      "repoIcon": "cards/sense/signature/images/icons/946.png",
+      "repoDetails": "cards/sense/signature/images/details/946.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 947,
+    "baseId": 946,
+    "upgradedId": null,
+    "name": "叶えた夢は、いまも+",
+    "rarity": "SSR",
+    "type": "mental",
+    "plan": "sense",
+    "planZh": "感性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": true,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 173,
+    "pIdol": {
+      "id": 173,
+      "idolId": 10,
+      "idolName": "花海 佑芽",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "goodConditionTurns"
+    },
+    "relatedPIdolId": 173,
+    "relatedPIdol": {
+      "id": 173,
+      "idolId": 10,
+      "idolName": "花海 佑芽",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "goodConditionTurns"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 15,
+    "hidden": false,
+    "description": "好調が20ターン以上の場合、使用可\n元気+9\n集中+2\n絶好調2ターン\n除外にある皆さんを夢中に（輝）1枚につき、好調1ターン\n再演：残り3ターン以内のターン開始後、自身を再使用（3回まで・ターン内1回まで）\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "if:goodConditionTurns>=20",
+      "cost": "cost-=2",
+      "actions": "genki+=9; concentration+=2; perfectConditionTurns+=2; goodConditionTurns+=countCards[baseId(950) & removed]",
+      "effects": "at:startOfTurn { if:turnsRemaining<=3 & countCards[baseId(946) & removed] > 0 { useRandomCardFree[baseId(946)]; limit:3 } }"
+    },
+    "parsedEffects": {
+      "conditions": [
+        {
+          "conditions": [
+            {
+              "type": "comparison",
+              "op": ">=",
+              "left": {
+                "type": "identifier",
+                "name": "goodConditionTurns"
+              },
+              "right": {
+                "type": "number",
+                "value": 20
+              }
+            }
+          ]
+        }
+      ],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "genki",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 9
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "concentration",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "perfectConditionTurns",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "goodConditionTurns",
+              "op": "+=",
+              "rhs": {
+                "type": "call",
+                "name": "countCards",
+                "target": {
+                  "type": "binary",
+                  "op": "&",
+                  "left": {
+                    "type": "call",
+                    "name": "baseId",
+                    "target": null,
+                    "args": [
+                      {
+                        "type": "number",
+                        "value": 950
+                      }
+                    ]
+                  },
+                  "right": {
+                    "type": "identifier",
+                    "name": "removed"
+                  }
+                },
+                "args": []
+              }
+            }
+          ]
+        }
+      ],
+      "effects": [
+        {
+          "phase": "startOfTurn",
+          "conditions": [
+            {
+              "type": "binary",
+              "op": "&",
+              "left": {
+                "type": "comparison",
+                "op": "<=",
+                "left": {
+                  "type": "identifier",
+                  "name": "turnsRemaining"
+                },
+                "right": {
+                  "type": "number",
+                  "value": 3
+                }
+              },
+              "right": {
+                "type": "comparison",
+                "op": ">",
+                "left": {
+                  "type": "call",
+                  "name": "countCards",
+                  "target": {
+                    "type": "binary",
+                    "op": "&",
+                    "left": {
+                      "type": "call",
+                      "name": "baseId",
+                      "target": null,
+                      "args": [
+                        {
+                          "type": "number",
+                          "value": 946
+                        }
+                      ]
+                    },
+                    "right": {
+                      "type": "identifier",
+                      "name": "removed"
+                    }
+                  },
+                  "args": []
+                },
+                "right": {
+                  "type": "number",
+                  "value": 0
+                }
+              }
+            }
+          ],
+          "actions": [
+            {
+              "type": "call",
+              "name": "useRandomCardFree",
+              "target": {
+                "type": "call",
+                "name": "baseId",
+                "target": null,
+                "args": [
+                  {
+                    "type": "number",
+                    "value": 946
+                  }
+                ]
+              },
+              "args": []
+            }
+          ],
+          "limit": 3
+        }
+      ]
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/947.png",
+      "details": "images/details/947.png",
+      "iconVariants": {},
+      "repoIcon": "cards/sense/signature/images/icons/947.png",
+      "repoDetails": "cards/sense/signature/images/details/947.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 948,
+    "baseId": 948,
+    "upgradedId": 949,
+    "name": "皆さんを夢中に",
+    "rarity": "SSR",
+    "type": "mental",
+    "plan": "sense",
+    "planZh": "感性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": false,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 173,
+    "pIdol": {
+      "id": 173,
+      "idolId": 10,
+      "idolName": "花海 佑芽",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "goodConditionTurns"
+    },
+    "relatedPIdolId": 173,
+    "relatedPIdol": {
+      "id": 173,
+      "idolId": 10,
+      "idolName": "花海 佑芽",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "goodConditionTurns"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 3,
+    "hidden": false,
+    "description": "スキルカード使用数追加+1\n以降5回まで、皆さんを夢中に（輝）使用時、好調3ターン\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "cost-=12",
+      "actions": "cardUsesRemaining+=1; at:cardUsed { if:usedCardBaseId==950 { goodConditionTurns+=3; limit:5 } }",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 12
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cardUsesRemaining",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            }
+          ]
+        },
+        {
+          "phase": "cardUsed",
+          "conditions": [
+            {
+              "type": "comparison",
+              "op": "==",
+              "left": {
+                "type": "identifier",
+                "name": "usedCardBaseId"
+              },
+              "right": {
+                "type": "number",
+                "value": 950
+              }
+            }
+          ],
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "goodConditionTurns",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 3
+              }
+            }
+          ],
+          "limit": 5
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/948.png",
+      "details": "images/details/948.png",
+      "iconVariants": {},
+      "repoIcon": "cards/sense/signature/images/icons/948.png",
+      "repoDetails": "cards/sense/signature/images/details/948.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 949,
+    "baseId": 948,
+    "upgradedId": null,
+    "name": "皆さんを夢中に+",
+    "rarity": "SSR",
+    "type": "mental",
+    "plan": "sense",
+    "planZh": "感性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": true,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 173,
+    "pIdol": {
+      "id": 173,
+      "idolId": 10,
+      "idolName": "花海 佑芽",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "goodConditionTurns"
+    },
+    "relatedPIdolId": 173,
+    "relatedPIdol": {
+      "id": 173,
+      "idolId": 10,
+      "idolName": "花海 佑芽",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "goodConditionTurns"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 15,
+    "hidden": false,
+    "description": "スキルカード使用数追加+1\n以降5回まで、皆さんを夢中に（輝）使用時、好調3ターン\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "cost-=8",
+      "actions": "cardUsesRemaining+=1; at:cardUsed { if:usedCardBaseId==950 { goodConditionTurns+=3; limit:5 } }",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 8
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cardUsesRemaining",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            }
+          ]
+        },
+        {
+          "phase": "cardUsed",
+          "conditions": [
+            {
+              "type": "comparison",
+              "op": "==",
+              "left": {
+                "type": "identifier",
+                "name": "usedCardBaseId"
+              },
+              "right": {
+                "type": "number",
+                "value": 950
+              }
+            }
+          ],
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "goodConditionTurns",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 3
+              }
+            }
+          ],
+          "limit": 5
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/949.png",
+      "details": "images/details/949.png",
+      "iconVariants": {},
+      "repoIcon": "cards/sense/signature/images/icons/949.png",
+      "repoDetails": "cards/sense/signature/images/details/949.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 950,
+    "baseId": 950,
+    "upgradedId": 951,
+    "name": "皆さんを夢中に（輝）",
+    "rarity": "SSR",
+    "type": "active",
+    "plan": "sense",
+    "planZh": "感性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": false,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 173,
+    "pIdol": {
+      "id": 173,
+      "idolId": 10,
+      "idolName": "花海 佑芽",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "goodConditionTurns"
+    },
+    "relatedPIdolId": 173,
+    "relatedPIdol": {
+      "id": 173,
+      "idolId": 10,
+      "idolName": "花海 佑芽",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "goodConditionTurns"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 3,
+    "hidden": false,
+    "description": "集中消費1\n元気+2\nスキルカード使用数追加+1\nスキルカードを引く\n好調が10ターン以上の場合、パラメータ+1（除外にある皆さんを夢中に（輝）1枚につき、パラメータ+4）\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "concentration-=1",
+      "actions": "genki+=2; cardUsesRemaining+=1; drawCard; if:goodConditionTurns>=10 { score+=1; score+=countCards[baseId(950) & removed]*4 }",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "concentration",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "genki",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "cardUsesRemaining",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "identifier",
+              "name": "drawCard"
+            }
+          ]
+        },
+        {
+          "conditions": [
+            {
+              "type": "comparison",
+              "op": ">=",
+              "left": {
+                "type": "identifier",
+                "name": "goodConditionTurns"
+              },
+              "right": {
+                "type": "number",
+                "value": 10
+              }
+            }
+          ],
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "binary",
+                "op": "*",
+                "left": {
+                  "type": "call",
+                  "name": "countCards",
+                  "target": {
+                    "type": "binary",
+                    "op": "&",
+                    "left": {
+                      "type": "call",
+                      "name": "baseId",
+                      "target": null,
+                      "args": [
+                        {
+                          "type": "number",
+                          "value": 950
+                        }
+                      ]
+                    },
+                    "right": {
+                      "type": "identifier",
+                      "name": "removed"
+                    }
+                  },
+                  "args": []
+                },
+                "right": {
+                  "type": "number",
+                  "value": 4
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/950.png",
+      "details": "images/details/950.png",
+      "iconVariants": {},
+      "repoIcon": "cards/sense/signature/images/icons/950.png",
+      "repoDetails": "cards/sense/signature/images/details/950.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 951,
+    "baseId": 950,
+    "upgradedId": null,
+    "name": "皆さんを夢中に（輝）+",
+    "rarity": "SSR",
+    "type": "active",
+    "plan": "sense",
+    "planZh": "感性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": true,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 173,
+    "pIdol": {
+      "id": 173,
+      "idolId": 10,
+      "idolName": "花海 佑芽",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "goodConditionTurns"
+    },
+    "relatedPIdolId": 173,
+    "relatedPIdol": {
+      "id": 173,
+      "idolId": 10,
+      "idolName": "花海 佑芽",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "sense",
+      "planZh": "感性",
+      "recommendedEffect": "goodConditionTurns"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 15,
+    "hidden": false,
+    "description": "集中消費1\n元気+2\nスキルカード使用数追加+1\nスキルカードを引く\n好調が10ターン以上の場合、パラメータ+1（除外にある皆さんを夢中に（輝）1枚につき、パラメータ+8）\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "concentration-=1",
+      "actions": "genki+=2; cardUsesRemaining+=1; drawCard; if:goodConditionTurns>=10 { score+=1; score+=countCards[baseId(950) & removed]*8 }",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "concentration",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "genki",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "cardUsesRemaining",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "identifier",
+              "name": "drawCard"
+            }
+          ]
+        },
+        {
+          "conditions": [
+            {
+              "type": "comparison",
+              "op": ">=",
+              "left": {
+                "type": "identifier",
+                "name": "goodConditionTurns"
+              },
+              "right": {
+                "type": "number",
+                "value": 10
+              }
+            }
+          ],
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "binary",
+                "op": "*",
+                "left": {
+                  "type": "call",
+                  "name": "countCards",
+                  "target": {
+                    "type": "binary",
+                    "op": "&",
+                    "left": {
+                      "type": "call",
+                      "name": "baseId",
+                      "target": null,
+                      "args": [
+                        {
+                          "type": "number",
+                          "value": 950
+                        }
+                      ]
+                    },
+                    "right": {
+                      "type": "identifier",
+                      "name": "removed"
+                    }
+                  },
+                  "args": []
+                },
+                "right": {
+                  "type": "number",
+                  "value": 8
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": null,
+      "details": null,
+      "iconVariants": {},
+      "repoIcon": null,
+      "repoDetails": null,
+      "repoIconVariants": {}
+    }
   }
 ]

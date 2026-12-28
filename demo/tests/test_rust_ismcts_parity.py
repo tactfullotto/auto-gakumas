@@ -838,7 +838,7 @@ def test_all_62_sense_and_representative_logic_pidols_root_and_priors_parity():
         ]
     finally:
         conn.close()
-    assert len(sense_pids) == 62
+    assert len(sense_pids) == 65
 
     logic_pids = [163, 136, 31, 122, 146]
     mcts_cfg = ISMCTSConfig(num_simulations=8, prune_dominated_free_actions=True)

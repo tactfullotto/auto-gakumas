@@ -1,42 +1,50 @@
 {
   "schemaVersion": "1.0.0",
-  "generatedAt": "2026-12-01T06:30:14+00:00",
+  "generatedAt": "2026-12-28T00:33:58+00:00",
   "source": {
     "repo": "https://github.com/gakumas-tools/gakumas-tools",
-    "commitSha": "2164a788a0c392ac59f193ec0d39b09fcb00cfdc",
-    "commitDate": "2026-11-30T14:51:03Z",
-    "hiddenCardIds": [],
-    "hiddenItemIds": []
+    "commitSha": "802106d1f222fd8645be3e4c67e0681aaaaa3bdd",
+    "commitDate": "2026-12-28T06:18:22+09:00",
+    "hiddenCardIds": [
+      942,
+      944,
+      956,
+      958
+    ],
+    "hiddenItemIds": [
+      532,
+      538
+    ]
   },
   "totals": {
-    "uniqueSkillCards": 935,
-    "hiddenSkillCards": 0,
+    "uniqueSkillCards": 959,
+    "hiddenSkillCards": 4,
     "uniquePDrinks": 28,
     "idols": 15,
-    "pIdols": 168,
+    "pIdols": 175,
     "customizations": 111
   },
   "cardsByPlan": {
     "sense": {
-      "signature": 134,
+      "signature": 144,
       "normal_plan": 167,
       "normal_common": 65,
       "normal_total": 232,
-      "total_available": 366
+      "total_available": 376
     },
     "logic": {
-      "signature": 144,
+      "signature": 154,
       "normal_plan": 171,
       "normal_common": 65,
       "normal_total": 236,
-      "total_available": 380
+      "total_available": 390
     },
     "anomaly": {
-      "signature": 93,
+      "signature": 97,
       "normal_plan": 161,
       "normal_common": 65,
       "normal_total": 226,
-      "total_available": 319
+      "total_available": 323
     }
   },
   "drinksByPlan": {
@@ -57,9 +65,28 @@
     }
   },
   "notes": {
-    "missingCardIcons": [],
+    "missingCardIcons": [
+      942,
+      943,
+      944,
+      945,
+      951,
+      956,
+      957,
+      958,
+      959
+    ],
     "missingCardDetails": [
-      758
+      758,
+      942,
+      943,
+      944,
+      945,
+      951,
+      956,
+      957,
+      958,
+      959
     ],
     "missingDrinkIcons": [],
     "missingDrinkDetails": []

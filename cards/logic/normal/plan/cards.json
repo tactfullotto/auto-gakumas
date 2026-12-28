@@ -8693,20 +8693,10 @@
       "effects": []
     },
     "availableCustomizationIds": [
-      7,
-      19
+      19,
+      7
     ],
     "availableCustomizations": [
-      {
-        "id": 7,
-        "alias": "scoreByGoodImpressionTurnsAdd1",
-        "name": "好印象分パラメータ追加",
-        "type": "score",
-        "prices": [
-          70
-        ],
-        "maxLevel": 1
-      },
       {
         "id": 19,
         "alias": "goodImpressionTurns1_3",
@@ -8715,12 +8705,96 @@
         "prices": [
           70
         ],
-        "maxLevel": 1
+        "maxLevel": 1,
+        "forceInitialHand": null,
+        "limit": null,
+        "dsl": {
+          "conditions": "",
+          "cost": "",
+          "actions": "",
+          "effects": "at:prestage { target:this { g.goodImpressionTurns+=3 } }"
+        },
+        "parsedPatches": {
+          "conditions": [],
+          "cost": [],
+          "actions": [],
+          "effects": [
+            {
+              "op": "append",
+              "effect": {
+                "phase": "prestage",
+                "targets": [
+                  "this"
+                ],
+                "actions": [
+                  {
+                    "type": "assignment",
+                    "lhs": "g.goodImpressionTurns",
+                    "op": "+=",
+                    "rhs": {
+                      "type": "number",
+                      "value": 3
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "id": 7,
+        "alias": "scoreByGoodImpressionTurnsAdd1",
+        "name": "好印象分パラメータ追加",
+        "type": "score",
+        "prices": [
+          70
+        ],
+        "maxLevel": 1,
+        "forceInitialHand": null,
+        "limit": null,
+        "dsl": {
+          "conditions": "",
+          "cost": "",
+          "actions": "score+=goodImpressionTurns*0.6",
+          "effects": ""
+        },
+        "parsedPatches": {
+          "conditions": [],
+          "cost": [],
+          "actions": [
+            {
+              "op": "append",
+              "effect": {
+                "actions": [
+                  {
+                    "type": "assignment",
+                    "lhs": "score",
+                    "op": "+=",
+                    "rhs": {
+                      "type": "binary",
+                      "op": "*",
+                      "left": {
+                        "type": "identifier",
+                        "name": "goodImpressionTurns"
+                      },
+                      "right": {
+                        "type": "number",
+                        "value": 0.6
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "effects": []
+        }
       }
     ],
     "images": {
-      "icon": "images/icons/173.png",
-      "details": "images/details/173.png",
+      "icon": "cards/logic/normal/plan/images/icons/173.png",
+      "details": "cards/logic/normal/plan/images/details/173.png",
       "iconVariants": {},
       "repoIcon": "cards/logic/normal/plan/images/icons/173.png",
       "repoDetails": "cards/logic/normal/plan/images/details/173.png",

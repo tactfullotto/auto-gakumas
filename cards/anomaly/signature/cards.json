@@ -13500,5 +13500,494 @@
       "repoDetails": "cards/anomaly/signature/images/details/935.png",
       "repoIconVariants": {}
     }
+  },
+  {
+    "id": 942,
+    "baseId": 942,
+    "upgradedId": 943,
+    "name": "未来に向かうために",
+    "rarity": "SSR",
+    "type": "active",
+    "plan": "anomaly",
+    "planZh": "非凡",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": false,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 172,
+    "pIdol": {
+      "id": 172,
+      "idolId": 7,
+      "idolName": "紫雲 清夏",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "anomaly",
+      "planZh": "非凡",
+      "recommendedEffect": "fullPower"
+    },
+    "relatedPIdolId": 172,
+    "relatedPIdol": {
+      "id": 172,
+      "idolId": 7,
+      "idolName": "紫雲 清夏",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "anomaly",
+      "planZh": "非凡",
+      "recommendedEffect": "fullPower"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": null,
+    "contestPower": 3,
+    "hidden": true,
+    "description": "",
+    "dsl": {
+      "conditions": "",
+      "cost": "",
+      "actions": "",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [],
+      "actions": [],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": null,
+      "details": null,
+      "iconVariants": {},
+      "repoIcon": null,
+      "repoDetails": null,
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 943,
+    "baseId": 942,
+    "upgradedId": null,
+    "name": "未来に向かうために+",
+    "rarity": "SSR",
+    "type": "active",
+    "plan": "anomaly",
+    "planZh": "非凡",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": true,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 172,
+    "pIdol": {
+      "id": 172,
+      "idolId": 7,
+      "idolName": "紫雲 清夏",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "anomaly",
+      "planZh": "非凡",
+      "recommendedEffect": "fullPower"
+    },
+    "relatedPIdolId": 172,
+    "relatedPIdol": {
+      "id": 172,
+      "idolId": 7,
+      "idolName": "紫雲 清夏",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "anomaly",
+      "planZh": "非凡",
+      "recommendedEffect": "fullPower"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 15,
+    "hidden": false,
+    "description": "累積全力値の120%分パラメータ上昇\n再演：ターン開始時、全力の場合、自身を再使用（2回まで・ターン内1回まで）\n成長：自身使用後、全力になった回数が2回以上の場合、自身のパラメータ上昇回数増加+1（2回まで）\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "cost-=3",
+      "actions": "score+=cumulativeFullPowerCharge*1.2",
+      "effects": "at:startOfTurn { if:isFullPower & countCards[baseId(942) & removed] > 0 { useRandomCardFree[baseId(942)] }; limit:2 }; at:afterCardUsed { if:usedCardBaseId==942 & fullPowerTimes>=2 { target:this { g.scoreTimes+=1 } }; limit:2 }"
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 3
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "binary",
+                "op": "*",
+                "left": {
+                  "type": "identifier",
+                  "name": "cumulativeFullPowerCharge"
+                },
+                "right": {
+                  "type": "number",
+                  "value": 1.2
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "effects": [
+        {
+          "phase": "startOfTurn",
+          "conditions": [
+            {
+              "type": "binary",
+              "op": "&",
+              "left": {
+                "type": "identifier",
+                "name": "isFullPower"
+              },
+              "right": {
+                "type": "comparison",
+                "op": ">",
+                "left": {
+                  "type": "call",
+                  "name": "countCards",
+                  "target": {
+                    "type": "binary",
+                    "op": "&",
+                    "left": {
+                      "type": "call",
+                      "name": "baseId",
+                      "target": null,
+                      "args": [
+                        {
+                          "type": "number",
+                          "value": 942
+                        }
+                      ]
+                    },
+                    "right": {
+                      "type": "identifier",
+                      "name": "removed"
+                    }
+                  },
+                  "args": []
+                },
+                "right": {
+                  "type": "number",
+                  "value": 0
+                }
+              }
+            }
+          ],
+          "actions": [
+            {
+              "type": "call",
+              "name": "useRandomCardFree",
+              "target": {
+                "type": "call",
+                "name": "baseId",
+                "target": null,
+                "args": [
+                  {
+                    "type": "number",
+                    "value": 942
+                  }
+                ]
+              },
+              "args": []
+            }
+          ],
+          "limit": 2
+        },
+        {
+          "phase": "afterCardUsed",
+          "conditions": [
+            {
+              "type": "binary",
+              "op": "&",
+              "left": {
+                "type": "comparison",
+                "op": "==",
+                "left": {
+                  "type": "identifier",
+                  "name": "usedCardBaseId"
+                },
+                "right": {
+                  "type": "number",
+                  "value": 942
+                }
+              },
+              "right": {
+                "type": "comparison",
+                "op": ">=",
+                "left": {
+                  "type": "identifier",
+                  "name": "fullPowerTimes"
+                },
+                "right": {
+                  "type": "number",
+                  "value": 2
+                }
+              }
+            }
+          ],
+          "targets": [
+            "this"
+          ],
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "g.scoreTimes",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            }
+          ],
+          "limit": 2
+        }
+      ]
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": null,
+      "details": null,
+      "iconVariants": {},
+      "repoIcon": null,
+      "repoDetails": null,
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 944,
+    "baseId": 944,
+    "upgradedId": 945,
+    "name": "楽しさをみんなにも！",
+    "rarity": "SSR",
+    "type": "mental",
+    "plan": "anomaly",
+    "planZh": "非凡",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": false,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 172,
+    "pIdol": {
+      "id": 172,
+      "idolId": 7,
+      "idolName": "紫雲 清夏",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "anomaly",
+      "planZh": "非凡",
+      "recommendedEffect": "fullPower"
+    },
+    "relatedPIdolId": 172,
+    "relatedPIdol": {
+      "id": 172,
+      "idolId": 7,
+      "idolName": "紫雲 清夏",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "anomaly",
+      "planZh": "非凡",
+      "recommendedEffect": "fullPower"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": null,
+    "contestPower": 3,
+    "hidden": true,
+    "description": "",
+    "dsl": {
+      "conditions": "",
+      "cost": "",
+      "actions": "",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [],
+      "actions": [],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": null,
+      "details": null,
+      "iconVariants": {},
+      "repoIcon": null,
+      "repoDetails": null,
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 945,
+    "baseId": 944,
+    "upgradedId": null,
+    "name": "楽しさをみんなにも！+",
+    "rarity": "SSR",
+    "type": "mental",
+    "plan": "anomaly",
+    "planZh": "非凡",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": true,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 172,
+    "pIdol": {
+      "id": 172,
+      "idolId": 7,
+      "idolName": "紫雲 清夏",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "anomaly",
+      "planZh": "非凡",
+      "recommendedEffect": "fullPower"
+    },
+    "relatedPIdolId": 172,
+    "relatedPIdol": {
+      "id": 172,
+      "idolId": 7,
+      "idolName": "紫雲 清夏",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "anomaly",
+      "planZh": "非凡",
+      "recommendedEffect": "fullPower"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": true,
+    "limit": 1,
+    "contestPower": 15,
+    "hidden": false,
+    "description": "レッスン開始時手札に入る\n全力値+1\nスキルカードを引く\nスキルカード使用数追加+1\n次のターン、全力値+1・スキルカードを引く\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "cost-=2",
+      "actions": "fullPowerCharge+=1; drawCard; cardUsesRemaining+=1; at:turn { fullPowerCharge+=1; drawCard; limit:1 }",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "fullPowerCharge",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "identifier",
+              "name": "drawCard"
+            },
+            {
+              "type": "assignment",
+              "lhs": "cardUsesRemaining",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            }
+          ]
+        },
+        {
+          "phase": "turn",
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "fullPowerCharge",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "identifier",
+              "name": "drawCard"
+            }
+          ],
+          "limit": 1
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": null,
+      "details": null,
+      "iconVariants": {},
+      "repoIcon": null,
+      "repoDetails": null,
+      "repoIconVariants": {}
+    }
   }
 ]

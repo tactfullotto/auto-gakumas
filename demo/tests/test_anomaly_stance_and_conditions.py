@@ -568,10 +568,14 @@ def test_webui_catalog_db_and_p_item_icons_integrity(tmp_path):
         conn.close()
 
     icons_dir = Path("p_items/icons")
+    # Unreleased upstream preview +-only P-items (#533 for #172, #539 for #175) have no icon PNG upstream yet
+    preview_no_icon_ids = {533, 539}
     missing_real = sorted({
         int(d["item_id"])
         for d in KNOWN_P_ITEM_DEFS
-        if int(d["item_id"]) < 9000 and not (icons_dir / f"{int(d['item_id'])}.png").is_file()
+        if int(d["item_id"]) < 9000
+        and int(d["item_id"]) not in preview_no_icon_ids
+        and not (icons_dir / f"{int(d['item_id'])}.png").is_file()
     })
     assert missing_real == [], f"Missing P-item icons (<9000): {missing_real}"
 

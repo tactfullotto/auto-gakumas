@@ -113,17 +113,17 @@ def test_logic_completeness_gate_63_idols_excl_132():
     finally:
         conn.close()
 
-    assert len(rows) == 64
+    assert len(rows) == 67
     all_pids = [int(r[0]) for r in rows]
     assert 132 in all_pids and 136 in all_pids
 
     adapted_rows = [(int(pid), str(rar)) for pid, rar in rows if int(pid) != 132]
-    assert len(adapted_rows) == 63
-    assert sum(1 for _, rar in adapted_rows if rar == "SSR") == 45
+    assert len(adapted_rows) == 66
+    assert sum(1 for _, rar in adapted_rows if rar == "SSR") == 48
     assert sum(1 for _, rar in adapted_rows if rar == "SR") == 6
     assert sum(1 for _, rar in adapted_rows if rar == "R") == 12
-    assert len(LOGIC_IDOL_GUIDE_REGISTRY) == 47
-    assert len(LOGIC_DEFAULT_P_ITEM_BY_PID) == 47
+    assert len(LOGIC_IDOL_GUIDE_REGISTRY) == 50
+    assert len(LOGIC_DEFAULT_P_ITEM_BY_PID) == 50
 
     # April Fools #132 (根緒 亜紗里) is excluded across every layer
     assert 132 not in P_IDOL_GUIDE_REGISTRY
@@ -163,16 +163,21 @@ def test_logic_completeness_gate_63_idols_excl_132():
         assert any(it.item_id == 429 for it in items_r2), f"Missing R2 Logic H.I.F item #429 for #{pid}"
 
         pid_defs = defs_by_pid.get(pid, [])
-        assert len(pid_defs) == 2, f"Expected exact base/+ pair in KNOWN_P_ITEM_DEFS for Logic #{pid}, got {len(pid_defs)}"
-        base_defs = [d for d in pid_defs if not d.get("upgraded")]
-        plus_defs = [d for d in pid_defs if d.get("upgraded")]
-        assert len(base_defs) == 1 and len(plus_defs) == 1, f"Broken base/+ flags for Logic #{pid}"
-        base_d, plus_d = base_defs[0], plus_defs[0]
-        assert int(base_d["upgrade_pair_id"]) == int(plus_d["item_id"])
-        assert int(plus_d["upgrade_pair_id"]) == int(base_d["item_id"])
-        assert base_d["name"] == unique_name, (
-            f"Guide unique_p_item name mismatch for #{pid}: {unique_name!r} != {base_d['name']!r}"
-        )
+        if pid == 175:
+            # Preview +-only idol (#539 トップスターの輝き+, unupgraded #538 hidden upstream)
+            assert len(pid_defs) == 1 and pid_defs[0].get("upgraded") is True
+            assert pid_defs[0]["name"] == unique_name
+        else:
+            assert len(pid_defs) == 2, f"Expected exact base/+ pair in KNOWN_P_ITEM_DEFS for Logic #{pid}, got {len(pid_defs)}"
+            base_defs = [d for d in pid_defs if not d.get("upgraded")]
+            plus_defs = [d for d in pid_defs if d.get("upgraded")]
+            assert len(base_defs) == 1 and len(plus_defs) == 1, f"Broken base/+ flags for Logic #{pid}"
+            base_d, plus_d = base_defs[0], plus_defs[0]
+            assert int(base_d["upgrade_pair_id"]) == int(plus_d["item_id"])
+            assert int(plus_d["upgrade_pair_id"]) == int(base_d["item_id"])
+            assert base_d["name"] == unique_name, (
+                f"Guide unique_p_item name mismatch for #{pid}: {unique_name!r} != {base_d['name']!r}"
+            )
 
     # Legacy #136 preserves 9136 <-> 91361 without collision
     defs_136 = {int(d["item_id"]): d for d in defs_by_pid[136]}
@@ -180,9 +185,9 @@ def test_logic_completeness_gate_63_idols_excl_132():
     assert defs_136[9136]["upgrade_pair_id"] == 91361 and defs_136[9136]["upgraded"] is False
     assert defs_136[91361]["upgrade_pair_id"] == 9136 and defs_136[91361]["upgraded"] is True
 
-    # All 142 non-trouble playable Logic signature cards (incl. #757/#758 & #831/#832/#833) are protected
-    assert len(sig_rows) == 142
-    assert len(LOGIC_SIGNATURE_CARD_TO_P_IDOL) == 97
+    # All 152 non-trouble playable Logic signature cards (incl. #757/#758, #831..#833, #940..#959) are protected
+    assert len(sig_rows) == 152
+    assert len(LOGIC_SIGNATURE_CARD_TO_P_IDOL) == 107
     assert 23 not in LOGIC_SIGNATURE_CARD_TO_P_IDOL
     assert 791 not in LOGIC_SIGNATURE_CARD_TO_P_IDOL and 792 not in LOGIC_SIGNATURE_CARD_TO_P_IDOL
     assert 791 not in _CORE_KEEP_CARD_IDS and 792 not in _CORE_KEEP_CARD_IDS
@@ -831,7 +836,7 @@ def test_logic_63_idols_batch_sim_and_rl_encoder():
                 "SELECT id FROM p_idols WHERE plan = 'logic' AND id != 132 ORDER BY id"
             ).fetchall()
         ]
-        assert len(pids) == 63
+        assert len(pids) == 66
         assert GakumasFeatureEncoder.SCALAR_DIMS == 162
 
         for pid in pids:
@@ -885,14 +890,14 @@ def test_logic_63_idols_batch_sim_and_rl_encoder():
 
 
 def test_logic_all_142_card_dsl_summaries():
-    """All 142 playable Logic signature cards produce clean Chinese DSL summaries with zero raw DSL leaks."""
+    """All 150 visible playable Logic signature cards produce clean Chinese DSL summaries with zero raw DSL leaks."""
     conn = sqlite3.connect("gakumas_library.db")
     try:
         rows = conn.execute(
             """
             SELECT id, name, dsl_actions, dsl_conditions
             FROM cards
-            WHERE plan = 'logic' AND is_signature = 1
+            WHERE plan = 'logic' AND is_signature = 1 AND hidden = 0
               AND (p_idol_id IS NULL OR p_idol_id != 132)
             ORDER BY id
             """
@@ -900,7 +905,7 @@ def test_logic_all_142_card_dsl_summaries():
     finally:
         conn.close()
 
-    assert len(rows) == 142
+    assert len(rows) == 150
     raw_markers = (
         "at:",
         "if:",
@@ -951,13 +956,13 @@ def test_logic_all_126_p_items_ocr_roundtrip_and_sense_non_collision():
     finally:
         conn.close()
 
-    assert len(logic_pids) == 63
-    assert len(LOGIC_KNOWN_P_ITEM_DEFS) == 94
-    assert len(LOGIC_DSL_P_ITEM_SPECS) == 94
+    assert len(logic_pids) == 66
+    assert len(LOGIC_KNOWN_P_ITEM_DEFS) == 99
+    assert len(LOGIC_DSL_P_ITEM_SPECS) == 99
 
     by_id = {int(d["item_id"]): d for d in KNOWN_P_ITEM_DEFS}
     logic_126 = [d for d in KNOWN_P_ITEM_DEFS if d.get("p_idol_id") in logic_pids]
-    assert len(logic_126) == 126
+    assert len(logic_126) == 131
 
     # 1. All 126 Logic P-items match unambiguously by name and normalized single-line description
     for item_def in logic_126:
@@ -980,9 +985,9 @@ def test_logic_all_126_p_items_ocr_roundtrip_and_sense_non_collision():
         by_jp_unknown = match_p_item_by_text("不明", spec["description"])
         assert by_jp_unknown is not None and int(by_jp_unknown["item_id"]) == exp_id, (exp_id, by_jp_unknown)
 
-    # 3. Cross-plan check: all 102 Sense P-items still resolve unambiguously (zero Logic rule collision)
+    # 3. Cross-plan check: all 108 Sense P-items still resolve unambiguously (zero Logic rule collision)
     sense_102 = [by_id[9139], *SENSE_KNOWN_P_ITEM_DEFS]
-    assert len(sense_102) == 102
+    assert len(sense_102) == 108
     for s_def in sense_102:
         exp_id = int(s_def["item_id"])
         by_s_name = match_p_item_by_text(s_def["name"], "")

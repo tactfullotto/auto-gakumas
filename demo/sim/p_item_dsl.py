@@ -508,6 +508,60 @@ def parse_p_item_dsl(effects_dsl: str) -> List[Dict[str, Any]]:
 
 SENSE_DSL_P_ITEM_SPECS: Tuple[Dict[str, Any], ...] = (
     {
+        "item_id": 534,
+        "p_idol_id": 173,
+        "name": "燃え上がる輝き",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:cardUsed { if:goodConditionTurns>=1 & cardHasEffect(goodConditionTurns) { effectCounter+=1; if:effectCounter%2==1 { addCardToTopOfDeck(950) } } }",
+        "description": "好調状態の場合、好調効果のスキルカードを2回使用するごとに、\n皆さんを夢中に（輝）を山札の一番上に生成",
+    },
+    {
+        "item_id": 535,
+        "p_idol_id": 173,
+        "name": "燃え上がる輝き+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:cardUsed { if:goodConditionTurns>=1 & cardHasEffect(goodConditionTurns) { effectCounter+=1; if:effectCounter%2==1 { addCardToTopOfDeck(950); genki+=1 } } }",
+        "description": "好調状態の場合、好調効果のスキルカードを2回使用するごとに、\n皆さんを夢中に（輝）を山札の一番上に生成\n元気+1",
+    },
+    {
+        "item_id": 528,
+        "p_idol_id": 170,
+        "name": "幸せの標",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:startOfTurn { if:concentration>=8 { concentration+=7; fixedStamina-=1 }; limit:1 }",
+        "description": "ターン開始時、集中が8以上の場合、\n集中+7\n固定体力消費1\n（レッスン内1回）",
+    },
+    {
+        "item_id": 529,
+        "p_idol_id": 170,
+        "name": "幸せの標+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:startOfTurn { if:concentration>=8 { concentration+=9; fixedStamina-=1 }; limit:1 }",
+        "description": "ターン開始時、集中が8以上の場合、\n集中+9\n固定体力消費1\n（レッスン内1回）",
+    },
+    {
+        "item_id": 526,
+        "p_idol_id": 169,
+        "name": "飛翔の標",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:afterStartOfTurn { if:turnsRemaining<=2 { score+=9; fixedStamina-=1 }; limit:2 }",
+        "description": "残り2ターン以内のターン開始後、\nパラメータ+9\n固定体力消費1\n（レッスン内2回）",
+    },
+    {
+        "item_id": 527,
+        "p_idol_id": 169,
+        "name": "飛翔の標+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:afterStartOfTurn { if:turnsRemaining<=3 { score+=9; fixedStamina-=1 }; limit:3 }",
+        "description": "残り3ターン以内のターン開始後、\nパラメータ+9\n固定体力消費1\n（レッスン内3回）",
+    },
+    {
         "item_id": 500,
         "p_idol_id": 160,
         "name": "世界を魅了する姿",
@@ -1470,10 +1524,58 @@ SENSE_DEFAULT_P_ITEM_BY_PID: Dict[int, int] = {
     154: 482,
     158: 493,
     160: 500,
+    169: 526,
+    170: 528,
+    173: 534,
 }
 
 
 LOGIC_DSL_P_ITEM_SPECS: Tuple[Dict[str, Any], ...] = (
+    {
+        "item_id": 539,
+        "p_idol_id": 175,
+        "name": "トップスターの輝き+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:motivationIncreased { if:isDirectEffect { effectCounter+=1; if:effectCounter%2==1 { setGoodImpressionTurnsAdditionBuff(1,1); fixedStamina+=1; fixedGenki+=3; motivation-=1 } } }",
+        "description": "直接効果でやる気が2回増加時、\n好印象増加量追加+1（1ターン）\n体力回復1\n固定元気+3\nやる気消費1",
+    },
+    {
+        "item_id": 536,
+        "p_idol_id": 174,
+        "name": "夢中にさせる輝き",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:startOfStage { fixedStamina-=1; limit:1 }; at:beforeCardUsed { if:usedCardBaseId==954 { doubleCardEffectCards+=1; limit:1 } }",
+        "description": "レッスン開始時、\n次に使用する伝われ～～～っ！の効果をもう1回発動（1回）\n固定体力消費1\n（レッスン内1回）",
+    },
+    {
+        "item_id": 537,
+        "p_idol_id": 174,
+        "name": "夢中にさせる輝き+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:startOfStage { motivation+=1; limit:1 }; at:beforeCardUsed { if:usedCardBaseId==954 { doubleCardEffectCards+=1; limit:1 } }",
+        "description": "レッスン開始時、\nやる気+1\n次に使用する伝われ～～～っ！の効果をもう1回発動（1回）\n（レッスン内1回）",
+    },
+    {
+        "item_id": 530,
+        "p_idol_id": 171,
+        "name": "零れ落ちるメロディ",
+        "rarity": "SSR",
+        "upgraded": False,
+        "effects_dsl": "at:activeCardUsed { moveRandomToHand[active & (deck | discarded)](2); cardUsesRemaining+=1; fixedStamina-=1; limit:1 }",
+        "description": "アクティブスキルカード使用時、\nランダムな山札か捨札にあるアクティブスキルカード2枚を手札に移動\nスキルカード使用数追加+1\n固定体力消費1\n（レッスン内1回）",
+    },
+    {
+        "item_id": 531,
+        "p_idol_id": 171,
+        "name": "零れ落ちるメロディ+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:activeCardUsed { moveRandomToHand[active & (deck | discarded)](2); cardUsesRemaining+=1; genki+=2; limit:1 }",
+        "description": "アクティブスキルカード使用時、\nランダムな山札か捨札にあるアクティブスキルカード2枚を手札に移動\nスキルカード使用数追加+1\n元気+2\n（レッスン内1回）",
+    },
     {
         "item_id": 496,
         "p_idol_id": 159,
@@ -2370,6 +2472,9 @@ LOGIC_DEFAULT_P_ITEM_BY_PID: Dict[int, int] = {
     128: 395,
     153: 480,
     159: 496,
+    171: 530,
+    174: 536,
+    175: 539,
 }
 
 
@@ -3104,6 +3209,15 @@ ANOMALY_DSL_P_ITEM_SPECS: Tuple[Dict[str, Any], ...] = (
         "effects_dsl": "at:afterCardUsed { if:fullPowerTimes>=1 & cardHasEffect(strength) { effectCounter+=1; if:effectCounter%3==2 { setStance(preservation2); setStrengthEffectBuff(0.3); genki+=14; limit:2 } } }",
         "description": "全力になった回数が1回以上の場合、強気効果のスキルカード使用後3回ごとに、・温存2段階目に変更・強気強化+30%・元気+14・（レッスン内2回）",
     },
+    {
+        "item_id": 533,
+        "p_idol_id": 172,
+        "name": "踏み出した輝き+",
+        "rarity": "SSR",
+        "upgraded": True,
+        "effects_dsl": "at:startOfStage { setStance(preservation); setFullPowerChargeAdditionBuff(5,2); genki+=10; noFullPowerTurns+=2; poorConditionTurns+=2; limit:1 }; at:endOfTurn { holdSelectedUpto[deck | discarded](2); limit:1 }",
+        "description": "レッスン開始後、・温存に変更・全力値増加量追加+5（2ターン）・元気+10・全力変更不可2ターン・スランプ2ターン・このターンのターン終了時、山札か捨札にあるスキルカードを2枚まで選択し、保留に移動・（レッスン内1回）",
+    },
 )
 
 ANOMALY_DEFAULT_P_ITEM_BY_PID: Dict[int, int] = {
@@ -3148,6 +3262,7 @@ ANOMALY_DEFAULT_P_ITEM_BY_PID: Dict[int, int] = {
     161: 504,
     162: 506,
     168: 522,
+    172: 533,
 }
 
 def _build_dsl_p_item_configs(specs: Tuple[Dict[str, Any], ...]) -> Dict[int, "PItemConfig"]:

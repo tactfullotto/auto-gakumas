@@ -222,7 +222,7 @@ def test_full_sense_db_and_62_pidols_compilation_coverage():
     try:
         sense_card_ids = [
             int(r[0])
-            for r in conn.execute("SELECT id FROM cards WHERE plan IN ('sense', 'free') ORDER BY id").fetchall()
+            for r in conn.execute("SELECT id FROM cards WHERE plan IN ('sense', 'free') AND hidden = 0 ORDER BY id").fetchall()
         ]
         sense_drink_ids = [
             int(r[0])
@@ -235,10 +235,10 @@ def test_full_sense_db_and_62_pidols_compilation_coverage():
     finally:
         conn.close()
 
-    assert len(sense_card_ids) == 366
+    assert len(sense_card_ids) == 376
     assert len(sense_drink_ids) == 16
-    assert len(sense_pids) == 62
-    assert len(SENSE_DSL_P_ITEM_SPECS) == 101
+    assert len(sense_pids) == 65
+    assert len(SENSE_DSL_P_ITEM_SPECS) == 107
 
     with GakumasDB("gakumas_library.db") as db:
         # 1) All 366 Sense+Free cards compile cleanly
@@ -355,7 +355,11 @@ def test_full_sense_db_and_62_pidols_compilation_coverage():
             ok, reasons = check_rust_support(GakumasBattleEnv(cfg, db=db))
             if not ok:
                 unsupported_known[iid] = reasons
-        assert set(unsupported_known.keys()) == set(), f"Unexpected unsupported non-Anomaly stage P-items: {unsupported_known}"
+        # #539 (Logic #175 preview +-only item) uses setGoodImpressionTurnsAdditionBuff -> safe Python fallback
+        expected_python_fallback_non_anom = {539}
+        assert set(unsupported_known.keys()) == expected_python_fallback_non_anom, (
+            f"Unexpected unsupported non-Anomaly stage P-items: {unsupported_known}"
+        )
         # Verify #288 (Anomaly setStance) is rejected by Rust compiler and cleanly auto-falls back to Python
         cfg_288_check = BattleConfig(
             scenario_id="cov",
@@ -429,7 +433,7 @@ def test_all_62_sense_pidols_0_diff_lockstep_parity():
         ]
     finally:
         conn.close()
-    assert len(sense_pids) == 62
+    assert len(sense_pids) == 65
 
     total_steps = 0
     with GakumasDB("gakumas_library.db") as db:

@@ -43,7 +43,7 @@ from demo.vision.live_adb_recognizer import LiveScreenRecognizer
 
 
 FULL_POWER_17_PIDS: Tuple[int, ...] = (
-    60, 65, 71, 74, 77, 82, 84, 86, 105, 109, 120, 123, 144, 147, 156, 157, 162,
+    60, 65, 71, 74, 77, 82, 84, 86, 105, 109, 120, 123, 144, 147, 156, 157, 162, 172,
 )
 FULL_POWER_19_PIDS: Tuple[int, ...] = FULL_POWER_17_PIDS + (91, 93)
 STRENGTH_EXCLUDED_PIDS: Tuple[int, ...] = (92, 129, 135, 161, 168)
@@ -116,7 +116,7 @@ def _place_hand(sim: HeadlessBattleSimulator, card_ids: List[int]) -> None:
 def test_guides_all_19_fullpower_pidols_and_92_strength_exclusion():
     """Verify all 19 Full-Power P-idol guides, key fixes, and strict #92 strength-axis exclusion."""
     with GakumasDB("gakumas_library.db") as db:
-        assert len(ANOMALY_IDOL_GUIDE_REGISTRY) == 40
+        assert len(ANOMALY_IDOL_GUIDE_REGISTRY) == 41
         for pid in FULL_POWER_19_PIDS:
             g = get_p_idol_guide(pid)
             assert g is not None, f"Missing guide for PID #{pid}"

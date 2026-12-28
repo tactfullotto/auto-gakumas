@@ -69,6 +69,12 @@ def _make_sense_p_item_def(
 # 50 unadapted Sense P-idols (100 items) + #425 憧れ続けた輝き+ (#139 upgraded pair for existing #9139).
 # #424 is intentionally omitted because existing #9139 represents unupgraded 憧れ続けた輝き.
 _SENSE_P_ITEM_RAW_SPECS: Tuple[Tuple[int, str, str, int, bool, int, str], ...] = (
+    (534, "燃え上がる輝き", "SSR", 173, False, 535, "好調状態の場合、好調効果のスキルカードを2回使用するごとに、皆さんを夢中に（輝）を山札の一番上に生成"),
+    (535, "燃え上がる輝き+", "SSR", 173, True, 534, "好調状態の場合、好調効果のスキルカードを2回使用するごとに、皆さんを夢中に（輝）を山札の一番上に生成・元気+1"),
+    (528, "幸せの標", "SSR", 170, False, 529, "ターン開始時、集中が8以上の場合、集中+7・固定体力消費1（レッスン内1回）"),
+    (529, "幸せの標+", "SSR", 170, True, 528, "ターン開始時、集中が8以上の場合、集中+9・固定体力消費1（レッスン内1回）"),
+    (526, "飛翔の標", "SSR", 169, False, 527, "残り2ターン以内のターン開始後、パラメータ+9・固定体力消費1（レッスン内2回）"),
+    (527, "飛翔の標+", "SSR", 169, True, 526, "残り3ターン以内のターン開始後、パラメータ+9・固定体力消費1（レッスン内3回）"),
     (500, "世界を魅了する姿", "SSR", 160, False, 501, "残り4ターン以内のターン開始後、元気+1・除外にある獲物はあなた1枚を手札に移動・固定体力消費1・強化状態コスト増加1ターン（レッスン内4回）"),
     (501, "世界を魅了する姿+", "SSR", 160, True, 500, "残り5ターン以内のターン開始後、元気+2・除外にある獲物はあなた1枚を手札に移動・固定体力消費1・強化状態コスト増加1ターン（レッスン内5回）"),
     (493, "天性の才能", "SSR", 158, False, 494, "スキルカード使用後、手札の眠気が1枚以上の場合、好調の30%分パラメータ上昇"),
@@ -251,6 +257,12 @@ def match_sense_p_item_by_body(norm_body: str) -> Optional[int]:
         return 24 if "集中+3" in nb else 23
 
     # Periodic / count-based triggers
+    if "皆さんを夢中に" in nb and "好調効果のスキルカード" in nb:
+        return 535 if "元気+1" in nb else 534
+    if "ターン開始時" in nb and "集中が8以上" in nb and ("集中+9" in nb or "集中+7" in nb):
+        return 529 if "集中+9" in nb else 528
+    if "ターン開始後" in nb and "パラメータ+9" in nb and "固定体力消費1" in nb and ("残り2ターン" in nb or "残り3ターン" in nb):
+        return 527 if ("残り3ターン" in nb or "レッスン内3回" in nb) else 526
     if "3ターンごとに" in nb and "元気+" in nb and "集中+" in nb:
         return 474 if ("元気+5" in nb or "集中+3" in nb) else 473
     if "2ターンごとに" in nb and "好調状態の場合" in nb:

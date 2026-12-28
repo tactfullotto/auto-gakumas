@@ -19888,5 +19888,1554 @@
       "repoDetails": "cards/logic/signature/images/details/922.png",
       "repoIconVariants": {}
     }
+  },
+  {
+    "id": 940,
+    "baseId": 940,
+    "upgradedId": 941,
+    "name": "海底のゆりかご",
+    "rarity": "SSR",
+    "type": "active",
+    "plan": "logic",
+    "planZh": "理性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": false,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 171,
+    "pIdol": {
+      "id": 171,
+      "idolId": 12,
+      "idolName": "秦谷 美鈴",
+      "title": "海奏ララバイ",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "motivation"
+    },
+    "relatedPIdolId": 171,
+    "relatedPIdol": {
+      "id": 171,
+      "idolId": 12,
+      "idolName": "秦谷 美鈴",
+      "title": "海奏ララバイ",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "motivation"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 3,
+    "hidden": false,
+    "description": "スキルカード使用数追加+1\nスキルカードを引く\n4ターン後、元気の100%分パラメータ上昇\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "cost-=6",
+      "actions": "cardUsesRemaining+=1; drawCard; at:turn { score+=genki; delay:3; limit:1 }",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 6
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cardUsesRemaining",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "identifier",
+              "name": "drawCard"
+            }
+          ]
+        },
+        {
+          "phase": "turn",
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "identifier",
+                "name": "genki"
+              }
+            }
+          ],
+          "delay": 3,
+          "limit": 1
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/940.png",
+      "details": "images/details/940.png",
+      "iconVariants": {},
+      "repoIcon": "cards/logic/signature/images/icons/940.png",
+      "repoDetails": "cards/logic/signature/images/details/940.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 941,
+    "baseId": 940,
+    "upgradedId": null,
+    "name": "海底のゆりかご+",
+    "rarity": "SSR",
+    "type": "active",
+    "plan": "logic",
+    "planZh": "理性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": true,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 171,
+    "pIdol": {
+      "id": 171,
+      "idolId": 12,
+      "idolName": "秦谷 美鈴",
+      "title": "海奏ララバイ",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "motivation"
+    },
+    "relatedPIdolId": 171,
+    "relatedPIdol": {
+      "id": 171,
+      "idolId": 12,
+      "idolName": "秦谷 美鈴",
+      "title": "海奏ララバイ",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "motivation"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 15,
+    "hidden": false,
+    "description": "スキルカード使用数追加+1\nスキルカードを引く\n4ターン後、元気の130%分パラメータ上昇\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "cost-=4",
+      "actions": "cardUsesRemaining+=1; drawCard; at:turn { score+=genki*1.3; delay:3; limit:1 }",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 4
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cardUsesRemaining",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "identifier",
+              "name": "drawCard"
+            }
+          ]
+        },
+        {
+          "phase": "turn",
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "binary",
+                "op": "*",
+                "left": {
+                  "type": "identifier",
+                  "name": "genki"
+                },
+                "right": {
+                  "type": "number",
+                  "value": 1.3
+                }
+              }
+            }
+          ],
+          "delay": 3,
+          "limit": 1
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/941.png",
+      "details": "images/details/941.png",
+      "iconVariants": {},
+      "repoIcon": "cards/logic/signature/images/icons/941.png",
+      "repoDetails": "cards/logic/signature/images/details/941.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 952,
+    "baseId": 952,
+    "upgradedId": 953,
+    "name": "夢みたいな現実",
+    "rarity": "SSR",
+    "type": "mental",
+    "plan": "logic",
+    "planZh": "理性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": false,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 174,
+    "pIdol": {
+      "id": 174,
+      "idolId": 3,
+      "idolName": "藤田 ことね",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "motivation"
+    },
+    "relatedPIdolId": 174,
+    "relatedPIdol": {
+      "id": 174,
+      "idolId": 3,
+      "idolName": "藤田 ことね",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "motivation"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 3,
+    "hidden": false,
+    "description": "元気+4（やる気効果を1.4倍適用）\n体力回復1\n再演：2ターンごとに、やる気が12以上の場合、自身を再使用（2回まで・ターン内1回まで）\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "cost-=5",
+      "actions": "motivationMultiplier=1.4; genki+=4; fixedStamina+=1",
+      "effects": "at:everyTurn { if:countCards[baseId(952) & removed] > 0 { effectCounter+=1; if:effectCounter%2==1 & motivation>=12 { useRandomCardFree[baseId(952)]; limit:2 } } }"
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 5
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "motivationMultiplier",
+              "op": "=",
+              "rhs": {
+                "type": "number",
+                "value": 1.4
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "genki",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 4
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "fixedStamina",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            }
+          ]
+        }
+      ],
+      "effects": [
+        {
+          "phase": "everyTurn",
+          "conditions": [
+            {
+              "type": "comparison",
+              "op": ">",
+              "left": {
+                "type": "call",
+                "name": "countCards",
+                "target": {
+                  "type": "binary",
+                  "op": "&",
+                  "left": {
+                    "type": "call",
+                    "name": "baseId",
+                    "target": null,
+                    "args": [
+                      {
+                        "type": "number",
+                        "value": 952
+                      }
+                    ]
+                  },
+                  "right": {
+                    "type": "identifier",
+                    "name": "removed"
+                  }
+                },
+                "args": []
+              },
+              "right": {
+                "type": "number",
+                "value": 0
+              }
+            }
+          ],
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "effectCounter",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            }
+          ]
+        },
+        {
+          "phase": "everyTurn",
+          "conditions": [
+            {
+              "type": "comparison",
+              "op": ">",
+              "left": {
+                "type": "call",
+                "name": "countCards",
+                "target": {
+                  "type": "binary",
+                  "op": "&",
+                  "left": {
+                    "type": "call",
+                    "name": "baseId",
+                    "target": null,
+                    "args": [
+                      {
+                        "type": "number",
+                        "value": 952
+                      }
+                    ]
+                  },
+                  "right": {
+                    "type": "identifier",
+                    "name": "removed"
+                  }
+                },
+                "args": []
+              },
+              "right": {
+                "type": "number",
+                "value": 0
+              }
+            },
+            {
+              "type": "binary",
+              "op": "&",
+              "left": {
+                "type": "comparison",
+                "op": "==",
+                "left": {
+                  "type": "binary",
+                  "op": "%",
+                  "left": {
+                    "type": "identifier",
+                    "name": "effectCounter"
+                  },
+                  "right": {
+                    "type": "number",
+                    "value": 2
+                  }
+                },
+                "right": {
+                  "type": "number",
+                  "value": 1
+                }
+              },
+              "right": {
+                "type": "comparison",
+                "op": ">=",
+                "left": {
+                  "type": "identifier",
+                  "name": "motivation"
+                },
+                "right": {
+                  "type": "number",
+                  "value": 12
+                }
+              }
+            }
+          ],
+          "actions": [
+            {
+              "type": "call",
+              "name": "useRandomCardFree",
+              "target": {
+                "type": "call",
+                "name": "baseId",
+                "target": null,
+                "args": [
+                  {
+                    "type": "number",
+                    "value": 952
+                  }
+                ]
+              },
+              "args": []
+            }
+          ],
+          "limit": 2
+        }
+      ]
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/952.png",
+      "details": "images/details/952.png",
+      "iconVariants": {},
+      "repoIcon": "cards/logic/signature/images/icons/952.png",
+      "repoDetails": "cards/logic/signature/images/details/952.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 953,
+    "baseId": 952,
+    "upgradedId": null,
+    "name": "夢みたいな現実+",
+    "rarity": "SSR",
+    "type": "mental",
+    "plan": "logic",
+    "planZh": "理性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": true,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 174,
+    "pIdol": {
+      "id": 174,
+      "idolId": 3,
+      "idolName": "藤田 ことね",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "motivation"
+    },
+    "relatedPIdolId": 174,
+    "relatedPIdol": {
+      "id": 174,
+      "idolId": 3,
+      "idolName": "藤田 ことね",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "motivation"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 15,
+    "hidden": false,
+    "description": "元気+4（やる気効果を1.6倍適用）\n体力回復2\n再演：2ターンごとに、やる気が12以上の場合、自身を再使用（2回まで・ターン内1回まで）\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "cost-=4",
+      "actions": "motivationMultiplier=1.6; genki+=4; fixedStamina+=2",
+      "effects": "at:everyTurn { if:countCards[baseId(952) & removed] > 0 { effectCounter+=1; if:effectCounter%2==1 & motivation>=12 { useRandomCardFree[baseId(952)]; limit:2 } } }"
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 4
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "motivationMultiplier",
+              "op": "=",
+              "rhs": {
+                "type": "number",
+                "value": 1.6
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "genki",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 4
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "fixedStamina",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            }
+          ]
+        }
+      ],
+      "effects": [
+        {
+          "phase": "everyTurn",
+          "conditions": [
+            {
+              "type": "comparison",
+              "op": ">",
+              "left": {
+                "type": "call",
+                "name": "countCards",
+                "target": {
+                  "type": "binary",
+                  "op": "&",
+                  "left": {
+                    "type": "call",
+                    "name": "baseId",
+                    "target": null,
+                    "args": [
+                      {
+                        "type": "number",
+                        "value": 952
+                      }
+                    ]
+                  },
+                  "right": {
+                    "type": "identifier",
+                    "name": "removed"
+                  }
+                },
+                "args": []
+              },
+              "right": {
+                "type": "number",
+                "value": 0
+              }
+            }
+          ],
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "effectCounter",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            }
+          ]
+        },
+        {
+          "phase": "everyTurn",
+          "conditions": [
+            {
+              "type": "comparison",
+              "op": ">",
+              "left": {
+                "type": "call",
+                "name": "countCards",
+                "target": {
+                  "type": "binary",
+                  "op": "&",
+                  "left": {
+                    "type": "call",
+                    "name": "baseId",
+                    "target": null,
+                    "args": [
+                      {
+                        "type": "number",
+                        "value": 952
+                      }
+                    ]
+                  },
+                  "right": {
+                    "type": "identifier",
+                    "name": "removed"
+                  }
+                },
+                "args": []
+              },
+              "right": {
+                "type": "number",
+                "value": 0
+              }
+            },
+            {
+              "type": "binary",
+              "op": "&",
+              "left": {
+                "type": "comparison",
+                "op": "==",
+                "left": {
+                  "type": "binary",
+                  "op": "%",
+                  "left": {
+                    "type": "identifier",
+                    "name": "effectCounter"
+                  },
+                  "right": {
+                    "type": "number",
+                    "value": 2
+                  }
+                },
+                "right": {
+                  "type": "number",
+                  "value": 1
+                }
+              },
+              "right": {
+                "type": "comparison",
+                "op": ">=",
+                "left": {
+                  "type": "identifier",
+                  "name": "motivation"
+                },
+                "right": {
+                  "type": "number",
+                  "value": 12
+                }
+              }
+            }
+          ],
+          "actions": [
+            {
+              "type": "call",
+              "name": "useRandomCardFree",
+              "target": {
+                "type": "call",
+                "name": "baseId",
+                "target": null,
+                "args": [
+                  {
+                    "type": "number",
+                    "value": 952
+                  }
+                ]
+              },
+              "args": []
+            }
+          ],
+          "limit": 2
+        }
+      ]
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/953.png",
+      "details": "images/details/953.png",
+      "iconVariants": {},
+      "repoIcon": "cards/logic/signature/images/icons/953.png",
+      "repoDetails": "cards/logic/signature/images/details/953.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 954,
+    "baseId": 954,
+    "upgradedId": 955,
+    "name": "伝われ～～～っ！",
+    "rarity": "SSR",
+    "type": "mental",
+    "plan": "logic",
+    "planZh": "理性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": false,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 174,
+    "pIdol": {
+      "id": 174,
+      "idolId": 3,
+      "idolName": "藤田 ことね",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "motivation"
+    },
+    "relatedPIdolId": 174,
+    "relatedPIdol": {
+      "id": 174,
+      "idolId": 3,
+      "idolName": "藤田 ことね",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "motivation"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 3,
+    "hidden": false,
+    "description": "やる気+1\nターン追加+1\nスキルカード使用数追加+1\nスキルカードを引く\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "cost-=8",
+      "actions": "motivation+=1; turnsRemaining+=1; cardUsesRemaining+=1; drawCard",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 8
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "motivation",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "turnsRemaining",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "cardUsesRemaining",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "identifier",
+              "name": "drawCard"
+            }
+          ]
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/954.png",
+      "details": "images/details/954.png",
+      "iconVariants": {},
+      "repoIcon": "cards/logic/signature/images/icons/954.png",
+      "repoDetails": "cards/logic/signature/images/details/954.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 955,
+    "baseId": 954,
+    "upgradedId": null,
+    "name": "伝われ～～～っ！+",
+    "rarity": "SSR",
+    "type": "mental",
+    "plan": "logic",
+    "planZh": "理性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": true,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 174,
+    "pIdol": {
+      "id": 174,
+      "idolId": 3,
+      "idolName": "藤田 ことね",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "motivation"
+    },
+    "relatedPIdolId": 174,
+    "relatedPIdol": {
+      "id": 174,
+      "idolId": 3,
+      "idolName": "藤田 ことね",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "motivation"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 15,
+    "hidden": false,
+    "description": "やる気+2\nターン追加+1\nスキルカード使用数追加+1\nスキルカードを引く\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "cost-=5",
+      "actions": "motivation+=2; turnsRemaining+=1; cardUsesRemaining+=1; drawCard",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 5
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "motivation",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "turnsRemaining",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "assignment",
+              "lhs": "cardUsesRemaining",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "identifier",
+              "name": "drawCard"
+            }
+          ]
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": "images/icons/955.png",
+      "details": "images/details/955.png",
+      "iconVariants": {},
+      "repoIcon": "cards/logic/signature/images/icons/955.png",
+      "repoDetails": "cards/logic/signature/images/details/955.png",
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 956,
+    "baseId": 956,
+    "upgradedId": 957,
+    "name": "ぜんぶを掴み取って",
+    "rarity": "SSR",
+    "type": "mental",
+    "plan": "logic",
+    "planZh": "理性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": false,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 175,
+    "pIdol": {
+      "id": 175,
+      "idolId": 4,
+      "idolName": "有村 麻央",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "goodImpressionTurns"
+    },
+    "relatedPIdolId": 175,
+    "relatedPIdol": {
+      "id": 175,
+      "idolId": 4,
+      "idolName": "有村 麻央",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "goodImpressionTurns"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": null,
+    "contestPower": 3,
+    "hidden": true,
+    "description": "",
+    "dsl": {
+      "conditions": "",
+      "cost": "",
+      "actions": "",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [],
+      "actions": [],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": null,
+      "details": null,
+      "iconVariants": {},
+      "repoIcon": null,
+      "repoDetails": null,
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 957,
+    "baseId": 956,
+    "upgradedId": null,
+    "name": "ぜんぶを掴み取って+",
+    "rarity": "SSR",
+    "type": "mental",
+    "plan": "logic",
+    "planZh": "理性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": true,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 175,
+    "pIdol": {
+      "id": 175,
+      "idolId": 4,
+      "idolName": "有村 麻央",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "goodImpressionTurns"
+    },
+    "relatedPIdolId": 175,
+    "relatedPIdol": {
+      "id": 175,
+      "idolId": 4,
+      "idolName": "有村 麻央",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "goodImpressionTurns"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 15,
+    "hidden": false,
+    "description": "やる気+2\n好印象強化+30%（1ターン）\n次のターン、スキルカードを引く\n再演：直接効果で好印象が増加後、好印象が10以上の場合、自身を再使用（5回まで・ターン内1回まで）\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "",
+      "cost": "cost-=3",
+      "actions": "motivation+=2; setGoodImpressionTurnsEffectBuff(0.3,1); at:turn { drawCard; limit:1 }",
+      "effects": "at:goodImpressionTurnsIncreased { if:isDirectEffect & goodImpressionTurns>=10 & countCards[baseId(956) & removed] > 0 & effectCounter(turn)==0 { effectCounter(turn)+=1; useRandomCardFree[baseId(956)]; limit:5 } }; at:beforeStartOfTurn { effectCounter(turn)=0 }"
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 3
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "motivation",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 2
+              }
+            },
+            {
+              "type": "call",
+              "name": "setGoodImpressionTurnsEffectBuff",
+              "target": null,
+              "args": [
+                {
+                  "type": "number",
+                  "value": 0.3
+                },
+                {
+                  "type": "number",
+                  "value": 1
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "phase": "turn",
+          "actions": [
+            {
+              "type": "identifier",
+              "name": "drawCard"
+            }
+          ],
+          "limit": 1
+        }
+      ],
+      "effects": [
+        {
+          "phase": "goodImpressionTurnsIncreased",
+          "conditions": [
+            {
+              "type": "binary",
+              "op": "&",
+              "left": {
+                "type": "binary",
+                "op": "&",
+                "left": {
+                  "type": "binary",
+                  "op": "&",
+                  "left": {
+                    "type": "identifier",
+                    "name": "isDirectEffect"
+                  },
+                  "right": {
+                    "type": "comparison",
+                    "op": ">=",
+                    "left": {
+                      "type": "identifier",
+                      "name": "goodImpressionTurns"
+                    },
+                    "right": {
+                      "type": "number",
+                      "value": 10
+                    }
+                  }
+                },
+                "right": {
+                  "type": "comparison",
+                  "op": ">",
+                  "left": {
+                    "type": "call",
+                    "name": "countCards",
+                    "target": {
+                      "type": "binary",
+                      "op": "&",
+                      "left": {
+                        "type": "call",
+                        "name": "baseId",
+                        "target": null,
+                        "args": [
+                          {
+                            "type": "number",
+                            "value": 956
+                          }
+                        ]
+                      },
+                      "right": {
+                        "type": "identifier",
+                        "name": "removed"
+                      }
+                    },
+                    "args": []
+                  },
+                  "right": {
+                    "type": "number",
+                    "value": 0
+                  }
+                }
+              },
+              "right": {
+                "type": "comparison",
+                "op": "==",
+                "left": {
+                  "type": "call",
+                  "name": "effectCounter",
+                  "target": null,
+                  "args": [
+                    {
+                      "type": "identifier",
+                      "name": "turn"
+                    }
+                  ]
+                },
+                "right": {
+                  "type": "number",
+                  "value": 0
+                }
+              }
+            }
+          ],
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "effectCounter",
+              "lhsName": "turn",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            },
+            {
+              "type": "call",
+              "name": "useRandomCardFree",
+              "target": {
+                "type": "call",
+                "name": "baseId",
+                "target": null,
+                "args": [
+                  {
+                    "type": "number",
+                    "value": 956
+                  }
+                ]
+              },
+              "args": []
+            }
+          ],
+          "limit": 5
+        },
+        {
+          "phase": "beforeStartOfTurn",
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "effectCounter",
+              "lhsName": "turn",
+              "op": "=",
+              "rhs": {
+                "type": "number",
+                "value": 0
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": null,
+      "details": null,
+      "iconVariants": {},
+      "repoIcon": null,
+      "repoDetails": null,
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 958,
+    "baseId": 958,
+    "upgradedId": 959,
+    "name": "走り続ける姿",
+    "rarity": "SSR",
+    "type": "active",
+    "plan": "logic",
+    "planZh": "理性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": false,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 175,
+    "pIdol": {
+      "id": 175,
+      "idolId": 4,
+      "idolName": "有村 麻央",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "goodImpressionTurns"
+    },
+    "relatedPIdolId": 175,
+    "relatedPIdol": {
+      "id": 175,
+      "idolId": 4,
+      "idolName": "有村 麻央",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "goodImpressionTurns"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": null,
+    "contestPower": 3,
+    "hidden": true,
+    "description": "",
+    "dsl": {
+      "conditions": "",
+      "cost": "",
+      "actions": "",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [],
+      "cost": [],
+      "actions": [],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": null,
+      "details": null,
+      "iconVariants": {},
+      "repoIcon": null,
+      "repoDetails": null,
+      "repoIconVariants": {}
+    }
+  },
+  {
+    "id": 959,
+    "baseId": 958,
+    "upgradedId": null,
+    "name": "走り続ける姿+",
+    "rarity": "SSR",
+    "type": "active",
+    "plan": "logic",
+    "planZh": "理性",
+    "category": "signature",
+    "categoryZh": "角色固有卡",
+    "scope": "plan",
+    "scopeZh": "职业专属",
+    "sourceType": "pIdol",
+    "unlockPlv": 1,
+    "upgraded": true,
+    "unique": true,
+    "isUniqueInDeck": true,
+    "isSignature": true,
+    "pIdolId": 175,
+    "pIdol": {
+      "id": 175,
+      "idolId": 4,
+      "idolName": "有村 麻央",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "goodImpressionTurns"
+    },
+    "relatedPIdolId": 175,
+    "relatedPIdol": {
+      "id": 175,
+      "idolId": 4,
+      "idolName": "有村 麻央",
+      "title": "ガラクタロード",
+      "rarity": "SSR",
+      "plan": "logic",
+      "planZh": "理性",
+      "recommendedEffect": "goodImpressionTurns"
+    },
+    "generatedByCardIds": [],
+    "forceInitialHand": false,
+    "limit": 1,
+    "contestPower": 15,
+    "hidden": false,
+    "description": "好印象が10以上の場合、使用可\nスキルカード使用数追加+1\n以降、直接効果で好印象が7以上増加後、好印象の240%分パラメータ上昇\n重複不可 レッスン中1回",
+    "dsl": {
+      "conditions": "if:goodImpressionTurns>=10",
+      "cost": "cost-=8",
+      "actions": "cardUsesRemaining+=1; at:goodImpressionTurnsIncreased { if:isDirectEffect & goodImpressionTurnsDelta>=7 { score+=goodImpressionTurns*2.4 } }",
+      "effects": ""
+    },
+    "parsedEffects": {
+      "conditions": [
+        {
+          "conditions": [
+            {
+              "type": "comparison",
+              "op": ">=",
+              "left": {
+                "type": "identifier",
+                "name": "goodImpressionTurns"
+              },
+              "right": {
+                "type": "number",
+                "value": 10
+              }
+            }
+          ]
+        }
+      ],
+      "cost": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cost",
+              "op": "-=",
+              "rhs": {
+                "type": "number",
+                "value": 8
+              }
+            }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "cardUsesRemaining",
+              "op": "+=",
+              "rhs": {
+                "type": "number",
+                "value": 1
+              }
+            }
+          ]
+        },
+        {
+          "phase": "goodImpressionTurnsIncreased",
+          "conditions": [
+            {
+              "type": "binary",
+              "op": "&",
+              "left": {
+                "type": "identifier",
+                "name": "isDirectEffect"
+              },
+              "right": {
+                "type": "comparison",
+                "op": ">=",
+                "left": {
+                  "type": "identifier",
+                  "name": "goodImpressionTurnsDelta"
+                },
+                "right": {
+                  "type": "number",
+                  "value": 7
+                }
+              }
+            }
+          ],
+          "actions": [
+            {
+              "type": "assignment",
+              "lhs": "score",
+              "op": "+=",
+              "rhs": {
+                "type": "binary",
+                "op": "*",
+                "left": {
+                  "type": "identifier",
+                  "name": "goodImpressionTurns"
+                },
+                "right": {
+                  "type": "number",
+                  "value": 2.4
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "effects": []
+    },
+    "availableCustomizationIds": [],
+    "availableCustomizations": [],
+    "images": {
+      "icon": null,
+      "details": null,
+      "iconVariants": {},
+      "repoIcon": null,
+      "repoDetails": null,
+      "repoIconVariants": {}
+    }
   }
 ]

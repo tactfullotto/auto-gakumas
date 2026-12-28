@@ -453,7 +453,7 @@ class HifWorkbenchSession:
             return self._frame_png_bytes
 
     def _generated_token_base_ids(self) -> set[int]:
-        """Return base_ids of battle-generated token cards spawned only via `addCard*(N)` (e.g. #832/#757)."""
+        """Return base_ids of battle-generated token cards spawned only via `addCard*(N)` (e.g. #832/#757/#950)."""
         cached = getattr(self, "_generated_token_base_ids_cache", None)
         if cached is not None:
             return cached
@@ -472,6 +472,25 @@ class HifWorkbenchSession:
                 cid_i = int(m.group(1))
                 if cid_i != 23:  # exclude trouble card #23 眠気
                     spawned_ids.add(cid_i)
+        # Also scan P-item DSLs (e.g., #173 #534/#535 `addCardToTopOfDeck(950)`)
+        try:
+            from demo.sim.p_item_dsl import (
+                ANOMALY_DSL_P_ITEM_SPECS,
+                LOGIC_DSL_P_ITEM_SPECS,
+                SENSE_DSL_P_ITEM_SPECS,
+            )
+
+            for group in (SENSE_DSL_P_ITEM_SPECS, LOGIC_DSL_P_ITEM_SPECS, ANOMALY_DSL_P_ITEM_SPECS):
+                for sp in group:
+                    dsl_txt = str(sp.get("effects_dsl") or "")
+                    if "addCard" not in dsl_txt:
+                        continue
+                    for m in re.finditer(r"\baddCard\w*\(\s*(\d+)\s*\)", dsl_txt):
+                        cid_i = int(m.group(1))
+                        if cid_i != 23:
+                            spawned_ids.add(cid_i)
+        except Exception:
+            pass
         token_bases: set[int] = set()
         for cid_i in spawned_ids:
             crow = self.db.get_card_by_id(cid_i)

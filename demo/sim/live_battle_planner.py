@@ -172,7 +172,7 @@ for _np_id, _np_cfg in build_non_pidol_stage_p_item_configs().items():
     _KNOWN_STAGE_P_ITEMS.setdefault(_np_id, _np_cfg)
 
 _ANOMALY_FULL_POWER_OR_PRES_PIDS: frozenset[int] = frozenset({
-    60, 65, 71, 74, 77, 82, 84, 86, 91, 93, 105, 109, 120, 123, 144, 147, 156, 157, 162,
+    60, 65, 71, 74, 77, 82, 84, 86, 91, 93, 105, 109, 120, 123, 144, 147, 156, 157, 162, 172,
 })
 _ANOMALY_DSL_FALLBACK_SIGS_BY_PID: Dict[int, Tuple[int, ...]] = {
     59: (447,),
@@ -216,6 +216,7 @@ _ANOMALY_DSL_FALLBACK_SIGS_BY_PID: Dict[int, Tuple[int, ...]] = {
     161: (912, 914),
     162: (916, 918),
     168: (932,),
+    172: (943, 945),
 }
 
 _SENSE_DSL_FALLBACK_SIGS_BY_PID: Dict[int, Tuple[int, ...]] = {
@@ -270,6 +271,9 @@ _SENSE_DSL_FALLBACK_SIGS_BY_PID: Dict[int, Tuple[int, ...]] = {
     154: (870,),
     158: (884,),
     160: (910,),
+    169: (937,),
+    170: (939,),
+    173: (947, 949),
 }
 _LOGIC_DSL_FALLBACK_SIGS_BY_PID: Dict[int, Tuple[int, ...]] = {
     3: (187,),
@@ -319,6 +323,9 @@ _LOGIC_DSL_FALLBACK_SIGS_BY_PID: Dict[int, Tuple[int, ...]] = {
     128: (766,),
     153: (868,),
     159: (888,),
+    171: (941,),
+    174: (953, 955),
+    175: (957, 959),
 }
 _LOGIC_DSL_MOTIVATION_PIDS: frozenset[int] = frozenset({
     6,
@@ -346,6 +353,8 @@ _LOGIC_DSL_MOTIVATION_PIDS: frozenset[int] = frozenset({
     117,
     153,
     159,
+    171,
+    174,
 })
 _BANNED_DRINK_IDS = frozenset({19})  # #19 初星スペシャル青汁 (banned)
 

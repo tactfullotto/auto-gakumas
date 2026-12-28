@@ -51,10 +51,10 @@ def _make_logic_p_item_def(
     rarity: str,
     p_idol_id: int,
     upgraded: bool,
-    upgrade_pair_id: int,
+    upgrade_pair_id: Optional[int],
     description: str,
 ) -> Dict[str, Any]:
-    return {
+    entry: Dict[str, Any] = {
         "item_id": item_id,
         "name": name,
         "aliases": _build_logic_aliases(name),
@@ -63,15 +63,20 @@ def _make_logic_p_item_def(
         "rarity": rarity,
         "p_idol_id": p_idol_id,
         "upgraded": upgraded,
-        "upgrade_pair_id": upgrade_pair_id,
         "description": description,
     }
+    if upgrade_pair_id is not None:
+        entry["upgrade_pair_id"] = int(upgrade_pair_id)
+    return entry
 
 
-# All 47 newly adapted Logic P-idols (29 SSR + 6 SR + 12 R; 94 stage P-items).
-# April Fools #132 (#407 あさり先生のおまもり) is intentionally omitted, and the 16
-# already-adapted Logic SSR P-idols (including legacy #9136/#91361 for #136) remain in loadout_scanner.py.
-_LOGIC_P_ITEM_RAW_SPECS: Tuple[Tuple[int, str, str, int, bool, int, str], ...] = (
+# All Logic DSL P-idols (excl. April Fools #132 and the 16 legacy SSRs in loadout_scanner.py).
+_LOGIC_P_ITEM_RAW_SPECS: Tuple[Tuple[int, str, str, int, bool, Optional[int], str], ...] = (
+    (539, "トップスターの輝き+", "SSR", 175, True, None, "直接効果でやる気が2回増加時、好印象増加量追加+1（1ターン）・体力回復1・固定元気+3・やる気消費1"),
+    (536, "夢中にさせる輝き", "SSR", 174, False, 537, "レッスン開始時、次に使用する伝われ～～～っ！の効果をもう1回発動（1回）・固定体力消費1（レッスン内1回）"),
+    (537, "夢中にさせる輝き+", "SSR", 174, True, 536, "レッスン開始時、やる気+1・次に使用する伝われ～～～っ！の効果をもう1回発動（1回）（レッスン内1回）"),
+    (530, "零れ落ちるメロディ", "SSR", 171, False, 531, "アクティブスキルカード使用時、ランダムな山札か捨札にあるアクティブスキルカード2枚を手札に移動・スキルカード使用数追加+1・固定体力消費1（レッスン内1回）"),
+    (531, "零れ落ちるメロディ+", "SSR", 171, True, 530, "アクティブスキルカード使用時、ランダムな山札か捨札にあるアクティブスキルカード2枚を手札に移動・スキルカード使用数追加+1・元気+2（レッスン内1回）"),
     (496, "規格外の魅力", "SSR", 159, False, 497, "やる気が5以上の場合、メンタルスキルカードを2回使用するごとに、やる気+4・消費体力削減1（レッスン内2回）"),
     (497, "規格外の魅力+", "SSR", 159, True, 496, "やる気が5以上の場合、メンタルスキルカードを2回使用するごとに、やる気+5・好印象+1・消費体力削減1（レッスン内2回）"),
     (480, "可能性の標", "SSR", 153, False, 481, "残り2ターン以内のターン開始時、元気の65%分パラメータ上昇・固定体力消費2"),
@@ -266,7 +271,13 @@ def match_logic_p_item_by_body(norm_body: str, *, p_idol_id: Optional[int] = Non
                 return 53
             return 18
 
-    # Direct goodImpressionTurns increase (#5 R)
+    # Direct goodImpressionTurns / motivation triggers (#175, #174, #171, #5 R)
+    if "直接効果でやる気が2回増加時" in nb and "好印象増加量追加" in nb:
+        return 539
+    if "伝われ" in nb and "もう1回発動" in nb:
+        return 537 if "やる気+1" in nb else 536
+    if "アクティブスキルカード使用時" in nb and "アクティブスキルカード2枚を手札に移動" in nb:
+        return 531 if "元気+2" in nb else 530
     if "直接効果で好印象が増加後" in nb and "好印象+" in nb:
         return 16 if "好印象+5" in nb else 15
 

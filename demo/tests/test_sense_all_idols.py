@@ -96,13 +96,13 @@ def test_sense_completeness_gate_62_idols_excl_131():
     finally:
         conn.close()
 
-    assert len(rows) == 63
+    assert len(rows) == 66
     all_pids = [int(r[0]) for r in rows]
     assert 131 in all_pids and 139 in all_pids
 
     adapted_rows = [(int(pid), str(rar)) for pid, rar in rows if int(pid) != 131]
-    assert len(adapted_rows) == 62
-    assert sum(1 for _, rar in adapted_rows if rar == "SSR") == 45
+    assert len(adapted_rows) == 65
+    assert sum(1 for _, rar in adapted_rows if rar == "SSR") == 48
     assert sum(1 for _, rar in adapted_rows if rar == "SR") == 6
     assert sum(1 for _, rar in adapted_rows if rar == "R") == 11
 
@@ -143,7 +143,7 @@ def test_sense_completeness_gate_62_idols_excl_131():
     assert defs_139[9139]["upgrade_pair_id"] == 425 and defs_139[9139]["upgraded"] is False
     assert defs_139[425]["upgrade_pair_id"] == 9139 and defs_139[425]["upgraded"] is True
 
-    assert len(SENSE_SIGNATURE_CARD_TO_P_IDOL) == 106
+    assert len(SENSE_SIGNATURE_CARD_TO_P_IDOL) == 116
     assert 23 not in SENSE_SIGNATURE_CARD_TO_P_IDOL
     db_agent = GakumasDB("gakumas_library.db")
     try:
@@ -780,7 +780,7 @@ def test_sense_62_idols_batch_sim_and_rl_encoder():
                 "SELECT id FROM p_idols WHERE plan = 'sense' AND id != 131 ORDER BY id"
             ).fetchall()
         ]
-        assert len(pids) == 62
+        assert len(pids) == 65
         assert GakumasFeatureEncoder.SCALAR_DIMS == 162
 
         for pid in pids:
@@ -842,9 +842,9 @@ def test_sense_62_idols_batch_sim_and_rl_encoder():
 
 
 def test_sense_all_107_card_dsl_summaries():
-    """All 107 Sense signature cards across the 51 adapted idols produce clean non-raw DSL summaries."""
+    """All visible Sense signature cards across the 54 adapted idols produce clean non-raw DSL summaries."""
     pids = sorted(SENSE_DEFAULT_P_ITEM_BY_PID.keys())
-    assert len(pids) == 51
+    assert len(pids) == 54
     conn = sqlite3.connect("gakumas_library.db")
     try:
         placeholders = ",".join("?" * len(pids))
@@ -852,7 +852,8 @@ def test_sense_all_107_card_dsl_summaries():
             f"""
             SELECT DISTINCT id, name, dsl_actions
             FROM cards
-            WHERE p_idol_id IN ({placeholders}) OR id IN (23, 830, 837)
+            WHERE (p_idol_id IN ({placeholders}) OR id IN (23, 830, 837))
+              AND hidden = 0
             ORDER BY id
             """,
             pids,
@@ -860,7 +861,7 @@ def test_sense_all_107_card_dsl_summaries():
     finally:
         conn.close()
 
-    assert len(rows) == 107
+    assert len(rows) == 117
     raw_markers = (
         "at:",
         "if:",
@@ -886,14 +887,14 @@ def test_sense_all_107_card_dsl_summaries():
 
 
 def test_sense_all_102_p_items_ocr_roundtrip():
-    """All 102 Sense P-items resolve unambiguously via match_p_item_by_text by name and description_jp."""
+    """All 108 Sense P-items resolve unambiguously via match_p_item_by_text by name and description_jp."""
     by_id = {int(d["item_id"]): d for d in KNOWN_P_ITEM_DEFS}
     assert 9139 in by_id and 425 in by_id
-    assert len(SENSE_KNOWN_P_ITEM_DEFS) == 101
-    assert len(SENSE_DSL_P_ITEM_SPECS) == 101
+    assert len(SENSE_KNOWN_P_ITEM_DEFS) == 107
+    assert len(SENSE_DSL_P_ITEM_SPECS) == 107
 
     sense_102 = [by_id[9139], *SENSE_KNOWN_P_ITEM_DEFS]
-    assert len(sense_102) == 102
+    assert len(sense_102) == 108
 
     for item_def in sense_102:
         exp_id = int(item_def["item_id"])

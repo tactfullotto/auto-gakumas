@@ -547,6 +547,9 @@ IDOL_SIGNATURE_START_CARD: Dict[int, int] = {
     154: 870,
     158: 884,
     160: 910,
+    169: 937,
+    170: 939,
+    173: 947,
     # --- Logic P-Idols (47 remaining: 29 SSR + 6 SR + 12 R, excl. April Fools #132) ---
     3: 187,
     5: 191,
@@ -637,6 +640,10 @@ IDOL_SIGNATURE_START_CARD: Dict[int, int] = {
     161: 912,
     162: 916,
     168: 932,
+    171: 941,
+    172: 943,
+    174: 953,
+    175: 957,
 }
 
 IDOL_EXTRA_SIGNATURE_CARDS: Dict[int, List[int]] = {
@@ -719,6 +726,9 @@ IDOL_EXTRA_SIGNATURE_CARDS: Dict[int, List[int]] = {
     154: [870],
     158: [884],
     160: [910],
+    169: [937],
+    170: [939],
+    173: [947, 949],
     # --- Logic P-Idols (47 remaining: 29 SSR + 6 SR + 12 R, excl. April Fools #132) ---
     3: [187],
     5: [191],
@@ -767,6 +777,9 @@ IDOL_EXTRA_SIGNATURE_CARDS: Dict[int, List[int]] = {
     128: [766],
     153: [868],
     159: [888],
+    171: [941],
+    174: [953, 955],
+    175: [957, 959],
     # --- Anomaly P-Idols (41 total: 17 fullPower + 3 preservation + 21 strength) ---
     59: [447],
     60: [449],
@@ -809,6 +822,7 @@ IDOL_EXTRA_SIGNATURE_CARDS: Dict[int, List[int]] = {
     161: [912, 914],
     162: [916, 918],
     168: [932],
+    172: [943, 945],
 }
 
 

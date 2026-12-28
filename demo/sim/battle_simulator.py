@@ -46,6 +46,7 @@ EOT_DECREMENT_FIELDS = (
     "noMotivationTurns",
     "uneaseTurns",
     "lockStanceTurns",
+    "noFullPowerTurns",
     "noCardUseTurns",
 )
 DEBUFF_FIELDS_ORDER: Tuple[str, ...] = (
@@ -62,6 +63,7 @@ DEBUFF_FIELDS_ORDER: Tuple[str, ...] = (
     "uneaseTurns",
     "poorConditionTurns",
     "lockStanceTurns",
+    "noFullPowerTurns",
     "noCardUseTurns",
 )
 DEBUFF_FIELDS = frozenset(DEBUFF_FIELDS_ORDER)
@@ -2844,6 +2846,7 @@ class HeadlessBattleSimulator:
             "noMotivationTurns": 0,
             "uneaseTurns": 0,
             "lockStanceTurns": 0,
+            "noFullPowerTurns": 0,
             "noCardUseTurns": 0,
             "goodConditionTurns": config.initial_good_condition,
             "perfectConditionTurns": config.initial_perfect_condition,
@@ -2874,6 +2877,7 @@ class HeadlessBattleSimulator:
         self.timed_enthusiasm_buff: List[Tuple[float, int, bool]] = []
         self.perm_fp_charge_buff: float = 0.0
         self.timed_fp_charge_buff: List[Tuple[float, int, bool]] = []
+        self.timed_fp_charge_addition_buffs: List[Tuple[int, int, bool]] = []
         self.perm_fp_effect_buff: float = 0.0
         self.timed_fp_effect_buff: List[Tuple[float, int, bool]] = []
         self.perm_strength_effect_buff: float = 0.0
@@ -2891,6 +2895,7 @@ class HeadlessBattleSimulator:
         # Timed buffs store (amount, remaining_turns, fresh) matching BuffManager.js
         self.timed_gi_effect_buffs: List[Tuple[float, int, bool]] = []
         self.timed_gi_gain_buffs: List[Tuple[float, int, bool]] = []
+        self.timed_gi_addition_buffs: List[Tuple[int, int, bool]] = []
         self.timed_score_buffs: List[Tuple[float, int, bool]] = []
         self.timed_extra_gi_eot: List[Tuple[int, int, bool]] = []
         self.timed_conc_effect_buffs: List[Tuple[float, int, bool]] = []
@@ -3258,6 +3263,7 @@ class HeadlessBattleSimulator:
         entered_fp = False
         if (
             int(self.buffs.get("lockStanceTurns", 0) or 0) == 0
+            and int(self.buffs.get("noFullPowerTurns", 0) or 0) == 0
             and int(self.buffs.get("fullPowerCharge", 0) or 0) >= 10
         ):
             self._set_buff_value("fullPowerCharge", int(self.buffs.get("fullPowerCharge", 0) or 0) - 10)
@@ -3400,6 +3406,12 @@ class HeadlessBattleSimulator:
 
     def total_mot_addition_buff(self) -> int:
         return sum(int(v) for v, _, _ in self.timed_mot_addition_buffs)
+
+    def total_gi_addition_buff(self) -> int:
+        return sum(int(v) for v, _, _ in self.timed_gi_addition_buffs)
+
+    def total_fp_charge_addition_buff(self) -> int:
+        return sum(int(v) for v, _, _ in self.timed_fp_charge_addition_buffs)
 
     def total_mot_gain_buff(self) -> float:
         return sum(float(v) for v, _, _ in self.timed_mot_gain_buffs)
@@ -3596,7 +3608,10 @@ class HeadlessBattleSimulator:
     def _add_full_power_charge(self, val: float) -> None:
         if float(val) <= 0.0:
             return
-        gained = _safe_ceil(float(val) * (1.0 + max(0.0, self.total_fp_charge_buff())))
+        gained = _safe_ceil(
+            (float(val) + float(self.total_fp_charge_addition_buff()))
+            * (1.0 + max(0.0, self.total_fp_charge_buff()))
+        )
         if gained <= 0:
             return
         cur = int(self.buffs.get("fullPowerCharge", 0) or 0)
@@ -3617,6 +3632,8 @@ class HeadlessBattleSimulator:
         if self.stance == "fullPower" and raw_s != "none":
             return
         if raw_s != "none" and int(self.buffs.get("lockStanceTurns", 0) or 0) > 0:
+            return
+        if raw_s == "fullPower" and int(self.buffs.get("noFullPowerTurns", 0) or 0) > 0:
             return
         # Rule #2: leisure (のんびり) cannot be overwritten/downgraded by preservation/preservation2
         if self.stance == "leisure" and raw_s in ("preservation", "preservation2"):
@@ -3711,7 +3728,7 @@ class HeadlessBattleSimulator:
         # Top Full-Power / cumulativeFullPowerCharge / multi-hit direct Active finishers
         top_fp_bids = {
             838, 466, 406, 604, 797, 550, 779, 388, 372, 849, 434, 428,
-            414, 480, 877, 881, 905,
+            414, 480, 877, 881, 905, 942,
         }
         if c.base_id in top_fp_bids:
             tier = 70
@@ -3768,7 +3785,7 @@ class HeadlessBattleSimulator:
         if self.stance == "fullPower":
             top_fp_immediate_bids = {
                 838, 466, 406, 604, 797, 911, 550, 779, 438, 388, 372, 849, 434, 428,
-                414, 480, 877, 881, 905,
+                414, 480, 877, 881, 905, 942,
             }
             if is_zeroing:
                 tier = 100
@@ -5058,6 +5075,14 @@ class HeadlessBattleSimulator:
             for blk in (cfg_c.parsed_effects.get("actions") or []):
                 if (not blk.get("phase")) and blk.get("conditions") and not all(self._eval_condition(c, snap=snap) for c in blk["conditions"]):
                     return False
+        # Do not auto-dominate #940/#941 海底のゆりかご(+) before its delay:3 final-turns landing window (rem<=6)
+        if cfg_c.base_id == 940 and self.effective_turns_remaining() > 6:
+            return False
+        # Do not auto-dominate #950 皆さんを夢中に（輝） ahead of playable #948/#949 皆さんを夢中に(+) in hand
+        if cfg_c.base_id == 950 and any(
+            o.uid != inst.uid and o.cfg.base_id == 948 and self.can_play_card(o) for o in self.hand
+        ):
+            return False
         other_playable = [
             o for o in self.hand
             if o.uid != inst.uid and self.can_play_card(o)
@@ -5466,6 +5491,7 @@ class HeadlessBattleSimulator:
 
         self.timed_gi_effect_buffs = self._step_timed_buffs(self.timed_gi_effect_buffs)
         self.timed_gi_gain_buffs = self._step_timed_buffs(self.timed_gi_gain_buffs)
+        self.timed_gi_addition_buffs = self._step_timed_buffs(self.timed_gi_addition_buffs)
         self.timed_score_buffs = self._step_timed_buffs(self.timed_score_buffs)
         self.timed_extra_gi_eot = self._step_timed_buffs(self.timed_extra_gi_eot)
         self.timed_conc_effect_buffs = self._step_timed_buffs(self.timed_conc_effect_buffs)
@@ -5479,6 +5505,7 @@ class HeadlessBattleSimulator:
         self.timed_enthusiasm_bonus = self._step_timed_buffs(self.timed_enthusiasm_bonus)
         self.timed_enthusiasm_buff = self._step_timed_buffs(self.timed_enthusiasm_buff)
         self.timed_fp_charge_buff = self._step_timed_buffs(self.timed_fp_charge_buff)
+        self.timed_fp_charge_addition_buffs = self._step_timed_buffs(self.timed_fp_charge_addition_buffs)
         self.timed_fp_effect_buff = self._step_timed_buffs(self.timed_fp_effect_buff)
         self.timed_strength_effect_buff = self._step_timed_buffs(self.timed_strength_effect_buff)
         if self.enthusiasm_extension_turns > 0:
@@ -6643,7 +6670,7 @@ class HeadlessBattleSimulator:
         if base_amt <= 0:
             return
         gain_mult = 1.0 + max(0.0, self.total_gi_gain_buff())
-        gained = _safe_ceil(float(base_amt) * gain_mult)
+        gained = _safe_ceil((float(base_amt) + float(self.total_gi_addition_buff())) * gain_mult)
         cur = int(self.buffs.get("goodImpressionTurns", 0) or 0)
         new_val = cur + gained
         self._set_buff_value("goodImpressionTurns", new_val)
@@ -6659,7 +6686,7 @@ class HeadlessBattleSimulator:
         if base_amt <= 0:
             return
         gain_mult = 1.0 + max(0.0, self.total_gi_gain_buff())
-        gained = _safe_ceil(float(base_amt) * gain_mult)
+        gained = _safe_ceil((float(base_amt) + float(self.total_gi_addition_buff())) * gain_mult)
         cur = int(self.buffs.get("goodImpressionTurns", 0) or 0)
         new_val = cur + gained
         self._set_buff_value("goodImpressionTurns", new_val)
@@ -7127,6 +7154,10 @@ class HeadlessBattleSimulator:
                 b_val = float(args[0])
                 ttl = int(args[1]) if len(args) >= 2 else 999
                 self._merge_timed_buff(self.timed_gi_gain_buffs, b_val, ttl, is_fresh)
+            elif cname == "setGoodImpressionTurnsAdditionBuff":
+                b_val_i = _safe_ceil(float(args[0]))
+                ttl = int(args[1]) if len(args) >= 2 else 999
+                self._merge_timed_buff(self.timed_gi_addition_buffs, b_val_i, ttl, is_fresh)
             elif cname == "setGoodImpressionTurnsTimesBuff":
                 b_val_i = _safe_ceil(float(args[0]))
                 ttl = int(args[1]) if len(args) >= 2 else 999
@@ -7212,6 +7243,10 @@ class HeadlessBattleSimulator:
                     self.perm_fp_charge_buff += b_val_f
                 else:
                     self._merge_timed_buff(self.timed_fp_charge_buff, b_val_f, ttl, is_fresh)
+            elif cname == "setFullPowerChargeAdditionBuff":
+                b_val_i = _safe_ceil(float(args[0]))
+                ttl = int(args[1]) if len(args) >= 2 else 999
+                self._merge_timed_buff(self.timed_fp_charge_addition_buffs, b_val_i, ttl, is_fresh)
             elif cname == "setFullPowerEffectBuff":
                 b_val_f = float(args[0])
                 ttl = int(args[1]) if len(args) >= 2 else None
@@ -8216,6 +8251,7 @@ class HeadlessBattleSimulator:
         cloned.timed_enthusiasm_buff = list(self.timed_enthusiasm_buff)
         cloned.perm_fp_charge_buff = self.perm_fp_charge_buff
         cloned.timed_fp_charge_buff = list(self.timed_fp_charge_buff)
+        cloned.timed_fp_charge_addition_buffs = list(self.timed_fp_charge_addition_buffs)
         cloned.perm_fp_effect_buff = self.perm_fp_effect_buff
         cloned.timed_fp_effect_buff = list(self.timed_fp_effect_buff)
         cloned.perm_strength_effect_buff = self.perm_strength_effect_buff
@@ -8231,6 +8267,7 @@ class HeadlessBattleSimulator:
         cloned.perm_conc_gain_buff = self.perm_conc_gain_buff
         cloned.timed_gi_effect_buffs = list(self.timed_gi_effect_buffs)
         cloned.timed_gi_gain_buffs = list(self.timed_gi_gain_buffs)
+        cloned.timed_gi_addition_buffs = list(self.timed_gi_addition_buffs)
         cloned.timed_score_buffs = list(self.timed_score_buffs)
         cloned.timed_extra_gi_eot = list(self.timed_extra_gi_eot)
         cloned.timed_conc_effect_buffs = list(self.timed_conc_effect_buffs)

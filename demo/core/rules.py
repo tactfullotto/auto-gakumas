@@ -297,8 +297,19 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
             elif var_sc == "consumedGenki":
                 pct_sc = int(round(float(mult_sc) * 100))
                 summaries.append(f"按已消耗元气×{pct_sc}%得分")
+            elif var_sc == "cumulativeFullPowerCharge":
+                pct_sc = int(round(float(mult_sc) * 100))
+                summaries.append(f"按累计全力值×{pct_sc}%得分")
             else:
                 summaries.append(f"得分+{var_sc}x{mult_sc}")
+            continue
+        m_sc_cc = re.match(r"^score\+=countCards\[([^\]]+)\]\*(\d+)$", action)
+        if m_sc_cc:
+            pool_sc, mul_sc = m_sc_cc.group(1), m_sc_cc.group(2)
+            if "removed" in pool_sc:
+                summaries.append(f"除外区每张衍生卡得分+{mul_sc}")
+            else:
+                summaries.append(f"每张目标卡得分+{mul_sc}")
             continue
         m_var_sc = re.match(r"^score\+=([a-zA-Z]+)$", action)
         if m_var_sc:
@@ -485,6 +496,20 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
                 continue
 
             if hdr == "at:cardUsed":
+                m_bid_cu = re.match(
+                    r"^if:usedCardBaseId==(\d+)\s*\{\s*(.+?)\s*\}$",
+                    body,
+                )
+                if m_bid_cu:
+                    bid_cu = m_bid_cu.group(1)
+                    act_clauses_b = [
+                        cl for cl in _split_top_level_dsl_clauses(m_bid_cu.group(2))
+                        if not re.match(r"^(?:limit|ttl|delay|group)\s*:\s*\d+$", cl)
+                    ]
+                    m_lim_b = re.search(r"\blimit\s*:\s*(\d+)", m_bid_cu.group(2))
+                    lim_txt_b = f"(限{m_lim_b.group(1)}次)" if m_lim_b else ""
+                    summaries.append(f"打出卡#{bid_cu}→{_summarize_timed_inner_actions(act_clauses_b)}{lim_txt_b}")
+                    continue
                 m_che_cnt = re.match(
                     r"^if:cardHasEffect\(([a-zA-Z]+)\)\s*\{\s*effectCounter\+=1\s*;\s*if:effectCounter%(\d+)==\d+\s*\{\s*(.+?)\s*\}\s*\}$",
                     body,
@@ -875,6 +900,11 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
         if m:
             summaries.append(f"好调+{m.group(1)}回合")
             continue
+        m_gc_cc = re.match(r"^goodConditionTurns\+=countCards\[([^\]]+)\]$", action)
+        if m_gc_cc:
+            pool_gc = m_gc_cc.group(1)
+            summaries.append("除外区每张衍生卡好调+1" if "removed" in pool_gc else "每张目标卡好调+1")
+            continue
         m_gi_cc = re.match(r"^goodImpressionTurns\+=(\d+)\*countCards\[([^\]]+)\]$", action)
         if m_gi_cc:
             per_c, pool_c = m_gi_cc.group(1), m_gi_cc.group(2)
@@ -929,6 +959,14 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
         m_nat = re.match(r"^noActiveTurns\+=(\d+)$", action)
         if m_nat:
             summaries.append(f"禁主动卡+{m_nat.group(1)}回合")
+            continue
+        m_nfpt = re.match(r"^noFullPowerTurns\+=(\d+)$", action)
+        if m_nfpt:
+            summaries.append(f"全力变更不可+{m_nfpt.group(1)}回合")
+            continue
+        m_pct = re.match(r"^poorConditionTurns\+=(\d+)$", action)
+        if m_pct:
+            summaries.append(f"不调+{m_pct.group(1)}回合")
             continue
         m_sub_stat = re.match(
             r"^(perfectConditionTurns|goodConditionTurns|goodImpressionTurns|concentration|motivation)-=(\d+)$",
@@ -1023,6 +1061,21 @@ def summarize_dsl_actions(dsl_actions: str) -> str:
                 f"好调获得+{m_gcab.group(1)}({m_gcab.group(2)}T)"
                 if m_gcab.group(2)
                 else f"好调获得+{m_gcab.group(1)}"
+            )
+        elif re.search(r"setFullPowerChargeAdditionBuff\((\d+)(?:,(\d+))?\)", action):
+            m_fpa = re.search(r"setFullPowerChargeAdditionBuff\((\d+)(?:,(\d+))?\)", action)
+            summaries.append(
+                f"全力值获得+{m_fpa.group(1)}({m_fpa.group(2)}T)"
+                if m_fpa.group(2)
+                else f"全力值获得+{m_fpa.group(1)}"
+            )
+        elif re.search(r"setFullPowerChargeBuff\(([\d\.]+)(?:,(\d+))?\)", action):
+            m_fpb = re.search(r"setFullPowerChargeBuff\(([\d\.]+)(?:,(\d+))?\)", action)
+            pct_fpb = int(round(float(m_fpb.group(1)) * 100))
+            summaries.append(
+                f"全力值获得+{pct_fpb}%({m_fpb.group(2)}T)"
+                if m_fpb.group(2)
+                else f"全力值获得+{pct_fpb}%"
             )
         elif re.search(r"setConcentrationBuff\(([\d\.]+)(?:,(\d+))?\)", action):
             m_cb = re.search(r"setConcentrationBuff\(([\d\.]+)(?:,(\d+))?\)", action)
@@ -1276,6 +1329,14 @@ def format_card_conditions_zh(
         parts.append("触发机制(再演): 本卡打出进【除外】后，后续每次使用《燃え盛る青い炎(+)》自动免费再使用并再次将其置顶牌库(每T限1·共2次)")
     elif "useRandomCardFree[baseId(871)]" in eff_s or ("baseId(871)" in eff_s and "removed" in eff_s):
         parts.append("触发机制(再演): 本卡打出进【除外】后，最终回合开始自动免费再演(共3次)，每次依旧触发+1使用数与加好印象/干劲")
+    elif "useRandomCardFree[baseId(942)]" in eff_s or ("baseId(942)" in eff_s and "removed" in eff_s):
+        parts.append("触发机制(再演): 本卡打出进【除外】后，后续全力回合开始时自动免费再演(共2次)，且全力回数≥2使用后自身打分回数+1(共2次)")
+    elif "useRandomCardFree[baseId(946)]" in eff_s or ("baseId(946)" in eff_s and "removed" in eff_s):
+        parts.append("触发机制(再演): 本卡打出进【除外】后，剩余≤3回合开始时自动免费再演(每T限1·共3次)")
+    elif "useRandomCardFree[baseId(952)]" in eff_s or ("baseId(952)" in eff_s and "removed" in eff_s):
+        parts.append("触发机制(再演): 本卡打出进【除外】后，每2回合若当前干劲≥12自动免费再演(共2次)")
+    elif "useRandomCardFree[baseId(956)]" in eff_s or ("baseId(956)" in eff_s and "removed" in eff_s):
+        parts.append("触发机制(再演): 本卡打出进【除外】后，直接效果增加好印象且好印象≥10时自动免费再演(每T限1·共5次)")
     elif "movedCardBaseId==821" in eff_s or "cardMovedToHand" in eff_s and "821" in eff_s:
         parts.append("移动时效果: 本卡进入手牌时直接干劲+3(可直接计数并吃干劲追加+1加成)")
     elif "at:endOfTurn" in act_s and "turnsRemaining==1" in act_s and "genki*1.5" in act_s:

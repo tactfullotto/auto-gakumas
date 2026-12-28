@@ -20,26 +20,40 @@ def test_get_cards_for_plan_counts_and_exclusion_of_hidden():
         logic_cards = db.get_cards_for_plan("logic")
         anomaly_cards = db.get_cards_for_plan("anomaly")
 
-        assert len(sense_cards) == 366
-        assert len(logic_cards) == 380
-        assert len(anomaly_cards) == 319
+        assert len(sense_cards) == 376
+        assert len(logic_cards) == 388
+        assert len(anomaly_cards) == 321
 
-        # Confirm previously hidden cards (IDs 923, 925) are now un-hidden and newly synced IDs 927..935 exist
+        # Confirm previously hidden cards & newly synced IDs 927..959 (visible) exist while hidden placeholders stay excluded
         sense_ids = {c["id"] for c in sense_cards}
         assert 923 in sense_ids
         assert 925 in sense_ids
-        for cid in (923, 924, 925, 926, 927, 928, 929, 930, 933, 934):
+        for cid in (923, 924, 925, 926, 927, 928, 929, 930, 933, 934, 936, 937, 938, 939, 946, 947, 948, 949, 950):
             assert cid in sense_ids
             c_row = db.get_card_by_id(cid)
             assert c_row is not None and c_row["hidden"] == 0 and c_row["dsl_actions"]
             assert c_row["icon_path"] and c_row["details_path"]
+        # #951 皆さんを夢中に（輝）+ (in-battle upgraded form of #950: +8 per removed #950 instead of +4)
+        assert 951 in sense_ids
+        c951 = db.get_card_by_id(951)
+        assert c951 is not None and c951["hidden"] == 0 and c951["limit_count"] == 1
+        assert c951["dsl_cost"] == "concentration-=1"
+        assert "countCards[baseId(950) & removed]*8" in (c951["dsl_actions"] or "")
+        # Upstream fix synced on #933/#934 (setConcentrationEffectBuff instead of setConcentrationBuff)
+        assert "setConcentrationEffectBuff(0.1,2)" in (db.get_card_by_id(934)["dsl_actions"] or "")
+
+        logic_ids = {c["id"] for c in logic_cards}
+        for cid in (940, 941, 952, 953, 954, 955, 957, 959):
+            assert cid in logic_ids
+        assert 956 not in logic_ids and 958 not in logic_ids
 
         anomaly_ids = {c["id"] for c in anomaly_cards}
-        for cid in (931, 932, 935):
+        for cid in (931, 932, 935, 943, 945):
             assert cid in anomaly_ids
+        assert 942 not in anomaly_ids and 944 not in anomaly_ids
 
         all_p_idols = db.get_p_idols()
-        assert len(all_p_idols) == 168
+        assert len(all_p_idols) == 175
 
         # Spot check card structure
         first_card = sense_cards[0]

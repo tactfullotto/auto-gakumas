@@ -135,6 +135,7 @@ _CORE_KEEP_CARD_IDS = frozenset({
     524, 525, 536, 537, 562, 563, 566, 567, 574, 575, 580, 581,
     610, 611, 622, 623, 640, 641,
     811, 812, 813, 814, 825, 826, 830, 837, 843, 844, 859, 860, 865, 866, 869, 870, 883, 884, 909, 910,
+    936, 937, 938, 939, 946, 947, 948, 949, 950, 951,
     # Logic signature cards (SSR/SR/R + Legend #831/#832/#833 + #126 extra #757/#758, excluding April Fools #132)
     186, 187, 190, 191, 192, 193, 196, 197,
     204, 205, 208, 209, 210, 211, 214, 215, 222, 223, 226, 227, 228, 229, 232, 233, 264, 265, 268, 269, 270, 271, 280, 281, 286, 287,
@@ -142,13 +143,14 @@ _CORE_KEEP_CARD_IDS = frozenset({
     458, 459, 472, 473, 482, 483, 484, 485, 490, 491,
     506, 507, 532, 533, 534, 535, 564, 565, 568, 569, 570, 571, 572, 573, 578, 579,
     600, 601, 602, 603, 606, 607, 630, 631,
-    757, 758, 765, 766, 831, 832, 833, 867, 868, 887, 888,
-    # Anomaly signature cards (all 93 across 41 P-idols, incl. Legends #829/#834/#836/#838/#935)
+    757, 758, 765, 766, 831, 832, 833, 867, 868, 887, 888, 940, 941, 952, 953, 954, 955, 956, 957, 958, 959,
+    # Anomaly signature cards (all 97 across 42 P-idols, incl. Legends #829/#834/#836/#838/#935)
     446, 447, 448, 449, 450, 451, 466, 467, 476, 477, 480, 481, 486, 487, 492, 493, 494, 495,
     504, 505, 510, 511, 514, 515, 522, 523, 526, 527, 538, 539, 540, 541, 542, 543, 544, 545,
     560, 561, 576, 577, 582, 583, 604, 605, 612, 613, 628, 629, 634, 635, 638, 639,
     735, 736, 767, 768, 793, 794, 797, 798, 803, 804, 827, 828, 829, 834, 836, 838, 839, 840,
     847, 848, 849, 850, 851, 852, 857, 858, 877, 878, 881, 882, 911, 912, 913, 914, 915, 916, 917, 918, 931, 932, 935,
+    942, 943, 944, 945,
     # Core Anomaly Full-Power & Engine Legends/SSRs/SRs
     721, 727, 787, 788,
     388, 389, 414, 415, 424, 425, 428, 429, 434, 435, 438, 439, 440, 441, 444, 445,
@@ -164,21 +166,21 @@ _CORE_KEEP_BASE_IDS = frozenset({
     182, 184, 188, 194, 198, 200, 202, 206, 212, 216, 218, 220, 224, 230, 234, 278, 284,
     308, 312, 316, 326, 328, 330, 332, 342, 346, 350, 358, 362,
     460, 468, 470, 478, 488, 524, 536, 562, 566, 574, 580, 610, 622, 640,
-    811, 813, 825, 830, 837, 843, 859, 865, 869, 883, 909,
+    811, 813, 825, 830, 837, 843, 859, 865, 869, 883, 909, 936, 938, 946, 948, 950,
     # Logic signature base IDs (SSR/SR/R + Legend #831/#832 + #126 extra #757, excluding April Fools #132)
     186, 190, 192, 196, 204, 208, 210, 214, 222, 226, 228, 232, 264, 268, 270, 280, 286,
     314, 320, 322, 324, 334, 336, 344, 348, 354, 356,
     458, 472, 482, 484, 490, 506, 532, 534, 564, 568, 570, 572, 578, 600, 602, 606, 630,
-    757, 765, 831, 832, 867, 887,
+    757, 765, 831, 832, 867, 887, 940, 952, 954, 956, 958,
     # Anomaly signature & Full-Power core base IDs
     446, 448, 450, 466, 476, 480, 486, 492, 494, 504, 510, 514, 522, 526, 538, 540, 542, 544,
     560, 576, 582, 604, 612, 628, 634, 638, 735, 767, 793, 797, 803, 827, 829, 834, 836, 838, 839,
-    847, 849, 851, 857, 877, 881, 911, 913, 915, 917, 931, 935,
+    847, 849, 851, 857, 877, 881, 911, 913, 915, 917, 931, 935, 942, 944,
     721, 727, 787, 788,
     388, 414, 424, 428, 434, 438, 440, 444, 546, 550, 552, 590, 594, 702, 716, 718, 753, 779, 841, 879, 905,
 })
 _ELITE_LOGIC_ACTIVE_BASE_IDS = frozenset({
-    729, 921, 809, 845, 873, 741, 777, 304, 781, 584, 743, 771,
+    729, 921, 809, 845, 873, 741, 777, 304, 781, 584, 743, 771, 940, 958,
 })
 _FORBIDDEN_BASE_IDS_BY_P_IDOL: Dict[int, frozenset] = {
     # [ガラクタロード] 秦谷 美鈴 (logic / GI): #152/#153 届いて！ (clears shield) and #426/#427 キセキの魔法 (HP cost & 眠気 synergy)
@@ -188,11 +190,15 @@ _FORBIDDEN_NAME_TOKENS_BY_P_IDOL: Dict[int, Tuple[str, ...]] = {
     163: ("届いて", "キセキの魔法"),
 }
 _BANNED_DRINK_IDS = frozenset({19})  # #19 初星スペシャル青汁 (random SSR generation banned)
-_FORBID_REMOVE_LIMIT_CUSTOMIZE_BASE_IDS = frozenset({604, 915, 917})
+_FORBID_REMOVE_LIMIT_CUSTOMIZE_BASE_IDS = frozenset({604, 915, 917, 942, 946, 952, 956})
 _FORBID_REMOVE_LIMIT_CUSTOMIZE_NAMES: Tuple[str, ...] = (
     "でこれーとまじっく",
     "なにかを続ける尊さ",
     "わずかずつの歩み",
+    "未来に向かうために",
+    "叶えた夢は、いまも",
+    "夢みたいな現実",
+    "ぜんぶを掴み取って",
 )
 _BATTLE_SELECT_CONFIRM_NAMES: Tuple[str, ...] = ("移動する", "使用する", "決定", "選択する")
 _BATTLE_SELECT_TARGETS: Tuple[str, ...] = ("hand", "held", "use_selected", "buff_selected")
@@ -2110,7 +2116,7 @@ class LocalHybridDecisionAgent:
                 use_score = 25_000
             elif base_id == 838 or "勇気を届ける一番星" in text_all:
                 use_score = 23_500
-            elif base_id in (779, 466, 877, 480, 604, 550):
+            elif base_id in (779, 466, 877, 480, 604, 550, 942):
                 use_score = 22_000
             elif base_id in (797, 881, 428, 406, 911, 849, 434):
                 use_score = 20_500
@@ -2181,7 +2187,7 @@ class LocalHybridDecisionAgent:
             if direct_score_hits <= 0:
                 return -6_000
             has_stamina_cost = "stamina-=" in row_cost_l
-            if base_id in (787, 779, 466, 838, 877):
+            if base_id in (787, 779, 466, 838, 877, 942):
                 buff_score = 17_000 if has_stamina_cost else 24_000
             elif base_id in (428, 550, 905, 406, 480, 881):
                 buff_score = 16_000 if has_stamina_cost else 22_000
@@ -2300,8 +2306,8 @@ class LocalHybridDecisionAgent:
             in_full_power = cur_stance == "fullPower"
             if base_id == 787 or "グランドフィナーレ" in text_all:
                 return 24_000
-            if base_id in (838, 466, 406, 604, 797, 550, 779, 388, 849, 434, 428, 480, 877, 881):
-                return 21_500 if base_id in (838, 779, 550, 604, 466, 480, 877, 881) else 19_000
+            if base_id in (838, 466, 406, 604, 797, 550, 779, 388, 849, 434, 428, 480, 877, 881, 942):
+                return 21_500 if base_id in (838, 779, 550, 604, 466, 480, 877, 881, 942) else 19_000
             if base_id == 522 or "放課後おしゃべり" in text_all:
                 # Next-turn delayed hit: keep ranked strictly below immediate 全力-turn finishers
                 return 15_500
@@ -2813,6 +2819,8 @@ class LocalHybridDecisionAgent:
 
             # #753/#754 本領発揮(+): `holdSelectedUpto(2)` + `target:held { g.scoreTimes+=1; g.cost-=6/-2 }`.
             # Cards ALREADY in 保留 before playing #753/#754 still receive the buff when we skip (✕ キャンセル) or pick fewer!
+            # IMPORTANT: Restrict 753-specific skip/scorer-only filtering strictly to `_last_battle_played_base_id == 753`
+            # so non-#753 `holdSelectedUpto(2)` modals (e.g. #172 P-item #533 Turn 1 EOT) can still hold setup cards cleanly.
             skip_hold_act = next(
                 (
                     a for a in legal_actions
@@ -2822,7 +2830,7 @@ class LocalHybridDecisionAgent:
             )
             is_753_upto_hold = bool(
                 m_target == "held"
-                and (self._last_battle_played_base_id == 753 or skip_hold_act is not None)
+                and self._last_battle_played_base_id == 753
             )
 
             def _is_worthy_753_card(cid_opt: Optional[int], ttl_opt: str, dsc_opt: str, sc_val: int) -> bool:
@@ -2992,12 +3000,17 @@ class LocalHybridDecisionAgent:
                     reverse=True,
                 )
                 if not valid_ranked_m and self._reward_seen_slots:
-                    valid_ranked_m = sorted(
-                        [(s, v) for s, v in self._reward_seen_slots.items() if v[0] > -50_000],
-                        key=lambda kv: kv[1][0],
-                        reverse=True,
-                    )[:1] or sorted(list(self._reward_seen_slots.items()), key=lambda kv: kv[1][0], reverse=True)[:1]
-                target_order_m = [s for s, _ in valid_ranked_m[:m_max_sel]]
+                    if m_target == "held" and skip_hold_act is not None:
+                        target_order_m = []
+                    else:
+                        valid_ranked_m = sorted(
+                            [(s, v) for s, v in self._reward_seen_slots.items() if v[0] > -50_000],
+                            key=lambda kv: kv[1][0],
+                            reverse=True,
+                        )[:1] or sorted(list(self._reward_seen_slots.items()), key=lambda kv: kv[1][0], reverse=True)[:1]
+                        target_order_m = [s for s, _ in valid_ranked_m[:m_max_sel]]
+                else:
+                    target_order_m = [s for s, _ in valid_ranked_m[:m_max_sel]]
 
             def _is_787_m(slot_k: int) -> bool:
                 _sc, _cid, _ttl = self._reward_seen_slots.get(slot_k, (0, None, ""))

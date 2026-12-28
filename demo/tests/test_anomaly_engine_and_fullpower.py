@@ -448,13 +448,13 @@ def test_leisure_to_fullpower_growth_lock_stance_self_growth_isolation_and_stanc
 
 
 def test_all_81_anomaly_pitems_21_non_pidol_and_ocr_matching():
-    """All 81 Anomaly pIdol P-items & 21 Anomaly non-pIdol stage items parse, register, and match via OCR."""
-    assert len(ANOMALY_DSL_P_ITEM_SPECS) == 81
-    assert len(ANOMALY_KNOWN_P_ITEM_DEFS) == 81
-    assert len(ANOMALY_DEFAULT_P_ITEM_BY_PID) == 41
-    assert len(ANOMALY_IDOL_GUIDE_REGISTRY) == 40  # 41 minus April Fools #133
+    """All 82 Anomaly pIdol P-items & Anomaly non-pIdol stage items parse, register, and match via OCR."""
+    assert len(ANOMALY_DSL_P_ITEM_SPECS) == 82
+    assert len(ANOMALY_KNOWN_P_ITEM_DEFS) == 82
+    assert len(ANOMALY_DEFAULT_P_ITEM_BY_PID) == 42
+    assert len(ANOMALY_IDOL_GUIDE_REGISTRY) == 41  # 42 minus April Fools #133
     assert 133 not in P_IDOL_GUIDE_REGISTRY
-    assert len(ANOMALY_SIGNATURE_CARD_TO_P_IDOL) == 93
+    assert len(ANOMALY_SIGNATURE_CARD_TO_P_IDOL) == 97
 
     # Every Anomaly pIdol P-item compiles with 0 errors and exists in _KNOWN_STAGE_P_ITEMS
     for sp in ANOMALY_DSL_P_ITEM_SPECS:
@@ -504,7 +504,7 @@ def test_anomaly_clone_deep_parity_and_all_41_pidols_episodes():
         ]
     finally:
         conn.close()
-    assert len(anom_pids) == 41
+    assert len(anom_pids) == 42
 
     with GakumasDB("gakumas_library.db") as db:
         # 1) Deep clone parity check mid-battle with held_pile, enthusiasm, stance, timed buffs
