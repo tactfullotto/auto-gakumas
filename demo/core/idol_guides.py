@@ -1930,6 +1930,48 @@ def get_default_idol_stats(
     prim, sec, tert = get_idol_stat_order(p_idol_id, db=db)
     return {prim: int(high), sec: int(mid), tert: int(low)}
 
+
+def derive_stat_order_from_stats(
+    idol_stats: Optional[Dict[str, Any]],
+    p_idol_id: Optional[int] = None,
+    *,
+    db: Optional[Any] = None,
+) -> Tuple[str, str, str]:
+    """Derive `(primary, secondary, tertiary)` stat priority (high -> low) from manual `idol_stats`.
+
+    Breaks ties (or falls back when empty/all-equal) using `get_idol_stat_order(p_idol_id, db=db)`.
+    """
+    default_order = get_idol_stat_order(p_idol_id, db=db)
+    if not isinstance(idol_stats, dict) or not idol_stats:
+        return default_order
+    vals: Dict[str, int] = {}
+    for k in ("vocal", "dance", "visual"):
+        try:
+            vals[k] = max(0, int(idol_stats.get(k) or 0))
+        except (TypeError, ValueError):
+            vals[k] = 0
+    if max(vals.values()) <= 0 or len(set(vals.values())) <= 1:
+        return default_order
+    tie_rank = {k: (3 - idx) for idx, k in enumerate(default_order)}
+    ordered = sorted(
+        ("vocal", "dance", "visual"),
+        key=lambda k: (vals[k], tie_rank[k]),
+        reverse=True,
+    )
+    return (ordered[0], ordered[1], ordered[2])
+
+
+def is_custom_stat_order(
+    idol_stats: Optional[Dict[str, Any]],
+    p_idol_id: Optional[int] = None,
+    *,
+    db: Optional[Any] = None,
+) -> bool:
+    """Return True if manual `idol_stats` define a priority order different from the P-Idol's default."""
+    return derive_stat_order_from_stats(
+        idol_stats, p_idol_id=p_idol_id, db=db
+    ) != get_idol_stat_order(p_idol_id, db=db)
+
 # Maps signature / P-Idol-specific card IDs to their P-Idol ID for auto-detection.
 _SIGNATURE_CARD_TO_P_IDOL: Dict[int, int] = {
     272: 31,

@@ -33,6 +33,7 @@ from demo.core.hif_catalog import (
 )
 from demo.core.idol_guides import (
     P_IDOL_GUIDE_REGISTRY,
+    derive_stat_order_from_stats,
     get_default_idol_stats,
     get_idol_stat_order,
     get_p_idol_guide,
@@ -1020,9 +1021,16 @@ class HifWorkbenchSession:
                     if norm_c:
                         cleaned_custs[cid_i] = norm_c
                 self.card_customizations = cleaned_custs
+            eff_order = derive_stat_order_from_stats(
+                self.idol_stats, p_idol_id=self.selected_p_idol_id, db=self.db
+            )
+            dflt_order = get_idol_stat_order(self.selected_p_idol_id, db=self.db)
+            ord_lbl = {"vocal": "Vo", "dance": "Da", "visual": "Vi"}
+            ord_str = ">".join(ord_lbl[k] for k in eff_order)
+            ord_note = f", 属性优先级 {ord_str}(自定义覆盖)" if eff_order != dflt_order else ""
             self.add_log(
                 "info",
-                f"已保存技能卡/道具录入 (卡组 {len(self.deck_ids)} 张, P道具 {len(self.p_items)} 件, 自定义强化 {len(self.card_customizations)} 张)",
+                f"已保存技能卡/道具录入 (卡组 {len(self.deck_ids)} 张, P道具 {len(self.p_items)} 件, 自定义强化 {len(self.card_customizations)} 张{ord_note})",
             )
             self._persist_autosave_locked()
         self._broadcast("hif_state", {"ts": time.time()})
@@ -1147,6 +1155,8 @@ class HifWorkbenchSession:
             p_row = self.db.get_p_idol_by_id(pid) if pid else None
             rec_eff = str(p_row["recommended_effect"]) if (p_row and p_row.get("recommended_effect")) else None
             card_entries = [self._enrich_card_summary(cid) for cid in self.deck_ids]
+            eff_order_lib = derive_stat_order_from_stats(self.idol_stats, p_idol_id=pid, db=self.db)
+            dflt_order_lib = get_idol_stat_order(pid, db=self.db)
             return {
                 "p_idol_id": pid,
                 "plan": self.selected_plan,
@@ -1154,6 +1164,8 @@ class HifWorkbenchSession:
                 "recommended_effect": rec_eff,
                 "initial_loadout_captured": self.loadout_mode == "manual",
                 "idol_stats": dict(self.idol_stats),
+                "effective_stat_order": list(eff_order_lib),
+                "is_custom_stat_order": bool(eff_order_lib != dflt_order_lib),
                 "deck_count": len(self.deck_ids),
                 "deck_ids": list(self.deck_ids),
                 "cards": card_entries,
@@ -1524,12 +1536,20 @@ class HifWorkbenchSession:
                 if ctrl_mode == "mumu_ipc"
                 else f"adb({cfg['adb_host']}:{cfg['adb_port']})"
             )
+            eff_ord_run = derive_stat_order_from_stats(self.idol_stats, p_idol_id=p_idol_id, db=self.db)
+            dflt_ord_run = get_idol_stat_order(p_idol_id, db=self.db)
+            ord_lbl_run = {"vocal": "Vo", "dance": "Da", "visual": "Vi"}
+            ord_tag_run = (
+                f" [自定义主练 {'>'.join(ord_lbl_run[k] for k in eff_ord_run)}]"
+                if eff_ord_run != dflt_ord_run
+                else ""
+            )
             self.add_log(
                 "info",
                 f"启动 H.I.F 自动化: plan={plan}, p_idol={p_idol_id}, mode={loadout_mode}, "
                 f"input={ctrl_summary} | 回忆钩子 {len(self.card_memory_hooks)} 条, "
                 f"开局词条 {len(self.memory_passives)} 条, "
-                f"单卡强化 {len(self.card_customizations)} 张, 三维 Vo={self.idol_stats.get('vocal')}/Da={self.idol_stats.get('dance')}/Vi={self.idol_stats.get('visual')} | "
+                f"单卡强化 {len(self.card_customizations)} 张, 三维 Vo={self.idol_stats.get('vocal')}/Da={self.idol_stats.get('dance')}/Vi={self.idol_stats.get('visual')}{ord_tag_run} | "
                 f"日志: {Path(cfg['csv_out']).name}",
             )
 
@@ -1726,6 +1746,10 @@ class HifWorkbenchSession:
                         it_copy["plan"] = str(km["plan"]).strip().lower()
                 p_items_out.append(it_copy)
 
+            dflt_stat_ord = get_idol_stat_order(self.selected_p_idol_id, db=self.db)
+            eff_stat_ord = derive_stat_order_from_stats(
+                self.idol_stats, p_idol_id=self.selected_p_idol_id, db=self.db
+            )
             return {
                 "selected_plan": self.selected_plan,
                 "selected_p_idol_id": self.selected_p_idol_id,
@@ -1734,6 +1758,9 @@ class HifWorkbenchSession:
                 "run_config": dict(self.run_config),
                 "ppo_engine": self.get_ppo_engine_status(),
                 "idol_stats": dict(self.idol_stats),
+                "default_stat_order": list(dflt_stat_ord),
+                "effective_stat_order": list(eff_stat_ord),
+                "is_custom_stat_order": bool(eff_stat_ord != dflt_stat_ord),
                 "deck_ids": list(self.deck_ids),
                 "deck_cards": deck_entries,
                 "p_items": p_items_out,

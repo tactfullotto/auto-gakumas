@@ -1908,13 +1908,37 @@ class LiveScreenRecognizer:
                     )
                 )
             )
-        has_pink_event_pill = False
+        has_selected_event_pill = False
         if (not is_shop_like) and (not is_produce_home) and h >= 300 and w >= 200:
-            for _yf1, _yf2 in ((0.608, 0.662), (0.672, 0.726), (0.736, 0.790)):
+            _ev_slots = ((0.608, 0.662), (0.672, 0.726), (0.736, 0.790))
+            _ev_pink = False
+            _ev_color_sel = False
+            _ev_other_pill_cnt = 0
+            for _yf1, _yf2 in _ev_slots:
                 _pp = frame[int(h * (_yf1 + 0.010)) : int(h * (_yf2 - 0.010)), int(w * 0.45) : int(w * 0.85)]
                 if self._is_pink_pill_patch(_pp):
-                    has_pink_event_pill = True
+                    _ev_pink = True
                     break
+                if self._is_blue_pill_patch(_pp) or self._is_yellow_pill_patch(_pp):
+                    _ev_color_sel = True
+                    continue
+                _mid_p = frame[int(h * (_yf1 + 0.012)) : int(h * (_yf2 - 0.012)), int(w * 0.20) : int(w * 0.78)]
+                if _mid_p.size > 0:
+                    _m_all = float(_mid_p.mean())
+                    _s_all = float(_mid_p.std())
+                    _m_r = float(_mid_p[:, :, 0].mean())
+                    _m_b = float(_mid_p[:, :, 2].mean())
+                    _is_lav = 140.0 <= _m_all <= 235.0 and _m_b >= 150.0 and (_m_b - _m_r) >= 10.0 and _s_all <= 48.0
+                    _l_bg = frame[int(h * (_yf1 + 0.010)) : int(h * (_yf2 - 0.010)), int(w * 0.015) : int(w * 0.055)]
+                    _is_light = (
+                        140.0 <= _m_all <= 255.0
+                        and _s_all <= 52.0
+                        and _l_bg.size > 0
+                        and float(_l_bg.mean()) <= (_m_all - 15.0)
+                    )
+                    if _is_lav or _is_light:
+                        _ev_other_pill_cnt += 1
+            has_selected_event_pill = _ev_pink or (_ev_color_sel and _ev_other_pill_cnt >= 1)
         is_shop_hdr_ctx = ("インターバル" in hdr_label) or ("相談" in hdr_label)
         is_event_tooltip_hud = (
             (
@@ -1934,7 +1958,7 @@ class LiveScreenRecognizer:
                 or "トラブルカード以外のスキルカードを選択" in norm_joined
                 or "のスキルカードにセレクトチェンジ" in norm_joined
                 or "自信の方はどうですか" in norm_joined
-                or has_pink_event_pill
+                or has_selected_event_pill
             )
             and (not has_orange_reward_confirm)
             and not any(
@@ -2059,7 +2083,7 @@ class LiveScreenRecognizer:
         # 5b. Post-purchase shop obtain celebration popup (dimmed overlay over 相談/インターバル where
         # dimmed shop controls fail OCR so `is_shop_like` is False). Must be caught BEFORE
         # `produce_event` so runner NEVER double-taps drink effect text (~y=1090 -> カスタマイズ)!
-        if (not self._in_battle_scene) and (not has_pink_event_pill) and (not ("授業" in hdr_label or "おでかけ" in hdr_label)):
+        if (not self._in_battle_scene) and (not has_selected_event_pill) and (not ("授業" in hdr_label or "おでかけ" in hdr_label)):
             obtain_popup_obs = self._detect_shop_obtain_celebration(
                 frame,
                 lines,
@@ -2785,8 +2809,8 @@ class LiveScreenRecognizer:
                     })
                 _collect_pills(masked_lines, min_x_frac=0.14)
 
-        # Detect dimmed unselected lavender/white choice pills on 授業/event screens when one pill is highlighted pink
-        # OR when full-frame OCR misses an unselected bright-white pill (e.g., Option #1 on initial 授業 frames).
+        # Detect dimmed unselected lavender/white choice pills on 授業/event screens when one pill is highlighted
+        # (Vo pink / Da blue / Vi golden-yellow) OR when full-frame OCR misses an unselected bright-white pill.
         if h >= 400 and w >= 300:
             std_slots = ((0.608, 0.662), (0.672, 0.726), (0.736, 0.790))
             slot_gap_bands = (
@@ -2794,32 +2818,30 @@ class LiveScreenRecognizer:
                 ((0.663, 0.671), (0.727, 0.735)),
                 ((0.727, 0.735),),
             )
-            slot_meta: List[Tuple[int, float, float, bool]] = []
+            raw_slots: List[Dict[str, Any]] = []
             for s_idx, (yf1, yf2) in enumerate(std_slots):
                 mid = frame[int(h * (yf1 + 0.012)) : int(h * (yf2 - 0.012)), int(w * 0.20) : int(w * 0.78)]
                 if mid.size == 0:
                     continue
                 is_pink = self._is_pink_pill_patch(mid)
+                is_blue = (not is_pink) and self._is_blue_pill_patch(mid)
+                is_yellow = (not is_pink) and (not is_blue) and self._is_yellow_pill_patch(mid)
+                is_sel_pill = is_pink or is_blue or is_yellow
                 mean_r = float(mid[:, :, 0].mean())
                 mean_g = float(mid[:, :, 1].mean())
                 mean_b = float(mid[:, :, 2].mean())
                 mean_all = float(mid.mean())
                 std_all = float(mid.std())
                 is_lavender_pill = (
-                    (not is_pink)
+                    (not is_sel_pill)
                     and 140.0 <= mean_all <= 235.0
                     and mean_b >= 150.0
                     and (mean_b - mean_r) >= 10.0
                     and std_all <= 48.0
                 )
                 is_white_bordered_pill = False
-                if (
-                    (not is_pink)
-                    and (not is_lavender_pill)
-                    and mean_all >= 225.0
-                    and min(mean_r, mean_g, mean_b) >= 210.0
-                    and std_all <= 52.0
-                ):
+                is_dimmed_neutral_pill = False
+                if (not is_sel_pill) and (not is_lavender_pill) and std_all <= 52.0 and mean_all >= 140.0:
                     left_bg = frame[
                         int(h * (yf1 + 0.010)) : int(h * (yf2 - 0.010)),
                         int(w * 0.015) : int(w * 0.055),
@@ -2830,18 +2852,48 @@ class LiveScreenRecognizer:
                         if gp.size > 0:
                             gap_means.append(float(gp.mean()))
                     if (
-                        left_bg.size > 0
+                        mean_all >= 225.0
+                        and min(mean_r, mean_g, mean_b) >= 210.0
+                        and left_bg.size > 0
                         and gap_means
                         and float(left_bg.mean()) <= (mean_all - 18.0)
                         and min(gap_means) <= (mean_all - 18.0)
                     ):
                         is_white_bordered_pill = True
-                if is_pink or is_lavender_pill or is_white_bordered_pill:
-                    slot_meta.append((s_idx, yf1, yf2, is_pink))
-            has_any_pink = any(sm[3] for sm in slot_meta)
-            if has_any_pink or (len(slot_meta) >= 2 and len(pills) < len(slot_meta)):
+                    elif (
+                        140.0 <= mean_all <= 235.0
+                        and std_all <= 48.0
+                        and (
+                            (left_bg.size > 0 and float(left_bg.mean()) <= (mean_all - 15.0))
+                            or (bool(gap_means) and min(gap_means) <= (mean_all - 15.0))
+                        )
+                    ):
+                        is_dimmed_neutral_pill = True
+                raw_slots.append({
+                    "s_idx": s_idx,
+                    "yf1": yf1,
+                    "yf2": yf2,
+                    "is_pink": is_pink,
+                    "is_sel": is_sel_pill,
+                    "is_lavender": is_lavender_pill,
+                    "is_white_bordered": is_white_bordered_pill,
+                    "is_dimmed_neutral": is_dimmed_neutral_pill,
+                })
+            has_any_pink = any(rs["is_pink"] for rs in raw_slots)
+            has_any_selected = any(rs["is_sel"] for rs in raw_slots)
+            slot_meta: List[Tuple[int, float, float, bool]] = []
+            for rs in raw_slots:
+                if (
+                    rs["is_sel"]
+                    or rs["is_lavender"]
+                    or rs["is_white_bordered"]
+                    or (has_any_selected and rs["is_dimmed_neutral"])
+                ):
+                    slot_meta.append((rs["s_idx"], rs["yf1"], rs["yf2"], bool(rs["is_sel"])))
+            valid_selected_stack = has_any_pink or (has_any_selected and len(slot_meta) >= 2)
+            if valid_selected_stack or (len(slot_meta) >= 2 and len(pills) < len(slot_meta)):
                 from PIL import ImageOps
-                for s_idx, yf1, yf2, is_pink in slot_meta:
+                for s_idx, yf1, yf2, is_sel_pill in slot_meta:
                     sy1, sy2 = int(h * yf1), int(h * yf2)
                     scy = (sy1 + sy2) // 2
                     matched_existing = next(
@@ -2849,11 +2901,11 @@ class LiveScreenRecognizer:
                         None,
                     )
                     if matched_existing is not None:
-                        matched_existing["is_selected"] = bool(is_pink)
+                        matched_existing["is_selected"] = bool(is_sel_pill)
                         matched_existing["option_index"] = s_idx
                         continue
                     pill_txt = ""
-                    if is_pink:
+                    if is_sel_pill:
                         pill_txt = self._ocr_crop_upscaled(
                             frame, (int(w * 0.14), sy1, int(w * 0.80), sy2), scale=2, mode="white_on_dark", pad=8
                         ).strip()
@@ -2865,8 +2917,16 @@ class LiveScreenRecognizer:
                         if len(pill_txt_clean) < 2 or any(ig in pill_txt_clean for ig in ignore_tokens):
                             txt_roi = frame[int(h * (yf1 + 0.006)) : int(h * (yf2 - 0.006)), int(w * 0.14) : int(w * 0.75)]
                             if txt_roi.size > 0:
-                                rg_diff = txt_roi[:, :, 0].astype(np.int16) - txt_roi[:, :, 1].astype(np.int16)
-                                bw = np.where(rg_diff > 16, 0, 255).astype(np.uint8)
+                                tr = txt_roi[:, :, 0].astype(np.int16)
+                                tg = txt_roi[:, :, 1].astype(np.int16)
+                                tb = txt_roi[:, :, 2].astype(np.int16)
+                                chroma_or_dark = (
+                                    ((tr - tg) > 16)
+                                    | ((tb - tr) > 16)
+                                    | ((tr - tb) > 22)
+                                    | (((tr + tg + tb) // 3) < 165)
+                                )
+                                bw = np.where(chroma_or_dark, 0, 255).astype(np.uint8)
                                 bw3 = np.stack([bw, bw, bw], axis=2)
                                 im2 = ImageOps.expand(
                                     Image.fromarray(bw3).resize((bw3.shape[1] * 2, bw3.shape[0] * 2), Image.Resampling.BICUBIC),
@@ -2883,7 +2943,7 @@ class LiveScreenRecognizer:
                     pills.append({
                         "text": pill_txt,
                         "bbox": [int(w * 0.14), sy1 + 4, int(w * 0.82), sy2 - 4],
-                        "is_selected": bool(is_pink),
+                        "is_selected": bool(is_sel_pill),
                         "option_index": s_idx,
                     })
 
@@ -2909,12 +2969,12 @@ class LiveScreenRecognizer:
                 by1, by2 = p["bbox"][1], p["bbox"][3]
                 cy = (by1 + by2) // 2
                 pk_p = frame[max(0, cy - int(h * 0.015)) : min(h, cy + int(h * 0.015)), int(w * 0.45) : int(w * 0.85)]
-                p["is_selected"] = self._is_pink_pill_patch(pk_p)
+                p["is_selected"] = self._is_selected_event_pill_patch(pk_p)
         return pills
 
     @staticmethod
     def _is_pink_pill_patch(patch: np.ndarray) -> bool:
-        """Detect active/selected hot-pink event choice pill background (tolerant to white text coverage)."""
+        """Detect active/selected hot-pink event choice pill background (Vo 授業; tolerant to white text coverage)."""
         if patch.size == 0:
             return False
         r = patch[:, :, 0].astype(np.int16)
@@ -2923,6 +2983,47 @@ class LiveScreenRecognizer:
         rg = r - g
         pink_r = float(((r > 200) & (g < 128) & (b > 90) & (rg > 82)).mean())
         return pink_r >= 0.25
+
+    @staticmethod
+    def _is_blue_pill_patch(patch: np.ndarray) -> bool:
+        """Detect active/selected vivid-blue horizontal event pill (Da 授業; excludes card thumbnails, lavender, white)."""
+        if patch.size == 0 or patch.shape[1] < 4:
+            return False
+        r = patch[:, :, 0].astype(np.int16)
+        g = patch[:, :, 1].astype(np.int16)
+        b = patch[:, :, 2].astype(np.int16)
+        mask = (b > 205) & (r < 110) & ((b - r) > 95) & ((b - g) >= 20)
+        mid_x = mask.shape[1] // 2
+        return (
+            float(mask.mean()) >= 0.40
+            and float(mask[:, :mid_x].mean()) >= 0.20
+            and float(mask[:, mid_x:].mean()) >= 0.35
+        )
+
+    @staticmethod
+    def _is_yellow_pill_patch(patch: np.ndarray) -> bool:
+        """Detect active/selected vivid golden-yellow horizontal event pill (Vi 授業; excludes cards and orange buttons)."""
+        if patch.size == 0 or patch.shape[1] < 4:
+            return False
+        r = patch[:, :, 0].astype(np.int16)
+        g = patch[:, :, 1].astype(np.int16)
+        b = patch[:, :, 2].astype(np.int16)
+        mask = (r > 215) & (g > 150) & (b < 95) & ((r - b) > 115) & ((g - b) > 65) & ((r - g) < 90)
+        mid_x = mask.shape[1] // 2
+        return (
+            float(mask.mean()) >= 0.40
+            and float(mask[:, :mid_x].mean()) >= 0.20
+            and float(mask[:, mid_x:].mean()) >= 0.35
+        )
+
+    @classmethod
+    def _is_selected_event_pill_patch(cls, patch: np.ndarray) -> bool:
+        """Detect active/selected Vo-pink, Da-blue, or Vi-yellow choice pill background."""
+        return (
+            cls._is_pink_pill_patch(patch)
+            or cls._is_blue_pill_patch(patch)
+            or cls._is_yellow_pill_patch(patch)
+        )
 
     def _parse_produce_event_screen(
         self,

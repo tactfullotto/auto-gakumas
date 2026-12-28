@@ -2917,6 +2917,7 @@ class HeadlessBattleSimulator:
         self.in_unfresh_phase: bool = True
 
         self.double_card_effect_cards = 0
+        self._retrigger_claimed_this_card: bool = False
         self.turn_cards_used = 0
         self.cards_used = 0
         self.active_cards_used = 0
@@ -4622,7 +4623,12 @@ class HeadlessBattleSimulator:
         }
 
     def has_armed_active_retrigger(self, *, same_turn_only: bool = False) -> bool:
-        """Return True if an Active-card double-effect trigger is armed (optionally same-turn ttl==1 only)."""
+        """Return True if an Active-card double-effect trigger is armed.
+
+        When `same_turn_only=True`, excludes untimed `double_card_effect_cards` and permanent (`ttl is None`)
+        triggers, matching live turn-limited Active retrigger triggers (`ttl in (0, 1)`, i.e. both the
+        activation turn `ttl == 1` and the expiring next turn `ttl == 0`).
+        """
         if not same_turn_only and self.double_card_effect_cards > 0:
             return True
         for tr in self.triggers:
@@ -4632,13 +4638,13 @@ class HeadlessBattleSimulator:
                 continue
             if tr.ttl is not None and tr.ttl < 0:
                 continue
-            if same_turn_only and tr.ttl != 1:
+            if same_turn_only and (tr.ttl is None or tr.ttl > 1):
                 continue
             return True
         return False
 
     def has_armed_mental_retrigger(self, *, same_turn_only: bool = False) -> bool:
-        """Return True if a Mental-only double-effect trigger is armed (optionally same-turn ttl==1 only)."""
+        """Return True if a Mental-only double-effect trigger is armed (`ttl in (0, 1)` when `same_turn_only=True`)."""
         for tr in self.triggers:
             if not tr.grants_double_card_effect or tr.phase != "mentalCardUsed":
                 continue
@@ -4646,7 +4652,7 @@ class HeadlessBattleSimulator:
                 continue
             if tr.ttl is not None and tr.ttl < 0:
                 continue
-            if same_turn_only and tr.ttl != 1:
+            if same_turn_only and (tr.ttl is None or tr.ttl > 1):
                 continue
             return True
         return False
@@ -5248,10 +5254,12 @@ class HeadlessBattleSimulator:
         prev_buff_cost_consumed = self._buff_cost_consumed
         prev_this_held = self._this_card_held
         prev_def_growth = self._deferred_in_play_growth
+        prev_retrigger_claimed = self._retrigger_claimed_this_card
         self.used_card = inst
         self.in_play_card = inst
         self._this_card_held = False
         self._deferred_in_play_growth = []
+        self._retrigger_claimed_this_card = False
         if self._record_logs:
             self.cards_played_log.append(f"T{self.turn}:{cfg.name}(再演)" if using_free else f"T{self.turn}:{cfg.name}")
 
@@ -5421,6 +5429,7 @@ class HeadlessBattleSimulator:
             self._buff_cost_consumed = prev_buff_cost_consumed
             self._this_card_held = prev_this_held
             self._deferred_in_play_growth = prev_def_growth
+            self._retrigger_claimed_this_card = prev_retrigger_claimed
 
         if not using_free and consume_card_use and self.card_uses_remaining <= 0:
             self.end_turn()
@@ -5774,7 +5783,7 @@ class HeadlessBattleSimulator:
                         continue
                     if tr.delay is not None and tr.delay >= 0:
                         continue
-                    if tr.grants_double_card_effect and self.double_card_effect_cards > 0:
+                    if tr.grants_double_card_effect and self._retrigger_claimed_this_card:
                         continue
                     if tr.conditions or tr.effects:
                         needs_snap = True
@@ -6595,11 +6604,13 @@ class HeadlessBattleSimulator:
                         continue
                     if tr.delay is not None and tr.delay >= 0:
                         continue
-                    if tr.grants_double_card_effect and self.double_card_effect_cards > 0:
+                    if tr.grants_double_card_effect and self._retrigger_claimed_this_card:
                         continue
                     if tr.conditions and not all(self._eval_condition(c, snap=grp_snap, trig=tr) for c in tr.conditions):
                         continue
                     tr.triggers_count += 1
+                    if tr.grants_double_card_effect:
+                        self._retrigger_claimed_this_card = True
                     if tr.p_item_id is not None:
                         self.p_item_trigger_counts[tr.p_item_id] = self.p_item_trigger_counts.get(tr.p_item_id, 0) + 1
                     prev_res = self._active_reservation_is_card
@@ -8289,6 +8300,7 @@ class HeadlessBattleSimulator:
         cloned.in_unfresh_phase = self.in_unfresh_phase
 
         cloned.double_card_effect_cards = self.double_card_effect_cards
+        cloned._retrigger_claimed_this_card = self._retrigger_claimed_this_card
         cloned.turn_cards_used = self.turn_cards_used
         cloned.cards_used = self.cards_used
         cloned.active_cards_used = self.active_cards_used

@@ -330,3 +330,237 @@ def test_produce_setup_latches_seen_produce_hud_to_guard_opening_cutscene(monkey
         assert not any(o.get("name") == "ホームへ戻る" for o in (obs_cut.options or ()))
     finally:
         db.close()
+
+
+def test_blue_and_yellow_jugyo_selected_pill_detection_and_zero_oscillation(monkeypatch):
+    """Reproduce GitHub Issue #1 (Da blue 授業 & Vi yellow 授業):
+    - Vivid blue (Da) and golden-yellow (Vi) selected pills must be detected as is_selected=True
+      instead of vanishing from obs.options (which caused Option 1 <-> Option 3 infinite looping).
+    - Non-branch preview text (e.g. 'ダンス上昇+180') must NOT erase Option 1's preferred_slot bonus.
+    - Anti-oscillation guard must break A -> B -> A preview ping-pong even if a pill is dropped.
+    """
+    # 1. Color patch classifiers
+    blue_sel = np.full((30, 100, 3), (28, 142, 248), dtype=np.uint8)
+    blue_sel[:, :35] = (255, 255, 255)  # ~35% white text
+    assert LiveScreenRecognizer._is_blue_pill_patch(blue_sel) is True
+    assert LiveScreenRecognizer._is_selected_event_pill_patch(blue_sel) is True
+    assert LiveScreenRecognizer._is_pink_pill_patch(blue_sel) is False
+
+    yellow_sel = np.full((30, 100, 3), (245, 178, 22), dtype=np.uint8)
+    yellow_sel[:, :35] = (255, 255, 255)
+    assert LiveScreenRecognizer._is_yellow_pill_patch(yellow_sel) is True
+    assert LiveScreenRecognizer._is_selected_event_pill_patch(yellow_sel) is True
+    assert LiveScreenRecognizer._is_pink_pill_patch(yellow_sel) is False
+
+    # Dimmed lavender, white, and dark-orange buttons must NOT trigger blue/yellow selected pill
+    lavender = np.full((30, 100, 3), (177, 173, 220), dtype=np.uint8)
+    white = np.full((30, 100, 3), (248, 248, 248), dtype=np.uint8)
+    orange_btn = np.full((30, 100, 3), (245, 125, 25), dtype=np.uint8)
+    for neg in (lavender, white, orange_btn):
+        assert LiveScreenRecognizer._is_blue_pill_patch(neg) is False
+        assert LiveScreenRecognizer._is_yellow_pill_patch(neg) is False
+        assert LiveScreenRecognizer._is_selected_event_pill_patch(neg) is False
+
+    db = GakumasDB("gakumas_library.db")
+    try:
+        reco = LiveScreenRecognizer(db=db, plan="logic", scenario_id="hif_honsen")
+        h, w = 1600, 720
+        slots = ((0.608, 0.662), (0.672, 0.726), (0.736, 0.790))
+
+        for sel_color, pv_label in (((28, 142, 248), "ダンス上昇+180"), ((245, 178, 22), "ビジュアル上昇+180")):
+            # Frame 1: all 3 pills unselected white; Frame 2: Option 1 selected in blue/yellow, Options 2 & 3 dimmed
+            f_unselected = _make_unselected_white_jugyo_frame(h=h, w=w)
+            f_selected = np.full((h, w, 3), 115, dtype=np.uint8)
+            for idx, (yf1, yf2) in enumerate(slots):
+                color = sel_color if idx == 0 else (182, 186, 204)
+                f_selected[int(h * yf1) : int(h * yf2), int(w * 0.08) : int(w * 0.92)] = color
+
+            full_lines = [{"text": "H.I.F本戦まで 6日", "bbox": [140, 38, 410, 72]}]
+            monkeypatch.setattr(
+                reco.ocr,
+                "recognize_array",
+                lambda arr, *_a, **_kw: (
+                    {"text": "H.I.F本戦まで 6日", "lines": full_lines}
+                    if getattr(arr, "shape", None) is not None and arr.shape[:2] == (h, w)
+                    else {"text": "", "lines": []}
+                ),
+            )
+            monkeypatch.setattr(
+                reco,
+                "_ocr_crop_upscaled",
+                lambda _f, box, **_kw: pv_label if (box[1] >= int(h * 0.45) and box[3] <= int(h * 0.61)) else "",
+            )
+
+            obs1 = reco.recognize(f_unselected, plan="logic")
+            assert obs1.scene_type == "produce_event"
+            assert [o["option_index"] for o in obs1.options] == [0, 1, 2]
+            assert not any(o.get("is_selected") for o in obs1.options)
+
+            obs2 = reco.recognize(f_selected, plan="logic")
+            assert obs2.scene_type == "produce_event"
+            assert [o["option_index"] for o in obs2.options] == [0, 1, 2]
+            assert obs2.options[0]["is_selected"] is True
+            assert obs2.options[1]["is_selected"] is False
+            assert obs2.options[2]["is_selected"] is False
+            assert pv_label in str(obs2.options[0].get("preview_text") or "")
+
+            ag = LocalHybridDecisionAgent(
+                db=db,
+                planner_cfg=LiveBattlePlannerConfig(ppo_episodes=4, ismcts_simulations=4),
+            )
+            try:
+                acts1 = _opts_to_actions(obs1)
+                dec1 = ag.decide("", acts1, obs=obs1, p_idol_id=163)
+                assert dec1.choice_id == 0
+                assert acts1[0].payload.get("preview_only") is True
+
+                acts2 = _opts_to_actions(obs2)
+                dec2 = ag.decide("", acts2, obs=obs2, p_idol_id=163)
+                assert dec2.choice_id == 0
+                assert not acts2[0].payload.get("preview_only")
+            finally:
+                ag.close()
+
+        # 2. Defensive anti-oscillation guard: even if Option 1 & Option 3 vanish alternately (log Steps 41-43),
+        #    agent breaks the 1 -> 3 -> 1 loop cleanly on Step 3 by confirming instead of previewing forever.
+        ag_guard = LocalHybridDecisionAgent(
+            db=db,
+            planner_cfg=LiveBattlePlannerConfig(ppo_episodes=4, ismcts_simulations=4),
+        )
+        try:
+            obs_ev = ScreenObservation(
+                scene_type="produce_event",
+                plan="logic",
+                week=1,
+                week_activity="培育事件 (1日目 · 授业 (授業))",
+            )
+
+            def _mk(opt_indices: List[int]) -> List[LegalAction]:
+                return [
+                    LegalAction(
+                        choice_id=ci,
+                        action_type="pick_option",
+                        description=f"选择: 授業选项{oi + 1} (选项効果 | 无体力消耗 (免费) (培育事件选项))",
+                        bbox=BoundingBox(xmin=100, ymin=990 + oi * 100, xmax=620, ymax=1042 + oi * 100),
+                        payload={"name": f"授業选项{oi + 1}", "option_index": oi, "is_selected": False},
+                    )
+                    for ci, oi in enumerate(opt_indices)
+                ]
+
+            a_s1 = _mk([0, 1, 2])
+            d_s1 = ag_guard.decide("", a_s1, obs=obs_ev, p_idol_id=163)
+            assert a_s1[d_s1.choice_id].payload["option_index"] == 0
+            assert a_s1[d_s1.choice_id].payload.get("preview_only") is True
+
+            a_s2 = _mk([1, 2])  # Option 1 vanished
+            d_s2 = ag_guard.decide("", a_s2, obs=obs_ev, p_idol_id=163)
+            assert a_s2[d_s2.choice_id].payload["option_index"] == 2
+            assert a_s2[d_s2.choice_id].payload.get("preview_only") is True
+
+            a_s3 = _mk([0, 1])  # Option 3 vanished, Option 1 returned -> MUST confirm, NOT preview again!
+            d_s3 = ag_guard.decide("", a_s3, obs=obs_ev, p_idol_id=163)
+            assert a_s3[d_s3.choice_id].payload["option_index"] == 0
+            assert not a_s3[d_s3.choice_id].payload.get("preview_only")
+        finally:
+            ag_guard.close()
+    finally:
+        db.close()
+
+
+def test_manual_idol_stats_override_training_priority_for_misuzu_main_da(tmp_path):
+    """Manually setting Misuzu #163 (default Vo>Vi>Da) to main Da (Da=2400, Vi=1800, Vo=1400)
+    overrides lesson/SP/授業 stat priority while keeping live cap/floor checks and default idols unchanged."""
+    from demo.core.idol_guides import derive_stat_order_from_stats, get_idol_stat_order, is_custom_stat_order
+    from demo.web.hif_session import HifWorkbenchSession
+
+    db = GakumasDB("gakumas_library.db")
+    try:
+        assert get_idol_stat_order(163, db=db) == ("vocal", "visual", "dance")
+        da_main_stats = {"vocal": 1400, "dance": 2400, "visual": 1800}
+        assert derive_stat_order_from_stats(da_main_stats, p_idol_id=163, db=db) == ("dance", "visual", "vocal")
+        assert is_custom_stat_order(da_main_stats, p_idol_id=163, db=db) is True
+        # Tie-breaking uses character default (Vo before Vi)
+        assert derive_stat_order_from_stats({"vocal": 1800, "dance": 2400, "visual": 1800}, p_idol_id=163, db=db) == (
+            "dance",
+            "vocal",
+            "visual",
+        )
+        # Default Misuzu stats are NOT marked custom
+        assert is_custom_stat_order({"vocal": 2400, "dance": 1400, "visual": 1800}, p_idol_id=163, db=db) is False
+
+        tracker = GameStateTracker(plan="logic", p_idol_id=163)
+        tracker.set_configured_idol_stats(da_main_stats, p_idol_id=163, db=db)
+        assert tracker.preferred_stat_order == ("dance", "visual", "vocal")
+
+        # Live HUD update (where early-game Vo > Da) updates battle idol_stats but MUST NOT clobber custom priority
+        obs_live_vo_higher = ScreenObservation(
+            scene_type="produce_schedule",
+            plan="logic",
+            scenario_id="hif_honsen",
+            week=3,
+            stamina=40,
+            max_stamina=44,
+            idol_stats={"vocal": 1480, "dance": 1320, "visual": 1240},
+        )
+        tracker.update_observation(obs_live_vo_higher)
+        assert tracker.idol_stats["vocal"] == 1480
+        assert tracker.preferred_stat_order == ("dance", "visual", "vocal")
+
+        ag = LocalHybridDecisionAgent(
+            db=db,
+            planner_cfg=LiveBattlePlannerConfig(ppo_episodes=4, ismcts_simulations=4),
+        )
+        try:
+            ag.bind_tracker(tracker)
+            lesson_acts = [
+                LegalAction(choice_id=0, action_type="pick_option", description="Vo.レッスン", bbox=BoundingBox(xmin=50, ymin=1000, xmax=200, ymax=1180), payload={"name": "Vo.レッスン"}),
+                LegalAction(choice_id=1, action_type="pick_option", description="Da.レッスン", bbox=BoundingBox(xmin=250, ymin=1000, xmax=400, ymax=1180), payload={"name": "Da.レッスン"}),
+                LegalAction(choice_id=2, action_type="pick_option", description="Vi.レッスン", bbox=BoundingBox(xmin=450, ymin=1000, xmax=600, ymax=1180), payload={"name": "Vi.レッスン"}),
+            ]
+            # Even though live Vo=1480 > Da=1320, custom Main-Da config picks Da.レッスン!
+            assert ag.decide("", lesson_acts, obs=obs_live_vo_higher, p_idol_id=163).choice_id == 1
+
+            # When live Da is near STAT_CAP (3200), live cap guard STILL fires and switches to secondary Vi!
+            obs_da_capped = obs_live_vo_higher.model_copy(
+                update={"idol_stats": {"vocal": 1400, "dance": 3120, "visual": 1800}}
+            )
+            assert ag.decide("", lesson_acts, obs=obs_da_capped, p_idol_id=163).choice_id == 2
+
+            # On 授業 (all stats >= 1150), avoids capping custom primary Da and picks custom secondary Vi!
+            jugyo_acts = [
+                LegalAction(choice_id=0, action_type="pick_option", description="Vo.授業", bbox=BoundingBox(xmin=50, ymin=1000, xmax=200, ymax=1180), payload={"name": "Vo.授業"}),
+                LegalAction(choice_id=1, action_type="pick_option", description="Da.授業", bbox=BoundingBox(xmin=250, ymin=1000, xmax=400, ymax=1180), payload={"name": "Da.授業"}),
+                LegalAction(choice_id=2, action_type="pick_option", description="Vi.授業", bbox=BoundingBox(xmin=450, ymin=1000, xmax=600, ymax=1180), payload={"name": "Vi.授業"}),
+            ]
+            assert ag.decide("", jugyo_acts, obs=obs_live_vo_higher, p_idol_id=163).choice_id == 2
+
+            # On 授業 when any live stat < 1150 (e.g. Vo=980), floor guard still raises < 1150 first!
+            obs_vo_low = obs_live_vo_higher.model_copy(
+                update={"idol_stats": {"vocal": 980, "dance": 1600, "visual": 1400}}
+            )
+            assert ag.decide("", jugyo_acts, obs=obs_vo_low, p_idol_id=163).choice_id == 0
+        finally:
+            ag.close()
+
+        # Verify HifWorkbenchSession exposes effective_stat_order & is_custom_stat_order cleanly
+        sess = HifWorkbenchSession(
+            db=db,
+            broadcast_fn=lambda *_a, **_kw: None,
+            configs_dir=tmp_path / "configs",
+            logs_dir=tmp_path / "logs",
+        )
+        sess.select_idol({"p_idol_id": 163, "auto_seed_signature": True})
+        st_default = sess.get_state()
+        assert st_default["default_stat_order"] == ["vocal", "visual", "dance"]
+        assert st_default["effective_stat_order"] == ["vocal", "visual", "dance"]
+        assert st_default["is_custom_stat_order"] is False
+
+        sess.update_loadout({"idol_stats": da_main_stats})
+        st_custom = sess.get_state()
+        assert st_custom["effective_stat_order"] == ["dance", "visual", "vocal"]
+        assert st_custom["is_custom_stat_order"] is True
+        lib_payload = sess.build_library_payload()
+        assert lib_payload["effective_stat_order"] == ["dance", "visual", "vocal"]
+        assert lib_payload["is_custom_stat_order"] is True
+    finally:
+        db.close()

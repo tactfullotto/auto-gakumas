@@ -460,9 +460,10 @@
                 </div>
               </div>
               <div class="hif-stats-bar">
-                <label class="hif-stat-input"><span>Vo (ボーカル)</span><input id="hif-stat-vo" type="number" min="0" max="5000" value="2400"></label>
-                <label class="hif-stat-input"><span>Da (ダンス)</span><input id="hif-stat-da" type="number" min="0" max="5000" value="1400"></label>
-                <label class="hif-stat-input"><span>Vi (ビジュアル)</span><input id="hif-stat-vi" type="number" min="0" max="5000" value="1800"></label>
+                <label class="hif-stat-input"><span>Vo (ボーカル)</span><input id="hif-stat-vo" type="number" inputmode="numeric" min="0" max="5000" value="2400" aria-describedby="hif-stat-order-badge"></label>
+                <label class="hif-stat-input"><span>Da (ダンス)</span><input id="hif-stat-da" type="number" inputmode="numeric" min="0" max="5000" value="1400" aria-describedby="hif-stat-order-badge"></label>
+                <label class="hif-stat-input"><span>Vi (ビジュアル)</span><input id="hif-stat-vi" type="number" inputmode="numeric" min="0" max="5000" value="1800" aria-describedby="hif-stat-order-badge"></label>
+                <span id="hif-stat-order-badge" class="hif-stat-order-badge" role="status" aria-live="polite">主属性优先级：Vo &gt; Vi &gt; Da（角色默认，调大对应数值可自定义主练属性）</span>
                 <select id="hif-loadout-import-select" class="hif-select-compact" aria-label="快速导入已有卡库">
                   <option value="">从已有 produce_library*.json 载入...</option>
                 </select>

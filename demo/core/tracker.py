@@ -93,6 +93,8 @@ class GameStateTracker:
         self.score: int = 0
         self.p_points: int = 0
         self.idol_stats: Dict[str, int] = {}
+        self.configured_idol_stats: Dict[str, int] = {}
+        self.preferred_stat_order: Optional[Tuple[str, str, str]] = None
         self.buffs: Dict[str, int] = {}
         self.stance: str = "none"
         self.full_power_times: int = 0
@@ -2080,6 +2082,35 @@ class GameStateTracker:
         if self.shield_history:
             return f"{base}\n  - 盾血流水账: " + " | ".join(self.shield_history[-3:])
         return base
+
+    def set_configured_idol_stats(
+        self,
+        idol_stats: Optional[Dict[str, Any]],
+        *,
+        p_idol_id: Optional[int] = None,
+        db: Optional[Any] = None,
+    ) -> None:
+        """Store manually entered Vo/Da/Vi stats and derive custom stat priority if it differs from idol default."""
+        if not isinstance(idol_stats, dict) or not idol_stats:
+            return
+        clean: Dict[str, int] = {}
+        for k in ("vocal", "dance", "visual"):
+            if k in idol_stats and idol_stats[k] is not None:
+                try:
+                    clean[k] = max(0, min(5000, int(idol_stats[k])))
+                except (TypeError, ValueError):
+                    pass
+        if not clean or max(clean.values(), default=0) <= 0:
+            return
+        self.configured_idol_stats = dict(clean)
+        if max(clean.values(), default=0) > 300 and max((int(v or 0) for v in self.idol_stats.values()), default=0) <= 300:
+            self.idol_stats = dict(clean)
+        from demo.core.idol_guides import derive_stat_order_from_stats, get_idol_stat_order
+
+        eff_pid = p_idol_id if p_idol_id is not None else self.p_idol_id
+        eff_order = derive_stat_order_from_stats(clean, p_idol_id=eff_pid, db=db)
+        dflt_order = get_idol_stat_order(eff_pid, db=db)
+        self.preferred_stat_order = eff_order if eff_order != dflt_order else None
 
     def update_observation(self, obs: ScreenObservation) -> None:
         """Synchronizes internal state with perception observation."""

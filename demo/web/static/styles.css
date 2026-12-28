@@ -2312,6 +2312,24 @@
     font-weight: 650;
   }
 
+  .hif-stat-order-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-muted);
+    background: var(--surface-subtle, rgba(148, 163, 184, 0.14));
+    border: 1px solid var(--border-glass);
+  }
+
+  .hif-stat-order-badge.is-custom {
+    color: var(--accent, #2563eb);
+    background: color-mix(in srgb, var(--accent, #2563eb) 12%, transparent);
+    border-color: color-mix(in srgb, var(--accent, #2563eb) 38%, transparent);
+  }
+
   .hif-deck-list,
   .hif-pitem-list,
   .hif-active-hooks-list {

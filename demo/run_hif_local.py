@@ -197,6 +197,19 @@ def build_local_hif_runner(
         preferences=prefs_obj,
     )
 
+    saved_seed_stats = (
+        {str(k): int(v or 0) for k, v in seed_data["idol_stats"].items()}
+        if (seed_data and isinstance(seed_data.get("idol_stats"), dict))
+        else None
+    )
+    if saved_seed_stats and max(saved_seed_stats.values(), default=0) > 0:
+        seed_pid_for_stats = (
+            int(seed_data["p_idol_id"])
+            if seed_data and seed_data.get("p_idol_id") is not None
+            else p_idol_id
+        )
+        agent.set_configured_idol_stats(saved_seed_stats, p_idol_id=seed_pid_for_stats)
+
     dbg_path = Path(debug_dir) if debug_dir else None
     if dbg_path is not None:
         dbg_path.mkdir(parents=True, exist_ok=True)
@@ -448,11 +461,14 @@ def build_local_hif_runner(
             if reco_inner is not None and hasattr(reco_inner, "plan"):
                 reco_inner.plan = init_plan_arg
             saved_stats = seed_data.get("idol_stats")
-            if isinstance(saved_stats, dict) and max((int(v or 0) for v in saved_stats.values()), default=0) > 300:
+            if isinstance(saved_stats, dict) and max((int(v or 0) for v in saved_stats.values()), default=0) > 0:
                 clean_stats = {str(k): int(v or 0) for k, v in saved_stats.items()}
-                runner.tracker.idol_stats = dict(clean_stats)
-                if reco_inner is not None and hasattr(reco_inner, "_last_stats"):
-                    reco_inner._last_stats = dict(clean_stats)
+                runner.tracker.set_configured_idol_stats(clean_stats, p_idol_id=init_pid_arg, db=db)
+                agent.set_configured_idol_stats(clean_stats, p_idol_id=init_pid_arg)
+                if max(clean_stats.values(), default=0) > 300:
+                    runner.tracker.idol_stats = dict(clean_stats)
+                    if reco_inner is not None and hasattr(reco_inner, "_last_stats"):
+                        reco_inner._last_stats = dict(clean_stats)
             if init_pid_arg is not None:
                 runner.p_idol_id = int(init_pid_arg)
                 if hasattr(runner.scene_routing_reco, "set_p_idol_id"):
@@ -480,9 +496,12 @@ def build_local_hif_runner(
                     card_customizations=manual_custs_int,
                 )
             saved_stats = seed_data.get("idol_stats")
-            if isinstance(saved_stats, dict) and max((int(v or 0) for v in saved_stats.values()), default=0) > 300:
+            if isinstance(saved_stats, dict) and max((int(v or 0) for v in saved_stats.values()), default=0) > 0:
                 clean_stats = {str(k): int(v or 0) for k, v in saved_stats.items()}
-                runner.tracker.idol_stats = dict(clean_stats)
+                runner.tracker.set_configured_idol_stats(clean_stats, p_idol_id=init_pid_arg, db=db)
+                agent.set_configured_idol_stats(clean_stats, p_idol_id=init_pid_arg)
+                if max(clean_stats.values(), default=0) > 300:
+                    runner.tracker.idol_stats = dict(clean_stats)
 
     return runner
 

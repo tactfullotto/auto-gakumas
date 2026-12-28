@@ -350,6 +350,7 @@ pub struct BattleSim {
     pub stamina_delta: i64,
 
     pub double_card_effect_cards: i32,
+    pub retrigger_claimed_this_card: bool,
     pub turn_cards_used: i32,
     pub cards_used: i32,
     pub active_cards_used: i32,
@@ -450,6 +451,7 @@ impl BattleSim {
             genki_delta: 0,
             stamina_delta: 0,
             double_card_effect_cards: 0,
+            retrigger_claimed_this_card: false,
             turn_cards_used: 0,
             cards_used: 0,
             active_cards_used: 0,
@@ -547,6 +549,7 @@ impl BattleSim {
         self.stamina_delta = 0;
 
         self.double_card_effect_cards = 0;
+        self.retrigger_claimed_this_card = false;
         self.turn_cards_used = 0;
         self.cards_used = 0;
         self.active_cards_used = 0;
@@ -2402,7 +2405,7 @@ impl BattleSim {
                 if ttl < 0 {
                     continue;
                 }
-                if same_turn_only && ttl != 1 {
+                if same_turn_only && ttl > 1 {
                     continue;
                 }
             } else if same_turn_only {
@@ -2427,7 +2430,7 @@ impl BattleSim {
                 if ttl < 0 {
                     continue;
                 }
-                if same_turn_only && ttl != 1 {
+                if same_turn_only && ttl > 1 {
                     continue;
                 }
             } else if same_turn_only {
@@ -3415,7 +3418,9 @@ impl BattleSim {
 
         let prev_used = self.used_card;
         let prev_buff_cost_consumed = self.buff_cost_consumed;
+        let prev_retrigger_claimed = self.retrigger_claimed_this_card;
         self.used_card = Some(uid);
+        self.retrigger_claimed_this_card = false;
 
         self.fire_phase(Phase::BeforeCardUsed, None, None, Some(false));
         let pre_cost_snap = self.snapshot_condition_state(Some(uid), Some(false));
@@ -3597,6 +3602,7 @@ impl BattleSim {
         self.last_used_card = Some(uid);
         self.used_card = prev_used;
         self.buff_cost_consumed = prev_buff_cost_consumed;
+        self.retrigger_claimed_this_card = prev_retrigger_claimed;
 
         if !using_free && self.card_uses_remaining <= 0 {
             self.end_turn();
@@ -3922,7 +3928,7 @@ impl BattleSim {
                             return false;
                         }
                     }
-                    if tr.grants_double_card_effect && self.double_card_effect_cards > 0 {
+                    if tr.grants_double_card_effect && self.retrigger_claimed_this_card {
                         return false;
                     }
                     !tr.block.conditions.is_empty() || !tr.block.effects.is_empty()
@@ -3981,7 +3987,7 @@ impl BattleSim {
                             continue;
                         }
                     }
-                    if tr.grants_double_card_effect && self.double_card_effect_cards > 0 {
+                    if tr.grants_double_card_effect && self.retrigger_claimed_this_card {
                         continue;
                     }
                 }
@@ -4003,6 +4009,9 @@ impl BattleSim {
                 }
 
                 self.triggers[ti].triggers_count += 1;
+                if self.triggers[ti].grants_double_card_effect {
+                    self.retrigger_claimed_this_card = true;
+                }
                 if let Some(pid) = p_item_id {
                     *self.p_item_trigger_counts.entry(pid).or_insert(0) += 1;
                 }

@@ -771,6 +771,65 @@ function renderPItemPresets() {
   }
 }
 
+const STAT_SHORT_LABEL = { vocal: "Vo", dance: "Da", visual: "Vi" };
+
+function readIdolStatsFromDom(fallbackStats = null) {
+  const fb = fallbackStats || hifState.state?.idol_stats || { vocal: 2400, dance: 1400, visual: 1800 };
+  const parseField = (elId, key, dflt) => {
+    const raw = byId(elId)?.value;
+    if (raw !== undefined && raw !== null && String(raw).trim() !== "") {
+      const n = Number(raw);
+      if (Number.isFinite(n)) return Math.max(0, Math.min(5000, Math.round(n)));
+    }
+    return Number(fb[key] ?? dflt);
+  };
+  return {
+    vocal: parseField("hif-stat-vo", "vocal", 2400),
+    dance: parseField("hif-stat-da", "dance", 1400),
+    visual: parseField("hif-stat-vi", "visual", 1800),
+  };
+}
+
+function deriveStatOrderFromStats(stats, defaultOrder) {
+  const dflt =
+    Array.isArray(defaultOrder) && defaultOrder.length === 3
+      ? defaultOrder
+      : ["vocal", "visual", "dance"];
+  const vals = {
+    vocal: Math.max(0, Number(stats?.vocal || 0)),
+    dance: Math.max(0, Number(stats?.dance || 0)),
+    visual: Math.max(0, Number(stats?.visual || 0)),
+  };
+  const uniqueVals = new Set(Object.values(vals));
+  if (Math.max(...Object.values(vals)) <= 0 || uniqueVals.size <= 1) {
+    return [...dflt];
+  }
+  const tieRank = Object.fromEntries(dflt.map((k, idx) => [k, 3 - idx]));
+  return ["vocal", "dance", "visual"].sort(
+    (a, b) => (vals[b] - vals[a]) || ((tieRank[b] || 0) - (tieRank[a] || 0)),
+  );
+}
+
+function renderStatOrderBadge(statsOverride = null) {
+  const badge = byId("hif-stat-order-badge");
+  if (!badge) return;
+  const st = hifState.state || {};
+  const dfltOrder = Array.isArray(st.default_stat_order) && st.default_stat_order.length === 3
+    ? st.default_stat_order
+    : ["vocal", "visual", "dance"];
+  const stats = statsOverride || readIdolStatsFromDom(st.idol_stats);
+  const effOrder = deriveStatOrderFromStats(stats, dfltOrder);
+  const isCustom = effOrder.join(",") !== dfltOrder.join(",");
+  const fmt = (ord) => ord.map((k) => STAT_SHORT_LABEL[k] || k).join(" > ");
+  if (isCustom) {
+    badge.textContent = `主属性优先级：${fmt(effOrder)}（已手动覆盖默认 ${fmt(dfltOrder)}）`;
+    badge.classList.add("is-custom");
+  } else {
+    badge.textContent = `主属性优先级：${fmt(effOrder)}（角色默认，调大对应数值可切换主练属性）`;
+    badge.classList.remove("is-custom");
+  }
+}
+
 /* ==================== Tab 2: Cards & P-Items Manual/Auto Editor ==================== */
 async function renderLoadoutTab() {
   const st = hifState.state;
@@ -786,6 +845,7 @@ async function renderLoadoutTab() {
     const el = byId(id);
     if (el && document.activeElement !== el) el.value = stats[k] ?? 0;
   }
+  renderStatOrderBadge();
 
   // Deck list
   const deckList = byId("hif-deck-list");
@@ -1101,11 +1161,7 @@ async function mutateDeck(transformFn) {
 
 async function saveLoadout(extra = {}) {
   const payload = {
-    idol_stats: {
-      vocal: Number(byId("hif-stat-vo")?.value || 2400),
-      dance: Number(byId("hif-stat-da")?.value || 1400),
-      visual: Number(byId("hif-stat-vi")?.value || 1800),
-    },
+    idol_stats: readIdolStatsFromDom(),
     ...extra,
   };
   await hifState.ctx.apiPost("/api/hif/loadout", payload);
@@ -1954,6 +2010,14 @@ export async function exportHifConfigPayload() {
   if (!hifState.ctx) {
     throw new Error("H.I.F 工作台尚未初始化");
   }
+  const domStats = readIdolStatsFromDom();
+  const prevStats = hifState.state?.idol_stats || {};
+  const statsDirty = ["vocal", "dance", "visual"].some(
+    (k) => Number(domStats[k] ?? 0) !== Number(prevStats[k] ?? 0),
+  );
+  if (statsDirty) {
+    await hifState.ctx.apiPost("/api/hif/loadout", { idol_stats: domStats });
+  }
   const { nextHooks, formChanged } = buildMergedHooksWithForm();
   const { nextSlots, hasUnsavedChanges } = collectMemorySlotsFromDom({ commitDirtyDrafts: true });
   if (formChanged || hasUnsavedChanges) {
@@ -1962,6 +2026,8 @@ export async function exportHifConfigPayload() {
       ...(hasUnsavedChanges ? { memory_slots: nextSlots } : {}),
     });
     await refreshHifState({ forceSlotsRender: true });
+  } else if (statsDirty) {
+    await refreshHifState();
   }
   const data = await hifState.ctx.apiGet("/api/hif/export-library");
   const defaultName = `hif_config_${data.plan || "logic"}_${data.p_idol_id || "custom"}.json`;
@@ -2105,6 +2171,11 @@ function bindHifEvents() {
             ...(hasUnsavedChanges ? { memory_slots: nextSlots } : {}),
           });
         }
+        const domStatsStart = readIdolStatsFromDom();
+        const prevStatsStart = hifState.state?.idol_stats || {};
+        if (["vocal", "dance", "visual"].some((k) => Number(domStatsStart[k] ?? 0) !== Number(prevStatsStart[k] ?? 0))) {
+          await hifState.ctx.apiPost("/api/hif/loadout", { idol_stats: domStatsStart });
+        }
         await saveRunConfig();
         await hifState.ctx.apiPost("/api/hif/start");
         hifState.ctx.showToast("H.I.F 自动化任务已启动！");
@@ -2247,6 +2318,16 @@ function bindHifEvents() {
     await saveLoadout();
     hifState.ctx.showToast("已保存技能卡、三维与道具配置");
   });
+  for (const statId of ["hif-stat-vo", "hif-stat-da", "hif-stat-vi"]) {
+    const statEl = byId(statId);
+    if (statEl) {
+      statEl.addEventListener("input", () => renderStatOrderBadge());
+      statEl.addEventListener("change", async () => {
+        renderStatOrderBadge();
+        await saveLoadout();
+      });
+    }
+  }
 
   byId("btn-hif-add-custom-pitem")?.addEventListener("click", async () => {
     const nm = byId("hif-new-pitem-name")?.value?.trim();

@@ -3454,14 +3454,21 @@ class LiveBattlePlanner:
         )
 
     def _is_double_effect_enabler_card(self, card_id: int) -> bool:
-        """Return True for cards that grant doubleCardEffectCards+= (e.g. #162/#163)."""
+        """Return True for unconditional untimed double-effect enablers (e.g. #162/#163),
+        excluding 1-turn active-only trigger cards like #308/#309 入道雲と、きみ(+)."""
         if int(card_id or 0) <= 0:
             return False
         crow = self.db.get_card_by_id(int(card_id))
         if not crow:
             return False
         base_id = int(crow.get("base_id") or card_id)
-        return base_id == 162 or "doubleCardEffectCards+=" in str(crow.get("dsl_actions") or "")
+        if base_id == 162:
+            return True
+        if base_id == 308:
+            return False
+        dsl = str(crow.get("dsl_actions") or "")
+        top_part = re.split(r"\bat\s*:", re.sub(r"\{[^}]*\}", "", dsl), maxsplit=1)[0]
+        return "doubleCardEffectCards+=" in top_part
 
     def _has_active_turn_skip_trigger(self) -> bool:
         """Return True when sim has an active non-exhausted `turnSkipped` trigger (e.g. #723) with >=2 turns left."""

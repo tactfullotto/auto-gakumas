@@ -225,6 +225,7 @@ class LocalHybridDecisionAgent:
         preferences: Optional[Union[ProducePreferences, Dict[str, Any]]] = None,
         ppo_backend: Optional[str] = None,
         ismcts_backend: Optional[str] = None,
+        configured_idol_stats: Optional[Dict[str, int]] = None,
     ):
         self._owns_db = db is None
         self.db = db or GakumasDB("gakumas_library.db")
@@ -264,6 +265,11 @@ class LocalHybridDecisionAgent:
         self._produce_event_seen_count: int = 0
         self._last_schedule_activity: str = ""
         self._last_event_previewed_slot: Optional[int] = None
+        self._event_recent_preview_slots: List[int] = []
+        self._configured_idol_stats: Optional[Dict[str, int]] = None
+        self._explicit_stat_order: Optional[Tuple[str, str, str]] = None
+        if isinstance(configured_idol_stats, dict) and configured_idol_stats:
+            self.set_configured_idol_stats(configured_idol_stats)
         self._reward_preview_count: int = 0
         self._last_reward_sig: Optional[Tuple[Any, ...]] = None
         self._reward_seen_slots: Dict[int, Tuple[int, Optional[int], str]] = {}
@@ -541,12 +547,69 @@ class LocalHybridDecisionAgent:
         """Bind runner's GameStateTracker so produce deck, P-idol, and library are live-accessible."""
         self.tracker = tracker
 
+    def set_configured_idol_stats(
+        self,
+        idol_stats: Optional[Dict[str, Any]],
+        *,
+        p_idol_id: Optional[int] = None,
+    ) -> None:
+        """Store manually configured Vo/Da/Vi target stats to override default character training stat priority."""
+        if not isinstance(idol_stats, dict) or not idol_stats:
+            self._configured_idol_stats = None
+            self._explicit_stat_order = None
+            return
+        clean: Dict[str, int] = {}
+        for k in ("vocal", "dance", "visual"):
+            if k in idol_stats and idol_stats[k] is not None:
+                try:
+                    clean[k] = max(0, min(5000, int(idol_stats[k])))
+                except (TypeError, ValueError):
+                    pass
+        if not clean or max(clean.values(), default=0) <= 0:
+            self._configured_idol_stats = None
+            self._explicit_stat_order = None
+            return
+        self._configured_idol_stats = clean
+        if p_idol_id is not None:
+            from demo.core.idol_guides import derive_stat_order_from_stats, get_idol_stat_order
+
+            eff = derive_stat_order_from_stats(clean, p_idol_id=p_idol_id, db=self.db)
+            dflt = get_idol_stat_order(p_idol_id, db=self.db)
+            self._explicit_stat_order = eff if eff != dflt else None
+        else:
+            self._explicit_stat_order = None
+
+    def _get_configured_idol_stats(self) -> Optional[Dict[str, int]]:
+        if self._configured_idol_stats:
+            return self._configured_idol_stats
+        tr_cfg = getattr(self.tracker, "configured_idol_stats", None) if self.tracker is not None else None
+        if isinstance(tr_cfg, dict) and tr_cfg:
+            return tr_cfg
+        return None
+
+    def _get_custom_stat_order(self, p_idol_id: Optional[int]) -> Optional[Tuple[str, str, str]]:
+        if self._explicit_stat_order is not None:
+            return self._explicit_stat_order
+        tr_ord = getattr(self.tracker, "preferred_stat_order", None) if self.tracker is not None else None
+        if isinstance(tr_ord, (tuple, list)) and len(tr_ord) == 3:
+            return (str(tr_ord[0]), str(tr_ord[1]), str(tr_ord[2]))
+        cfg_stats = self._get_configured_idol_stats()
+        if cfg_stats:
+            from demo.core.idol_guides import derive_stat_order_from_stats, get_idol_stat_order
+
+            eff = derive_stat_order_from_stats(cfg_stats, p_idol_id=p_idol_id, db=self.db)
+            dflt = get_idol_stat_order(p_idol_id, db=self.db)
+            if eff != dflt:
+                return eff
+        return None
+
     def reset_session(self) -> None:
         self._has_entered_produce = False
         self._has_seen_produce_setup = False
         self._produce_event_seen_count = 0
         self._last_schedule_activity = ""
         self._last_event_previewed_slot = None
+        self._event_recent_preview_slots.clear()
         self._reward_preview_count = 0
         self._last_reward_sig = None
         self._reward_seen_slots.clear()
@@ -846,15 +909,17 @@ class LocalHybridDecisionAgent:
         *,
         p_idol_id: Optional[int] = None,
         db: Optional[Any] = None,
+        configured_stats: Optional[Dict[str, int]] = None,
     ) -> Dict[str, int]:
         from demo.core.idol_guides import get_default_idol_stats
 
         dflt = get_default_idol_stats(p_idol_id, db=db)
-        stats = (obs.idol_stats if obs and obs.idol_stats else None) or dflt
+        fallback = configured_stats if (isinstance(configured_stats, dict) and configured_stats) else dflt
+        stats = (obs.idol_stats if obs and obs.idol_stats else None) or fallback
         return {
-            "vo": min(STAT_CAP, max(0, int(stats.get("vocal", dflt["vocal"]) or dflt["vocal"]))),
-            "da": min(STAT_CAP, max(0, int(stats.get("dance", dflt["dance"]) or dflt["dance"]))),
-            "vi": min(STAT_CAP, max(0, int(stats.get("visual", dflt["visual"]) or dflt["visual"]))),
+            "vo": min(STAT_CAP, max(0, int(stats.get("vocal", fallback.get("vocal", dflt["vocal"])) or fallback.get("vocal", dflt["vocal"])))),
+            "da": min(STAT_CAP, max(0, int(stats.get("dance", fallback.get("dance", dflt["dance"])) or fallback.get("dance", dflt["dance"])))),
+            "vi": min(STAT_CAP, max(0, int(stats.get("visual", fallback.get("visual", dflt["visual"])) or fallback.get("visual", dflt["visual"])))),
         }
 
     @classmethod
@@ -864,12 +929,16 @@ class LocalHybridDecisionAgent:
         *,
         p_idol_id: Optional[int] = None,
         db: Optional[Any] = None,
+        custom_stat_order: Optional[Tuple[str, str, str]] = None,
+        configured_stats: Optional[Dict[str, int]] = None,
     ) -> Dict[str, int]:
         from demo.core.idol_guides import get_idol_stat_order
 
-        vals = cls._stat_values(obs, p_idol_id=p_idol_id, db=db)
-        order = get_idol_stat_order(p_idol_id, db=db)
         key_short = {"vocal": "vo", "dance": "da", "visual": "vi"}
+        if custom_stat_order is not None and len(custom_stat_order) == 3:
+            return {key_short[k]: (3 - idx) for idx, k in enumerate(custom_stat_order) if k in key_short}
+        vals = cls._stat_values(obs, p_idol_id=p_idol_id, db=db, configured_stats=configured_stats)
+        order = get_idol_stat_order(p_idol_id, db=db)
         tie_rank = {key_short[k]: (3 - idx) for idx, k in enumerate(order)}
         ordered = sorted(
             vals.items(),
@@ -900,6 +969,8 @@ class LocalHybridDecisionAgent:
         enforce_floor: bool = False,
         p_idol_id: Optional[int] = None,
         db: Optional[Any] = None,
+        custom_stat_order: Optional[Tuple[str, str, str]] = None,
+        configured_stats: Optional[Dict[str, int]] = None,
     ) -> int:
         attr: Optional[str] = None
         if "vo" in text_l or "ボーカル" in text_l:
@@ -910,8 +981,14 @@ class LocalHybridDecisionAgent:
             attr = "da"
         if attr is None:
             return 0
-        vals = cls._stat_values(obs, p_idol_id=p_idol_id, db=db)
-        ranks = cls._stat_rank_map(obs, p_idol_id=p_idol_id, db=db)
+        vals = cls._stat_values(obs, p_idol_id=p_idol_id, db=db, configured_stats=configured_stats)
+        ranks = cls._stat_rank_map(
+            obs,
+            p_idol_id=p_idol_id,
+            db=db,
+            custom_stat_order=custom_stat_order,
+            configured_stats=configured_stats,
+        )
         week = int(getattr(obs, "week", 1) or 1)
         reserve = 140 if (ranks.get(attr, 0) == 3 and week <= 6) else 60
         soft_cap = STAT_CAP - reserve
@@ -1611,6 +1688,8 @@ class LocalHybridDecisionAgent:
 
             is_sp = _is_sp_action(act)
             is_jugyo = ("授業" in combined) and ("レッスン" not in combined)
+            custom_ord_sc = self._get_custom_stat_order(resolved_pid)
+            cfg_stats_sc = self._get_configured_idol_stats()
             attr_bonus = self._stat_attr_bonus(
                 obs,
                 combined,
@@ -1620,6 +1699,8 @@ class LocalHybridDecisionAgent:
                 enforce_floor=is_jugyo,
                 p_idol_id=resolved_pid,
                 db=self.db,
+                custom_stat_order=custom_ord_sc,
+                configured_stats=cfg_stats_sc,
             )
             if is_sp:
                 return 10_000 + attr_bonus
@@ -1671,7 +1752,16 @@ class LocalHybridDecisionAgent:
             self._rest_hp_recheck_confirmed = False
             self._rest_hp_recheck_cancels = 0
             self._w6_rest_cancel_count = 0
-        if _is_sp_action(best) and self._stat_attr_bonus(obs, best_combined, est_gain=420, is_sp=True, p_idol_id=resolved_pid, db=self.db) > -5_000:
+        if _is_sp_action(best) and self._stat_attr_bonus(
+            obs,
+            best_combined,
+            est_gain=420,
+            is_sp=True,
+            p_idol_id=resolved_pid,
+            db=self.db,
+            custom_stat_order=self._get_custom_stat_order(resolved_pid),
+            configured_stats=self._get_configured_idol_stats(),
+        ) > -5_000:
             return DecisionResult(
                 choice_id=best.choice_id,
                 reason=f"LocalAgent(schedule): Prioritizing SP course -> {best.description}",
@@ -1827,11 +1917,16 @@ class LocalHybridDecisionAgent:
                 score -= 700
             elif any(k in combined for k in sec_kws):
                 score += 400
-            if pv_text and target_branch_kws:
-                if any(k in pv_text for k in target_branch_kws):
-                    score += 3_500
-                elif any(k in pv_text for k in opp_branch_kws):
-                    score -= 4_500
+            pv_matches_target = bool(
+                pv_text and target_branch_kws and any(k in pv_text for k in target_branch_kws)
+            )
+            pv_matches_opp = bool(
+                pv_text and opp_branch_kws and any(k in pv_text for k in opp_branch_kws)
+            )
+            if pv_matches_target:
+                score += 3_500
+            elif pv_matches_opp:
+                score -= 4_500
             elif is_jugyo_branch_event and preferred_slot is not None and nt_counter >= 2 and act.choice_id in non_trouble_pos:
                 pos_idx = non_trouble_pos[act.choice_id]
                 # 授業 events systematically place 好印象/好調/強気 on option #1 (idx 0)
@@ -1849,6 +1944,8 @@ class LocalHybridDecisionAgent:
                 enforce_floor=is_jugyo_event,
                 p_idol_id=resolved_pid_ev,
                 db=self.db,
+                custom_stat_order=self._get_custom_stat_order(resolved_pid_ev),
+                configured_stats=self._get_configured_idol_stats(),
             )
             if attr_bonus < 0:
                 score += attr_bonus
@@ -1879,18 +1976,27 @@ class LocalHybridDecisionAgent:
         )
         if is_jugyo_branch_event and not is_sel:
             if not any(k in f"{best_p.get('title') or best_p.get('name') or ''} {best.description or ''}" for k in target_branch_kws):
-                if (not has_any_selected) and self._last_event_previewed_slot == best_slot:
-                    # 2nd tap on the same slot when pink active-pill detection missed is_selected: confirm cleanly
+                if (
+                    ((not has_any_selected) and self._last_event_previewed_slot == best_slot)
+                    or (best_slot in self._event_recent_preview_slots)
+                    or len(self._event_recent_preview_slots) >= 2
+                ):
+                    # 2nd tap on the same slot (missed is_selected), A->B->A oscillation, or exhausted 2 previews:
+                    # confirm cleanly instead of looping forever.
                     self._last_event_previewed_slot = None
+                    self._event_recent_preview_slots.clear()
                 else:
                     if best.payload is None:
                         best.payload = {}
                     best.payload["preview_only"] = True
                     self._last_event_previewed_slot = best_slot
+                    self._event_recent_preview_slots.append(best_slot)
             else:
                 self._last_event_previewed_slot = None
+                self._event_recent_preview_slots.clear()
         else:
             self._last_event_previewed_slot = None
+            self._event_recent_preview_slots.clear()
         if is_sel and pv_best and any(k in pv_best for k in target_branch_kws):
             ev_reason = f"LocalAgent(event): Confirming matched {target_eff or 'plan'} preview -> {best.description}"
         elif any(
@@ -5040,6 +5146,7 @@ class LocalHybridDecisionAgent:
         scene = obs.scene_type if obs is not None else "unknown"
         if scene != "produce_event":
             self._last_event_previewed_slot = None
+            self._event_recent_preview_slots.clear()
         if scene in ("shop", "battle_turn", "home", "produce_setup"):
             self._last_schedule_activity = ""
         if scene not in ("popup", "loading", "skip"):

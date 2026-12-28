@@ -1377,5 +1377,147 @@ def test_global_round_up_ceil_int_rules():
         assert tr.genki == 8  # 10 - ceil(3 / 2) = 8
 
 
+def test_timed_vs_untimed_retrigger_priority_ttl_and_planner_classification():
+    """Verify #162/#163 (untimed) vs #308/#309 & #25 (1-turn Active-only) priority, ttl==0 armed detection, and planner classification."""
+    from demo.sim.live_battle_planner import LiveBattlePlanner
+    from demo.sim.plan_rules import LOGIC_RULES, SENSE_RULES
+
+    with GakumasDB("gakumas_library.db") as db:
+        # 1. Planner classification parity: #162/#163 = True, #308/#309 = False
+        planner = LiveBattlePlanner(db=db)
+        assert planner._is_double_effect_enabler_card(162) is True
+        assert planner._is_double_effect_enabler_card(163) is True
+        assert planner._is_double_effect_enabler_card(308) is False
+        assert planner._is_double_effect_enabler_card(309) is False
+
+        # Helper: clean 1.0x Sense simulator
+        def _make_sense_sim(total_turns: int = 5):
+            cfg = BattleConfig(
+                scenario_id="test_retrigger",
+                stage_name="Retrigger Parity",
+                p_idol_id=36,
+                idol_name="姫崎 莉波",
+                plan="sense",
+                idol_stats={"vocal": 1500, "dance": 1500, "visual": 1500},
+                initial_stamina=40,
+                max_stamina=40,
+                initial_genki=30,
+                initial_good_condition=10,
+                total_turns=total_turns,
+                turn_schedule=[TurnMultiplierSpec("Vo", 1.0)] * total_turns,
+                randomize_turn_schedule=False,
+                deck=[_make_card_config(db, cid) for cid in (309, 163, 25, 14, 14, 14)],
+            )
+            s = HeadlessBattleSimulator(cfg, db=db, seed=1)
+            s.hand.clear()
+            s.draw_pile.clear()
+            s.discard_pile.clear()
+            return s
+
+        # 2. Case A: T1 play #309 (ttl=1) -> T2 (ttl=0, STILL ARMED!) play #163 (untimed) -> play Active #5 (挑戦, score+=25)
+        #    MUST consume #309 FIRST (Active doubled ONCE), PRESERVE #163 into Turn 3 (and double Turn 3 Mental card!)
+        sim_a = _make_sense_sim(total_turns=5)
+        c309 = _spawn_test_card(sim_a, db, 309, sim_a.hand)
+        sim_a.card_uses_remaining = 2
+        sim_a.play_card(0)  # Turn 1: #309 played -> activeCardUsed trigger armed with ttl == 1
+        trig_309 = next(tr for tr in sim_a.triggers if tr.grants_double_card_effect and tr.phase == "activeCardUsed")
+        assert trig_309.ttl == 1
+        assert sim_a.has_armed_active_retrigger(same_turn_only=True) is True
+
+        sim_a.end_turn()  # Turn 2: #309 survives with ttl == 0 (expiring at end of Turn 2!)
+        assert sim_a.turn == 2
+        assert trig_309.ttl == 0
+        assert sim_a.has_armed_active_retrigger(same_turn_only=True) is True
+        # Zeroing finisher guard (#618/#619) MUST recognize expiring ttl==0 #309 on Turn 2!
+        assert SENSE_RULES.should_forbid_double_on_card(sim_a, _make_card_config(db, 619)) is True
+
+        # Play #163 (Mental, +1 use, untimed double=1), then Legend Active #830 (must consume NEITHER), then Active #5 (score+=25)
+        _spawn_test_card(sim_a, db, 163, sim_a.hand)
+        _spawn_test_card(sim_a, db, 830, sim_a.hand)
+        _spawn_test_card(sim_a, db, 5, sim_a.hand)
+        sim_a.card_uses_remaining = 3
+        sim_a.play_card(0)  # #163 -> double_card_effect_cards == 1, #309 still armed
+        assert sim_a.double_card_effect_cards == 1
+        assert trig_309.triggers_count == 0
+
+        sim_a.play_card(0)  # #830 (Legend rarity == 'L') -> must consume NEITHER #309 nor #163!
+        assert sim_a.double_card_effect_cards == 1
+        assert trig_309.triggers_count == 0
+
+        sim_a.buffs["goodConditionTurns"] = 10
+        sim_a.buffs["concentration"] = 0
+        sc_before_a = sim_a.score
+        sim_a.play_card(0)  # #5 (Active, score+=25, with GC 1.5x -> ceil(25*1.5)=38 x2 = 76)
+        assert sim_a.score - sc_before_a == 76, f"Expected Active #5 doubled ONCE (76), got {sim_a.score - sc_before_a}"
+        assert trig_309.triggers_count == 1, "Active card must consume timed Active-only #309 FIRST"
+        assert sim_a.double_card_effect_cards == 1, "Untimed #163 must be PRESERVED when #309 handles the Active card"
+
+        # Turn 3: #309 expired, untimed #163 STILL alive -> doubles Mental #18 (表情の基本+, concentration+=3 -> +6!)
+        sim_a.end_turn()
+        assert sim_a.turn == 3
+        assert sim_a.has_armed_active_retrigger(same_turn_only=True) is False
+        assert sim_a.double_card_effect_cards == 1
+        _spawn_test_card(sim_a, db, 18, sim_a.hand)
+        sim_a.card_uses_remaining = 2
+        conc_before = sim_a.buffs["concentration"]
+        sim_a.play_card(0)  # #18 Mental doubled by preserved #163!
+        assert sim_a.double_card_effect_cards == 0
+        assert sim_a.buffs["concentration"] == conc_before + 6
+
+        # 3. Case B: Both #309 (Active-only) & #163 (untimed) active -> play Mental #18 FIRST, then Active #5
+        #    Mental consumes #163 (doubled), #309 is PRESERVED and doubles Active #5!
+        sim_b = _make_sense_sim(total_turns=5)
+        _spawn_test_card(sim_b, db, 309, sim_b.hand)
+        _spawn_test_card(sim_b, db, 163, sim_b.hand)
+        _spawn_test_card(sim_b, db, 18, sim_b.hand)
+        _spawn_test_card(sim_b, db, 5, sim_b.hand)
+        sim_b.card_uses_remaining = 5
+        sim_b.play_card(0)  # #309
+        sim_b.play_card(0)  # #163
+        trig_b = next(tr for tr in sim_b.triggers if tr.grants_double_card_effect and tr.phase == "activeCardUsed")
+        assert sim_b.double_card_effect_cards == 1 and trig_b.triggers_count == 0
+
+        conc_b = sim_b.buffs["concentration"]
+        sim_b.play_card(0)  # #18 Mental -> consumes #163 (+6 conc), preserves #309!
+        assert sim_b.double_card_effect_cards == 0
+        assert trig_b.triggers_count == 0
+        assert sim_b.buffs["concentration"] == conc_b + 6
+
+        sim_b.buffs["concentration"] = 0
+        sc_b = sim_b.score
+        sim_b.play_card(0)  # #5 Active -> consumes preserved #309 (doubled = 76)!
+        assert trig_b.triggers_count == 1
+        assert sim_b.score - sc_b == 76
+
+        # 4. Case C: #309 unused across T1 (ttl=1) & T2 (ttl=0) -> expires at T2 EOT (gone on T3!)
+        sim_c = _make_sense_sim(total_turns=5)
+        _spawn_test_card(sim_c, db, 309, sim_c.hand)
+        sim_c.card_uses_remaining = 2
+        sim_c.play_card(0)
+        assert sim_c.has_armed_active_retrigger(same_turn_only=True) is True  # T1 ttl=1
+        sim_c.end_turn()
+        assert sim_c.has_armed_active_retrigger(same_turn_only=True) is True  # T2 ttl=0
+        sim_c.end_turn()
+        assert sim_c.has_armed_active_retrigger(same_turn_only=True) is False  # T3 expired!
+        assert sim_c.has_armed_active_retrigger(same_turn_only=False) is False
+
+        # 5. Case D: Logic Drink #25 on T1 -> T2 (ttl=0): has_armed_active_retrigger(same_turn_only=True) is True
+        #    and LogicBattleRules forbids wasting it on zeroing finisher #152/#153!
+        sim_d = _new_clean_sim(db)
+        idx_25 = next(i for i, d in enumerate(sim_d.available_drinks) if d.drink_id == 25)
+        sim_d.use_drink(idx_25)
+        assert sim_d.has_armed_active_retrigger(same_turn_only=True) is True  # T1 ttl=1
+        sim_d.card_uses_remaining = 0
+        sim_d.end_turn()
+        assert sim_d.turn == 2
+        assert sim_d.has_armed_active_retrigger(same_turn_only=True) is True  # T2 ttl=0
+        assert LOGIC_RULES.should_forbid_double_on_card(sim_d, _make_card_config(db, 153)) is True
+        sim_d.card_uses_remaining = 0
+        sim_d.end_turn()
+        assert sim_d.turn == 3
+        assert sim_d.has_armed_active_retrigger(same_turn_only=True) is False  # T3 expired!
+
+
+
 
 
