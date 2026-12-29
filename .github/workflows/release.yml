@@ -148,7 +148,7 @@ jobs:
             "## AutoGakumas $ver — 修复桌面端 JS MIME 拦截 (#2)、追加回合窗口对齐与 W8 商店/保留清单稳定化",
             "",
             "### 本次更新说明 ($tag)",
-            "- **修复桌面端界面“0 角色”且所有组件点击无响应（Issue #2）**：",
+            "- **修复桌面端界面「0 角色」且所有组件点击无响应（Issue #2）**：",
             "  - 当 Windows 注册表 ${bt}HKCU\Software\Classes\.js${bt} 的 ${bt}Content Type${bt} 被其他软件污染为 ${bt}text/plain${bt} 时，Python ${bt}mimetypes.guess_type${bt} 会返回错误类型导致 WebView2 按严格 MIME 校验拒绝执行 ES Module（${bt}/static/app.js${bt}）。",
             "  - 现已在 ${bt}demo/web/server.py${bt} 内置显式静态 MIME 映射表（${bt}_STATIC_CONTENT_TYPES${bt}），彻底免疫系统注册表污染，并对缺失的 ${bt}/favicon.ico${bt} 返回 ${bt}204 No Content${bt} 消除控制台 404 噪声。",
             "- **修复隐藏标签页导致自定义三维主属性被覆盖**：",
