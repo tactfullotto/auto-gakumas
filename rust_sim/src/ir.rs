@@ -984,6 +984,9 @@ pub struct CardTagsIR {
     pub senobi_burst_mult: f64,
     pub has_score_action_dsl: bool,
     pub has_card_uses_dsl: bool,
+    pub unconditional_extra_turns: i32,
+    pub has_genki_action: bool,
+    pub has_genki_score_scaling: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1051,6 +1054,7 @@ pub struct DrinkTagsIR {
     pub draw_count: i32,
     pub active_retrigger_stamina_drop: i32,
     pub active_retrigger_adds_double_cost: bool,
+    pub unconditional_extra_turns: i32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

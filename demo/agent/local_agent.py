@@ -264,6 +264,7 @@ class LocalHybridDecisionAgent:
         self._has_seen_produce_setup: bool = False
         self._produce_event_seen_count: int = 0
         self._last_schedule_activity: str = ""
+        self._last_schedule_sp_attr: Optional[Tuple[int, str]] = None
         self._last_event_previewed_slot: Optional[int] = None
         self._event_recent_preview_slots: List[int] = []
         self._configured_idol_stats: Optional[Dict[str, int]] = None
@@ -289,6 +290,7 @@ class LocalHybridDecisionAgent:
         self._customize_done_count: int = 0
         self._customize_target_card_id: Optional[int] = None
         self._customize_target_card_name: str = ""
+        self._shop_customize_authorized: bool = False
         self._shop_card_popup_guard: bool = False
         self._shop_expecting_drink_confirm: bool = False
         self._shop_pending_drink_id: Optional[int] = None
@@ -309,6 +311,7 @@ class LocalHybridDecisionAgent:
         self._in_shop_visit: bool = False
         self._first_shop_delete_done: bool = False
         self._expecting_drink_discard: bool = False
+        self._drink_keep_toggle_attempts: Dict[int, int] = {}
         self._banned_drink_discard_attempts: int = 0
         self._banned_drink_discard_ctx: Optional[Tuple[str, int]] = None
         self._pending_rest_hp_recheck: bool = False
@@ -608,6 +611,7 @@ class LocalHybridDecisionAgent:
         self._has_seen_produce_setup = False
         self._produce_event_seen_count = 0
         self._last_schedule_activity = ""
+        self._last_schedule_sp_attr = None
         self._last_event_previewed_slot = None
         self._event_recent_preview_slots.clear()
         self._reward_preview_count = 0
@@ -630,6 +634,7 @@ class LocalHybridDecisionAgent:
         self._customize_done_count = 0
         self._customize_target_card_id = None
         self._customize_target_card_name = ""
+        self._shop_customize_authorized = False
         self._shop_card_popup_guard = False
         self._shop_expecting_drink_confirm = False
         self._shop_pending_drink_id = None
@@ -650,6 +655,7 @@ class LocalHybridDecisionAgent:
         self._in_shop_visit = False
         self._first_shop_delete_done = False
         self._expecting_drink_discard = False
+        self._drink_keep_toggle_attempts.clear()
         self._banned_drink_discard_attempts = 0
         self._banned_drink_discard_ctx = None
         self._pending_rest_hp_recheck = False
@@ -1663,6 +1669,15 @@ class LocalHybridDecisionAgent:
                 self._rest_hp_recheck_confirmed = False
                 self._rest_hp_recheck_week = None
 
+        def _sched_attr_key(text_l: str) -> Optional[str]:
+            if "vo" in text_l or "ボーカル" in text_l:
+                return "vo"
+            if "vi" in text_l or "ビジュアル" in text_l:
+                return "vi"
+            if "da" in text_l or "ダンス" in text_l:
+                return "da"
+            return None
+
         def _is_sp_action(act: LegalAction) -> bool:
             p = act.payload or {}
             nm = str(p.get("title") or p.get("name") or "")
@@ -1676,6 +1691,29 @@ class LocalHybridDecisionAgent:
                 or ("sp" in nm.lower() and "skip" not in nm.lower())
             )
 
+        any_explicit_sp = any(_is_sp_action(a) for a in legal_actions)
+        sp_carry_attr: Optional[str] = None
+        if (
+            not any_explicit_sp
+            and self._last_schedule_sp_attr is not None
+            and self._last_schedule_sp_attr[0] == wk_sched
+        ):
+            sp_carry_attr = self._last_schedule_sp_attr[1]
+
+        def _is_effective_sp(act: LegalAction) -> bool:
+            if _is_sp_action(act):
+                return True
+            if sp_carry_attr is None:
+                return False
+            p = act.payload or {}
+            nm = str(p.get("title") or p.get("name") or "")
+            combined = f"{nm} {act.description}".lower()
+            is_lesson_tile = any(k in combined for k in ("公開レッスン", "レッスン")) and ("授業" not in combined)
+            return is_lesson_tile and _sched_attr_key(combined) == sp_carry_attr
+
+        custom_ord_sc = self._get_custom_stat_order(resolved_pid)
+        cfg_stats_sc = self._get_configured_idol_stats()
+
         def _score_sched(act: LegalAction) -> int:
             p = act.payload or {}
             nm = str(p.get("title") or p.get("name") or "")
@@ -1686,10 +1724,8 @@ class LocalHybridDecisionAgent:
             if "トラブル" in combined:
                 return -2_000
 
-            is_sp = _is_sp_action(act)
+            is_sp = _is_effective_sp(act)
             is_jugyo = ("授業" in combined) and ("レッスン" not in combined)
-            custom_ord_sc = self._get_custom_stat_order(resolved_pid)
-            cfg_stats_sc = self._get_configured_idol_stats()
             attr_bonus = self._stat_attr_bonus(
                 obs,
                 combined,
@@ -1752,24 +1788,49 @@ class LocalHybridDecisionAgent:
             self._rest_hp_recheck_confirmed = False
             self._rest_hp_recheck_cancels = 0
             self._w6_rest_cancel_count = 0
-        if _is_sp_action(best) and self._stat_attr_bonus(
+
+        best_eff_sp = _is_effective_sp(best)
+        best_attr = _sched_attr_key(best_combined)
+        if best_eff_sp and best_attr is not None:
+            self._last_schedule_sp_attr = (wk_sched, best_attr)
+        else:
+            self._last_schedule_sp_attr = None
+
+        ranks_dbg = self._stat_rank_map(
+            obs,
+            p_idol_id=resolved_pid,
+            db=self.db,
+            custom_stat_order=custom_ord_sc,
+            configured_stats=cfg_stats_sc,
+        )
+        lbl_map = {"vo": "Vo", "da": "Da", "vi": "Vi"}
+        order_dbg = ">".join(lbl_map[k] for k, _ in sorted(ranks_dbg.items(), key=lambda kv: kv[1], reverse=True))
+        if custom_ord_sc is not None:
+            order_dbg += "(custom)"
+        opts_dbg = ",".join(
+            str((a.payload or {}).get("title") or (a.payload or {}).get("name") or a.description)[:18]
+            for a in legal_actions[:5]
+        )
+
+        if best_eff_sp and self._stat_attr_bonus(
             obs,
             best_combined,
             est_gain=420,
             is_sp=True,
             p_idol_id=resolved_pid,
             db=self.db,
-            custom_stat_order=self._get_custom_stat_order(resolved_pid),
-            configured_stats=self._get_configured_idol_stats(),
+            custom_stat_order=custom_ord_sc,
+            configured_stats=cfg_stats_sc,
         ) > -5_000:
+            sp_note = "Prioritizing SP course (confirmed 2nd tap)" if (not _is_sp_action(best) and sp_carry_attr) else "Prioritizing SP course"
             return DecisionResult(
                 choice_id=best.choice_id,
-                reason=f"LocalAgent(schedule): Prioritizing SP course -> {best.description}",
+                reason=f"LocalAgent(schedule): {sp_note} -> {best.description} [order={order_dbg}, opts={opts_dbg}]",
                 source="local_hybrid",
             )
         return DecisionResult(
             choice_id=best.choice_id,
-            reason=f"LocalAgent(schedule): Chosen {best.description} (HP={stamina}/{max_stam})",
+            reason=f"LocalAgent(schedule): Chosen {best.description} (HP={stamina}/{max_stam}, order={order_dbg}, opts={opts_dbg})",
             source="local_hybrid",
         )
 
@@ -1873,9 +1934,15 @@ class LocalHybridDecisionAgent:
         non_trouble_pos: Dict[int, int] = {}
         nt_counter = 0
         distinct_option_attrs: Set[str] = set()
+        any_explicit_branch_label = False
         for a in legal_actions:
             p_a = a.payload or {}
-            a_blob = f"{p_a.get('title') or p_a.get('name') or ''} {a.description or ''} {p_a.get('preview_text') or ''}".lower()
+            a_own = f"{p_a.get('title') or p_a.get('name') or ''} {a.description or ''}".lower()
+            if (target_branch_kws and any(k in a_own for k in target_branch_kws)) or (
+                opp_branch_kws and any(k in a_own for k in opp_branch_kws)
+            ):
+                any_explicit_branch_label = True
+            a_blob = f"{a_own} {p_a.get('preview_text') or ''}".lower()
             if "vo" in a_blob or "ボーカル" in a_blob:
                 distinct_option_attrs.add("vo")
             elif "vi" in a_blob or "ビジュアル" in a_blob:
@@ -1927,7 +1994,13 @@ class LocalHybridDecisionAgent:
                 score += 3_500
             elif pv_matches_opp:
                 score -= 4_500
-            elif is_jugyo_branch_event and preferred_slot is not None and nt_counter >= 2 and act.choice_id in non_trouble_pos:
+            elif (
+                is_jugyo_branch_event
+                and (not any_explicit_branch_label)
+                and preferred_slot is not None
+                and nt_counter >= 2
+                and act.choice_id in non_trouble_pos
+            ):
                 pos_idx = non_trouble_pos[act.choice_id]
                 # 授業 events systematically place 好印象/好調/強気 on option #1 (idx 0)
                 # and やる気/集中/温存/全力 on option #2 (idx 1).
@@ -2578,6 +2651,19 @@ class LocalHybridDecisionAgent:
         raw_txt = (obs.raw_text or "") if obs else ""
 
         # Handle Customize Menu sub-screen (実行する / menu tiles / 一覧に戻る)
+        # If an accidental tap entered the カスタマイズ card-selection grid during a final-shop visit
+        # before filling drinks (i.e. `_decide_shop` never authorized `カスタマイズ`), immediately back
+        # out via `もどる` on the grid before touching any card or entering the perk menu!
+        unauthorized_final_shop_customize = bool(
+            self._in_shop_visit
+            and self.preferences.fill_drinks_before_customize_final_shop
+            and not self._shop_customize_authorized
+            and (
+                (self._shop_last_week is not None and self._shop_last_week >= 8)
+                or self._shop_visit_count >= 2
+                or (obs is not None and int(getattr(obs, "week", 0) or 0) >= 8)
+            )
+        )
         exec_cust = next((a for a in legal_actions if str((a.payload or {}).get("name") or "") == "カスタマイズ実行"), None)
         if exec_cust is not None:
             self._customize_done_count += 1
@@ -2687,12 +2773,27 @@ class LocalHybridDecisionAgent:
                     source="local_hybrid",
                 )
 
-        # Handle Customize card-selection grid: pick a card before clicking カスタマイズする (only exit if exhausted/done)
-        is_customize_grid = ("カスタマイズ" in raw_txt) or any(
-            str((a.payload or {}).get("name") or "") in ("カスタマイズする", "もどる") for a in legal_actions
+        # Handle Customize card-selection grid: pick a card before clicking カスタマイズする (only exit if exhausted/done).
+        # Explicitly exclude 強化/削除/チェンジ grids so a card badge containing 'カスタマイズ済' inside 強化
+        # never hijacks 強化 into `LocalAgent(customize): Finished/limit reached -> キャンセル`!
+        has_upgrade_or_delete_grid = (
+            any(k in raw_txt for k in ("強化するスキルカード", "削除するスキルカード", "手放すスキルカード"))
+            or any(
+                str((a.payload or {}).get("name") or "") in ("強化する", "削除する", "チェンジする")
+                for a in legal_actions
+            )
+        )
+        is_customize_grid = (not has_upgrade_or_delete_grid) and (
+            any(
+                k in raw_txt
+                for k in ("カスタマイズするスキルカード", "カスタマイズ可能スキルカード", "カスタマイズを選", "カスタマイズ内容")
+            )
+            or any(str((a.payload or {}).get("name") or "") in ("カスタマイズする", "もどる") for a in legal_actions)
+            or ("カスタマイズ" in raw_txt and not any(k in raw_txt for k in ("強化", "削除", "チェンジ")))
         )
         cust_limit_hit = (
-            ("あと0回" in raw_txt)
+            unauthorized_final_shop_customize
+            or ("あと0回" in raw_txt)
             or ("あと0枚" in raw_txt)
             or ("あと0教" in raw_txt)
             or (self._customize_done_count >= 2)
@@ -2749,6 +2850,121 @@ class LocalHybridDecisionAgent:
                 self._reward_seen_slots.clear()
                 self._reward_slot_attempts.clear()
                 return maybe_discard
+
+        keep_rows = [
+            a for a in legal_actions
+            if (a.payload or {}).get("is_drink_keep_checklist") and not (a.payload or {}).get("is_keep_confirm")
+        ]
+        keep_confirm = next(
+            (
+                a for a in legal_actions
+                if (a.payload or {}).get("is_drink_keep_checklist") and (a.payload or {}).get("is_keep_confirm")
+            ),
+            None,
+        )
+        if keep_rows:
+            p0 = keep_rows[0].payload or {}
+            default_cap = 4 if (obs is not None and obs.scenario_id in ("hif_honsen", "hif")) else 3
+            keep_cap = max(1, int(p0.get("keep_cap") or default_cap))
+            rem_sel = max(0, int(p0.get("remaining_to_select") or 0))
+            confirm_ready = bool(
+                keep_confirm is not None
+                and ((keep_confirm.payload or {}).get("confirm_active") or rem_sel == 0)
+            )
+            row_scores: Dict[int, int] = {}
+            for a in keep_rows:
+                ap = a.payload or {}
+                row_scores[a.choice_id] = self._score_drink(
+                    drink_id=ap.get("drink_id"),
+                    title=str(ap.get("title") or ap.get("name") or ""),
+                    desc=str(a.description or ""),
+                    target_effect=target_eff,
+                    plan=plan,
+                    p_idol_id=resolved_pid,
+                )
+            ranked_rows = sorted(
+                keep_rows,
+                key=lambda a: (
+                    row_scores[a.choice_id],
+                    1 if (a.payload or {}).get("is_checked") else 0,
+                    1 if (a.payload or {}).get("drink_section") == "held" else 0,
+                    -int((a.payload or {}).get("slot_idx", a.choice_id)),
+                ),
+                reverse=True,
+            )
+            target_count = min(keep_cap, len(ranked_rows))
+            target_ids = {a.choice_id for a in ranked_rows[:target_count]}
+            checked_rows = [a for a in keep_rows if (a.payload or {}).get("is_checked")]
+
+            # 1. Always uncheck any currently-checked row outside our top-N keep targets first
+            unwanted_checked = [
+                a for a in checked_rows
+                if a.choice_id not in target_ids
+                and self._drink_keep_toggle_attempts.get(int((a.payload or {}).get("slot_idx", a.choice_id)), 0) < 3
+            ]
+            if unwanted_checked:
+                # Uncheck the lowest-scoring unwanted checked drink first
+                unwanted_checked.sort(key=lambda a: row_scores[a.choice_id])
+                drop_a = unwanted_checked[0]
+                slot_k = int((drop_a.payload or {}).get("slot_idx", drop_a.choice_id))
+                self._drink_keep_toggle_attempts[slot_k] = self._drink_keep_toggle_attempts.get(slot_k, 0) + 1
+                return DecisionResult(
+                    choice_id=drop_a.choice_id,
+                    reason=(
+                        f"LocalAgent(drink-keep): Unchecking lower-value drink "
+                        f"(score={row_scores[drop_a.choice_id]}) -> {drop_a.description}"
+                    ),
+                    source="local_hybrid",
+                )
+
+            # 2. Check the highest-scoring desired row not yet checked
+            wanted_unchecked = [
+                a for a in ranked_rows[:target_count]
+                if not (a.payload or {}).get("is_checked")
+                and self._drink_keep_toggle_attempts.get(int((a.payload or {}).get("slot_idx", a.choice_id)), 0) < 3
+            ]
+            if wanted_unchecked and (rem_sel > 0 or len(checked_rows) < target_count):
+                pick_a = wanted_unchecked[0]
+                slot_k = int((pick_a.payload or {}).get("slot_idx", pick_a.choice_id))
+                self._drink_keep_toggle_attempts[slot_k] = self._drink_keep_toggle_attempts.get(slot_k, 0) + 1
+                return DecisionResult(
+                    choice_id=pick_a.choice_id,
+                    reason=(
+                        f"LocalAgent(drink-keep): Checking target drink "
+                        f"(score={row_scores[pick_a.choice_id]}, rem={rem_sel}) -> {pick_a.description}"
+                    ),
+                    source="local_hybrid",
+                )
+
+            # 3. All desired drinks checked (or remaining == 0): confirm via bottom 残す button
+            if keep_confirm is not None and (confirm_ready or len(checked_rows) >= target_count):
+                self._drink_keep_toggle_attempts.clear()
+                self._expecting_drink_discard = True
+                self._clear_reward_scan_state()
+                return DecisionResult(
+                    choice_id=keep_confirm.choice_id,
+                    reason=(
+                        f"LocalAgent(drink-keep): Confirming {len(checked_rows)}/{keep_cap} kept drinks -> "
+                        f"{keep_confirm.description}"
+                    ),
+                    source="local_hybrid",
+                )
+            # Fallback if rem_sel > 0 and all wanted rows exhausted retries: pick any unchecked row
+            any_unchecked = [a for a in ranked_rows if not (a.payload or {}).get("is_checked")]
+            if any_unchecked:
+                return DecisionResult(
+                    choice_id=any_unchecked[0].choice_id,
+                    reason=f"LocalAgent(drink-keep): Filling remaining slot -> {any_unchecked[0].description}",
+                    source="local_hybrid",
+                )
+            if keep_confirm is not None:
+                self._drink_keep_toggle_attempts.clear()
+                self._expecting_drink_discard = True
+                return DecisionResult(
+                    choice_id=keep_confirm.choice_id,
+                    reason=f"LocalAgent(drink-keep): Fallback confirm -> {keep_confirm.description}",
+                    source="local_hybrid",
+                )
 
         has_drink_cap = any(str((a.payload or {}).get("name") or "").startswith("破棄候補_") for a in legal_actions)
         if has_drink_cap:
@@ -4341,6 +4557,7 @@ class LocalHybridDecisionAgent:
         when tray isn't full, else exit (`終了`/`次へ`).
         """
         self._has_entered_produce = True
+        self._shop_customize_authorized = False
         if not self._in_shop_visit:
             self._in_shop_visit = True
             self._shop_visit_count += 1
@@ -4594,6 +4811,23 @@ class LocalHybridDecisionAgent:
         has_any_unbanned_drink_in_legal = any(_is_affordable_unbanned_drink_slot(a) for a in legal_actions)
         refresh_since_purchase = int(getattr(self, "_shop_refresh_since_purchase", 0) or 0)
 
+        def _final_shop_max_fruitless(r_price: int) -> int:
+            if (
+                len(held_drinks) < cap_drinks
+                and self.preferences.fill_drinks_before_customize_final_shop
+                and not has_any_unbanned_drink_in_legal
+            ):
+                # H.I.F W8 インターバル refresh prices escalate 10 -> 10 -> 20 -> 30 -> 40 -> 50 -> ...
+                # Keep rolling while we can still afford refresh + a drink (price + 60P floor)
+                # so we fill all 4 drinks before touching カスタマイズ!
+                if r_price <= 60 and p_pts >= r_price + 60:
+                    return 5
+                if r_price <= 100 and p_pts >= r_price + 60:
+                    return 4
+            if not has_any_unbanned_drink_in_legal and p_pts >= max(180, r_price + 100) and r_price <= 60:
+                return 3
+            return 2
+
         def _can_refresh_drink_act(act: LegalAction) -> bool:
             p = act.payload or {}
             nm_r = str(p.get("name") or "")
@@ -4604,20 +4838,12 @@ class LocalHybridDecisionAgent:
                 return False
             if not self.preferences.spend_all_final_shop:
                 return False
-            if self._shop_refresh_count >= 8:
+            if self._shop_refresh_count >= 12:
                 return False
             r_price = int(p.get("price") or 0)
-            # When the shelf rolled ONLY banned drinks (0 unbanned drinks in legal_actions) on a cheap
-            # W8 refresh (<=20P), allow up to 4 consecutive rolls to fill missing drink slots; when
-            # unbanned drink slots were already tried without buying, keep the tight cap of 2.
-            max_fruitless = (
-                4
-                if (len(held_drinks) < cap_drinks and r_price <= 20 and not has_any_unbanned_drink_in_legal)
-                else 2
-            )
-            if refresh_since_purchase >= max_fruitless:
+            if refresh_since_purchase >= _final_shop_max_fruitless(r_price):
                 return False
-            return r_price <= 90 and p_pts >= r_price + 75
+            return r_price <= 100 and p_pts >= r_price + 60
 
         can_refresh_for_drinks = any(_can_refresh_drink_act(a) for a in allowed)
         has_refresh_in_legal = any(
@@ -4720,14 +4946,10 @@ class LocalHybridDecisionAgent:
             if nm == "リフレッシュ" or slot_key == "リフレッシュ":
                 noop_probe = self._shop_refresh_noop_streak > 0
                 if is_final_shop:
-                    max_fruitless_r = (
-                        4
-                        if (len(held_drinks) < cap_drinks and price <= 20 and not has_any_unbanned_drink_in_legal)
-                        else 2
-                    )
+                    max_fruitless_r = _final_shop_max_fruitless(price)
                     if (
                         self.preferences.spend_all_final_shop
-                        and self._shop_refresh_count < 8
+                        and self._shop_refresh_count < 12
                         and (refresh_since_purchase < max_fruitless_r or noop_probe)
                         and price <= 200
                         and ((len(held_drinks) < cap_drinks and p_pts >= price + 60) or p_pts >= price + 70)
@@ -4764,6 +4986,8 @@ class LocalHybridDecisionAgent:
                 )
             if best_key in ("強化", "削除", "カスタマイズ", "セレクトチェンジ"):
                 self._shop_last_clicked_feature = best_key
+            if best_key == "カスタマイズ" or best_name == "カスタマイズ":
+                self._shop_customize_authorized = True
 
         is_exiting_shop = bool(
             best is exit_act
@@ -4793,7 +5017,10 @@ class LocalHybridDecisionAgent:
 
         return DecisionResult(
             choice_id=best.choice_id,
-            reason=f"LocalAgent(shop no-new-card): Chosen {best.description}",
+            reason=(
+                f"LocalAgent(shop no-new-card): Chosen {best.description} "
+                f"[P={p_pts}, drinks={len(held_drinks)}/{cap_drinks}, ref={self._shop_refresh_count}/{refresh_since_purchase}]"
+            ),
             source="local_hybrid",
         )
 
@@ -4908,7 +5135,9 @@ class LocalHybridDecisionAgent:
             k in raw_l for k in ("リタイア", "中断", "あきらめる", "プロデュース終了", "プロデュースを", "データ削除")
         )
         has_banned_name_in_raw = any(bnm and bnm in raw_l for bnm in self._banned_drink_names)
-        is_discard_confirm = ("捨てますか" in raw_l) or ("廃棄確認" in raw_l) or ("破棄しますか" in raw_l)
+        is_discard_confirm = any(
+            k in raw_l for k in ("捨てますか", "廃棄確認", "破棄確認", "破棄しますか", "破棄して", "破棄されます", "残しますか")
+        )
         if (not is_retire_or_quit) and is_discard_confirm:
             confirm_del = next(
                 (a for a in safe_acts if str((a.payload or {}).get("name") or "") in ("決定", "はい", "OK", "確認")),
@@ -5149,6 +5378,10 @@ class LocalHybridDecisionAgent:
             self._event_recent_preview_slots.clear()
         if scene in ("shop", "battle_turn", "home", "produce_setup"):
             self._last_schedule_activity = ""
+        if scene != "produce_schedule":
+            self._last_schedule_sp_attr = None
+        if scene != "card_reward":
+            self._drink_keep_toggle_attempts.clear()
         if scene not in ("popup", "loading", "skip"):
             self._expecting_drink_discard = False
             if obs is not None and not any(

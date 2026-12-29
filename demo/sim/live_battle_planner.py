@@ -1375,6 +1375,10 @@ class LiveBattlePlanner:
         self._pending_step_feedback: Optional[Dict[str, Any]] = None
         self._last_week: Optional[int] = None
         self._last_trusted_obs_score: int = 0
+        self._pending_buff_spikes: Dict[str, Tuple[int, int]] = {}
+        self._last_live_turn_attr: Optional[str] = None
+        self._neg1_rem_offset_streak: int = 0
+        self._neg1_last_raw_rem: Optional[int] = None
 
         self._battle_cfg: Optional[BattleConfig] = None
         self._codec: Optional[GakumasActionCodec] = None
@@ -1654,7 +1658,8 @@ class LiveBattlePlanner:
         if not self.cfg.async_pretrain_after_shop:
             return False
 
-        deck_ids = [int(cid) for cid in (getattr(tracker, "produce_deck", []) or []) if int(cid or 0) > 0]
+        raw_deck_ids = [int(cid) for cid in (getattr(tracker, "produce_deck", []) or []) if int(cid or 0) > 0]
+        deck_ids = self._deduplicate_unique_deck_ids(raw_deck_ids)
         p_idol_id = getattr(tracker, "p_idol_id", None)
         if not deck_ids and p_idol_id is None:
             return False
@@ -2181,6 +2186,10 @@ class LiveBattlePlanner:
         self._pending_step_feedback = None
         self._last_week = None
         self._last_trusted_obs_score = 0
+        self._pending_buff_spikes.clear()
+        self._last_live_turn_attr = None
+        self._neg1_rem_offset_streak = 0
+        self._neg1_last_raw_rem = None
         self._battle_cfg = None
         self._codec = None
         self._encoder = None
@@ -2206,20 +2215,58 @@ class LiveBattlePlanner:
             return True
         if self._last_week is not None and obs.week != self._last_week:
             return True
-        # Distinguish genuine new round/battle (large reset jump in raw HUD turns) from +1 extra-turn card (#171)
+        # Distinguish genuine new round/battle (large reset jump in raw HUD turns) from extra-turn cards/drinks
+        # (#171/#955/#728/#28) or a "+2/+3" extra-turn badge recovering after 1 frame of OCR under-read.
+        sim_extra_g = int(getattr(self._sim, "extra_turns_granted", 0) or 0)
         ref_rem = (
-            self._last_raw_obs_turns_remaining
+            max(int(self._last_raw_obs_turns_remaining), int(self._last_turns_remaining or 0))
             if self._last_raw_obs_turns_remaining is not None
             else self._last_turns_remaining
         )
-        if ref_rem is not None and obs.turns_remaining > ref_rem + 2:
+        max_et_jump = max(
+            3 if (self._pending_step_feedback and self._pending_step_feedback.get("is_extra_turn")) else 2,
+            sim_extra_g,
+        )
+        if ref_rem is not None and obs.turns_remaining > ref_rem + max_et_jump:
             return True
         return False
 
+    def _deduplicate_unique_deck_ids(self, deck_ids: Sequence[int]) -> List[int]:
+        """Deduplicate 重複不可 (`is_unique_in_deck` / `is_unique`) cards by family (`base_id`),
+        preventing phantom extra copies (e.g. 3x #171 私がスター+) from inflating pending_extra_turns()."""
+        out: List[int] = []
+        unique_base_pos: Dict[int, Tuple[int, bool]] = {}
+        for raw_cid in deck_ids:
+            cid_i = int(raw_cid or 0)
+            if cid_i <= 0:
+                continue
+            row = self.db.get_card_by_id(cid_i)
+            is_u = bool(
+                row is not None
+                and (
+                    row.get("is_unique_in_deck")
+                    or row.get("is_unique")
+                    or ("重複不可" in str(row.get("description") or ""))
+                )
+            )
+            if not is_u:
+                out.append(cid_i)
+                continue
+            base_i = int(row.get("base_id") or cid_i) if row else cid_i
+            is_upg = bool(row.get("upgraded")) if row else False
+            prev = unique_base_pos.get(base_i)
+            if prev is None:
+                unique_base_pos[base_i] = (len(out), is_upg)
+                out.append(cid_i)
+            elif is_upg and not prev[1]:
+                out[prev[0]] = cid_i
+                unique_base_pos[base_i] = (prev[0], True)
+        return out
+
     def _train_for_battle(self, obs: ScreenObservation, tracker: Any) -> None:
-        deck_ids = list(getattr(tracker, "produce_deck", []) or [])
+        deck_ids = self._deduplicate_unique_deck_ids(list(getattr(tracker, "produce_deck", []) or []))
         if not deck_ids and obs.cards:
-            deck_ids = [int(c.card_id) for c in obs.cards]
+            deck_ids = self._deduplicate_unique_deck_ids([int(c.card_id) for c in obs.cards])
         else:
             seen_ids = set(deck_ids)
             seen_bases: set[int] = set()
@@ -2248,6 +2295,9 @@ class LiveBattlePlanner:
         self._last_raw_obs_turns_remaining = total_turns
         self._pending_step_feedback = None
         self._last_trusted_obs_score = 0
+        self._last_live_turn_attr = None
+        self._neg1_rem_offset_streak = 0
+        self._neg1_last_raw_rem = None
 
         p_idol_id = getattr(tracker, "p_idol_id", None)
         p_row = self.db.get_p_idol_by_id(p_idol_id) if p_idol_id else None
@@ -2682,7 +2732,8 @@ class LiveBattlePlanner:
                 sim.double_card_effect_cards = int(fb.get("pre_double", 0))
                 sim.cards_used = int(fb.get("pre_cards_used", sim.cards_used))
                 sim.active_cards_used = int(fb.get("pre_active_used", sim.active_cards_used))
-                if fb.get("sim_advanced_turn"):
+                sim.extra_turns_granted = int(fb.get("pre_extra_turns", sim.extra_turns_granted))
+                if fb.get("sim_advanced_turn") or fb.get("is_extra_turn"):
                     sim.turn = int(fb.get("pre_turn", sim.turn))
                     sim.turns_elapsed = max(0, sim.turn - 1)
                     sim.turns_remaining = max(1, int(fb.get("pre_rem", sim.turns_remaining)))
@@ -2695,54 +2746,161 @@ class LiveBattlePlanner:
             cur_bases_et = Counter(obs_card_bases)
             pre_bases_et = Counter(fb.get("pre_hand_bases") or [])
             rem_after_et = Counter(pre_bases_et)
-            played_b_et = int(fb.get("base_id") or 0)
-            if rem_after_et.get(played_b_et, 0) > 0:
-                rem_after_et[played_b_et] -= 1
-                if rem_after_et[played_b_et] <= 0:
-                    rem_after_et.pop(played_b_et, None)
+            if fb.get("action_type") == "play_card":
+                played_b_et = int(fb.get("base_id") or 0)
+                if rem_after_et.get(played_b_et, 0) > 0:
+                    rem_after_et[played_b_et] -= 1
+                    if rem_after_et[played_b_et] <= 0:
+                        rem_after_et.pop(played_b_et, None)
             pre_rem_et = int(fb.get("pre_rem", 0) or 0)
+            sim_extra_delta = max(
+                1,
+                int(getattr(sim, "extra_turns_granted", 0) or 0) - int(fb.get("pre_extra_turns", 0) or 0),
+            )
+            same_turn_et = bool(rem_after_et & cur_bases_et) or len(rem_after_et) == 0
             if (
                 not fb.get("sim_advanced_turn")
                 and pre_rem_et > 0
-                and raw_obs_rem == pre_rem_et
-                and (bool(rem_after_et & cur_bases_et) or len(rem_after_et) == 0)
+                and raw_obs_rem < pre_rem_et + sim_extra_delta
+                and same_turn_et
             ):
-                # HUD turns_remaining hasn't refreshed +1 yet after playing an extra-turn card on the same turn
-                live_rem = pre_rem_et + 1
+                # HUD turns_remaining hasn't refreshed (or '+2'/'+'3 badge fell back to '+1') after playing
+                # an extra-turn card/drink on the same turn: trust exact sim extra-turn delta!
+                live_rem = pre_rem_et + sim_extra_delta
+                obs.turns_remaining = live_rem
+            elif (
+                fb.get("sim_advanced_turn")
+                and pre_rem_et > 0
+                and raw_obs_rem < max(1, pre_rem_et + sim_extra_delta - 1)
+            ):
+                live_rem = max(1, pre_rem_et + sim_extra_delta - 1)
                 obs.turns_remaining = live_rem
         if fb is not None and not fb.get("is_extra_turn"):
             cur_bases = Counter(obs_card_bases)
-            pre_bases = Counter(fb.get("pre_hand_bases") or [])
+            pre_bases_list = list(fb.get("pre_hand_bases") or [])
+            pre_bases = Counter(pre_bases_list)
             rem_after_play = Counter(pre_bases)
+            rem_seq_after_play = list(pre_bases_list)
             if fb.get("action_type") == "play_card":
                 played_b = int(fb.get("base_id") or 0)
                 if rem_after_play.get(played_b, 0) > 0:
                     rem_after_play[played_b] -= 1
                     if rem_after_play[played_b] <= 0:
                         rem_after_play.pop(played_b, None)
+                if played_b in rem_seq_after_play:
+                    rem_seq_after_play.remove(played_b)
 
+            sim_extra_granted = int(getattr(sim, "extra_turns_granted", 0) or 0)
+            unplayed_discarded = bool(rem_after_play - cur_bases)
+            fresh_drawn_without_draw_eff = bool((not fb.get("has_draw")) and (cur_bases - rem_after_play))
             if fb.get("sim_advanced_turn"):
-                granted_extra_now = int(getattr(sim, "extra_turns_granted", 0) or 0) > int(
-                    fb.get("pre_extra_turns", 0) or 0
+                granted_extra_now = sim_extra_granted > int(fb.get("pre_extra_turns", 0) or 0)
+                pre_rem_fb = max(1, int(fb.get("pre_rem", raw_obs_rem) or raw_obs_rem))
+                cur_mult_pair_fb = _parse_live_turn_multiplier(obs)
+                cur_attr_fb = cur_mult_pair_fb[0] if cur_mult_pair_fb is not None else None
+                pre_attr_fb = fb.get("pre_turn_attr")
+                turn_attr_changed = bool(pre_attr_fb and cur_attr_fb and cur_attr_fb != pre_attr_fb)
+                hand_reordered = (
+                    (not fb.get("has_draw"))
+                    and len(obs_card_bases) >= 2
+                    and len(rem_seq_after_play) == len(obs_card_bases)
+                    and list(obs_card_bases) != rem_seq_after_play
+                )
+                obs_gi_fb = obs.buffs.get("goodImpressionTurns") if isinstance(obs.buffs, dict) else None
+                pre_gi_fb = int(fb.get("pre_gi", 0) or 0)
+                obs_sc_fb = max(0, int(obs.score or 0))
+                pre_sc_fb = max(0, int(fb.get("pre_score", 0) or 0))
+                obs_g_fb = max(0, int(obs.genki or 0))
+                pre_g_fb = max(0, int(fb.get("pre_genki", 0) or 0))
+                obs_st_fb = max(0, int(obs.stamina or 0))
+                pre_st_fb = max(0, int(fb.get("pre_stamina", 0) or 0))
+                pre_raw_rem_fb = fb.get("pre_raw_rem")
+                hud_dec_1_fb = bool(
+                    raw_obs_rem == pre_rem_fb - 1
+                    or (pre_raw_rem_fb is not None and raw_obs_rem == int(pre_raw_rem_fb) - 1)
+                )
+                # Late-game 3-4 card decks can redraw the exact same unplayed card multiset on the next turn
+                # (e.g. playing #23 眠気 from [#772,#23,#153,#399] and redrawing [#153,#399,#772]).
+                # Detect true turn boundaries via attribute change, reshuffled hand order, or EOT/SOT HUD ticks
+                # when HUD also decremented by 1.
+                eot_hud_ticked = bool(
+                    hud_dec_1_fb
+                    and (
+                        hand_reordered
+                        or (obs_sc_fb > pre_sc_fb and not fb.get("card_has_score"))
+                        or (obs_g_fb > pre_g_fb + 5 and not fb.get("card_has_genki"))
+                        or (obs_st_fb > pre_st_fb and not fb.get("card_has_heal"))
+                        or (obs_gi_fb is not None and pre_gi_fb > 0 and int(obs_gi_fb) < pre_gi_fb and not fb.get("card_spends_gi"))
+                    )
                 )
                 if fb.get("action_type") == "end_turn":
-                    real_turn_advanced = bool((not obs_card_bases) or (cur_bases != pre_bases) or granted_extra_now)
+                    real_turn_advanced = bool(
+                        (not obs_card_bases)
+                        or (cur_bases != pre_bases)
+                        or granted_extra_now
+                        or turn_attr_changed
+                        or hand_reordered
+                        or hud_dec_1_fb
+                        or eot_hud_ticked
+                    )
                 else:
-                    unplayed_discarded = bool(rem_after_play - cur_bases)
-                    fresh_drawn_without_draw_eff = bool((not fb.get("has_draw")) and (cur_bases - rem_after_play))
-                    real_turn_advanced = bool(unplayed_discarded or fresh_drawn_without_draw_eff or granted_extra_now)
+                    real_turn_advanced = bool(
+                        unplayed_discarded
+                        or fresh_drawn_without_draw_eff
+                        or granted_extra_now
+                        or turn_attr_changed
+                        or eot_hud_ticked
+                    )
 
-                if not real_turn_advanced and raw_obs_rem >= int(fb.get("pre_rem", raw_obs_rem)):
-                    # Real game is still on the previous turn (e.g. unmodeled +1 card use); restore pre-turn counter
+                if not real_turn_advanced and (
+                    raw_obs_rem >= pre_rem_fb
+                    or (len(rem_after_play) >= 1 and not unplayed_discarded)
+                    or (sim_extra_granted > 0 and 0 < (pre_rem_fb - raw_obs_rem) <= sim_extra_granted)
+                ):
+                    # Real game is still on the previous turn (e.g. unmodeled +1 card use or missed +N badge);
+                    # restore pre-turn counter so we never prematurely decrement turns_remaining!
                     sim.turn = int(fb.get("pre_turn", sim.turn))
                     sim.turns_elapsed = max(0, sim.turn - 1)
-                    sim.turns_remaining = max(1, int(fb.get("pre_rem", raw_obs_rem)))
+                    sim.turns_remaining = pre_rem_fb
                     sim.card_uses_remaining = max(1, int(obs.card_uses_remaining or 1))
                     live_rem = sim.turns_remaining
+                    obs.turns_remaining = live_rem
                 elif real_turn_advanced and raw_obs_rem > max(1, sim.turns_remaining):
                     # HUD turn OCR is stuck on an earlier turn; trust simulator's decremented turns_remaining
                     live_rem = max(1, sim.turns_remaining)
                     obs.turns_remaining = live_rem
+                    self._neg1_rem_offset_streak = 0
+                    self._neg1_last_raw_rem = None
+                elif (
+                    real_turn_advanced
+                    and sim_extra_granted > 0
+                    and 0 < (max(1, sim.turns_remaining) - raw_obs_rem) <= sim_extra_granted
+                ):
+                    # Extra-turn "+N" badge was missed or under-read; preserve exact single-turn decrement,
+                    # UNLESS 3 consecutive turns show HUD smoothly counting down by 1 strictly at sim.rem - 1
+                    # (proving sim itself drifted +1 turn ahead rather than a missed "+N" badge!).
+                    if (max(1, sim.turns_remaining) - raw_obs_rem) == 1:
+                        if self._neg1_last_raw_rem is not None and raw_obs_rem == self._neg1_last_raw_rem - 1:
+                            self._neg1_rem_offset_streak += 1
+                        else:
+                            self._neg1_rem_offset_streak = 1
+                        self._neg1_last_raw_rem = raw_obs_rem
+                        if self._neg1_rem_offset_streak >= 3:
+                            live_rem = raw_obs_rem
+                            obs.turns_remaining = live_rem
+                            self._neg1_rem_offset_streak = 0
+                            self._neg1_last_raw_rem = None
+                        else:
+                            live_rem = max(1, sim.turns_remaining)
+                            obs.turns_remaining = live_rem
+                    else:
+                        self._neg1_rem_offset_streak = 0
+                        self._neg1_last_raw_rem = None
+                        live_rem = max(1, sim.turns_remaining)
+                        obs.turns_remaining = live_rem
+                elif real_turn_advanced and raw_obs_rem == max(1, sim.turns_remaining):
+                    self._neg1_rem_offset_streak = 0
+                    self._neg1_last_raw_rem = None
             else:
                 if raw_obs_rem > max(1, sim.turns_remaining):
                     has_pending_extra_turn_item = any(
@@ -2757,15 +2915,24 @@ class LiveBattlePlanner:
                         obs.turns_remaining = live_rem
                 elif (
                     fb.get("action_type") == "play_card"
-                    and raw_obs_rem == sim.turns_remaining
+                    and raw_obs_rem <= sim.turns_remaining
                     and sim.turns_remaining > 1
                     and len(rem_after_play) >= 1
                     and not (rem_after_play & cur_bases)
                     and len(obs_card_bases) >= 3
                     and not fb.get("has_draw")
                 ):
-                    # Sim thought extra uses remained, but all unplayed cards vanished & a fresh hand was drawn
+                    # Sim thought extra uses remained, but all unplayed cards vanished & a fresh hand was drawn:
+                    # advance by exactly 1 turn (never drop by 2..3 if '+N' extra-turn badge was under-read!).
                     live_rem = max(1, sim.turns_remaining - 1)
+                    obs.turns_remaining = live_rem
+                elif (
+                    sim_extra_granted > 0
+                    and 0 < (max(1, sim.turns_remaining) - raw_obs_rem) <= sim_extra_granted
+                ):
+                    # Still on the same turn (unplayed cards remain / drink / draw card played), but HUD '+N'
+                    # badge was under-read on this frame: preserve sim.turns_remaining & sim.card_uses_remaining!
+                    live_rem = max(1, sim.turns_remaining)
                     obs.turns_remaining = live_rem
 
         if live_rem > sim.turns_remaining:
@@ -2907,6 +3074,7 @@ class LiveBattlePlanner:
             sim.card_uses_remaining = max(1, sim.card_uses_remaining, int(obs.card_uses_remaining or 1))
         live_mult_pair = _parse_live_turn_multiplier(obs)
         if live_mult_pair is not None and sim.turn >= 1:
+            self._last_live_turn_attr = live_mult_pair[0]
             while len(sim.turn_schedule) < sim.turn:
                 tail_spec = (
                     sim.turn_schedule[-1]
@@ -2956,14 +3124,26 @@ class LiveBattlePlanner:
                     and prev_val >= 3
                     and obs_val > max(prev_val * 2 + 30, prev_val + 60)
                 ):
-                    logger.warning(
-                        "Ignoring implausible %s OCR spike %d (prev=%d, T%d).",
-                        k,
-                        obs_val,
-                        prev_val,
-                        sim.turn,
-                    )
-                    continue
+                    # Block 1-frame transient OCR spikes, but accept after 2 consecutive consistent readings
+                    # so a mid-battle resync can never stay permanently locked out of real high buffs (e.g. mot=140+).
+                    pend_val, pend_cnt = self._pending_buff_spikes.get(k, (-1, 0))
+                    if pend_val >= 0 and abs(obs_val - pend_val) <= max(20, int(pend_val * 0.25)):
+                        pend_cnt += 1
+                    else:
+                        pend_cnt = 1
+                    if pend_cnt < 2:
+                        self._pending_buff_spikes[k] = (obs_val, pend_cnt)
+                        logger.warning(
+                            "Ignoring implausible %s OCR spike %d (prev=%d, T%d).",
+                            k,
+                            obs_val,
+                            prev_val,
+                            sim.turn,
+                        )
+                        continue
+                    self._pending_buff_spikes.pop(k, None)
+                else:
+                    self._pending_buff_spikes.pop(k, None)
                 if k == "goodImpressionTurns" and prev_val >= 3 and obs_val < prev_val - 2:
                     # GI decays by at most 1 per turn; guard against 12 -> 1 or 109 -> 1 OCR truncation
                     continue
@@ -3828,6 +4008,15 @@ class LiveBattlePlanner:
             int(getattr(obs, "hand_slot_count", 0) or 0),
             len(self._sim.hand) if self._sim is not None else 0,
         )
+        has_playable_non_senobi_live = any(
+            a.action_type == "play_card"
+            and not (is_sense_plan and self._is_late_scaling_finisher_card(int((a.payload or {}).get("card_id") or 0)))
+            and not (live_rem_turns > 1 and self._is_resource_zeroing_finisher_card(int((a.payload or {}).get("card_id") or 0), plan=active_plan))
+            and not (kimegao_hold_now and self._is_kimegao_burst_card_id(int((a.payload or {}).get("card_id") or 0)))
+            and not self._is_senobi_delayed_burst_card_id(int((a.payload or {}).get("card_id") or 0))
+            and int((a.payload or {}).get("card_id") or 0) != 23
+            for a in legal_actions
+        )
         has_playable_non_fin = any(
             a.action_type == "play_card"
             and not (is_sense_plan and self._is_late_scaling_finisher_card(int((a.payload or {}).get("card_id") or 0)))
@@ -3955,14 +4144,29 @@ class LiveBattlePlanner:
                             return False
                 elif act.action_type == "play_card":
                     cid = int((act.payload or {}).get("card_id") or 0)
-                    # Core engine rule: hold this plan's resource-zeroing solo finisher until final turn
-                    if live_rem_turns > 1 and self._is_resource_zeroing_finisher_card(cid, plan=active_plan):
-                        return False
+                    # Core engine rule: hold this plan's resource-zeroing solo finisher until final turn,
+                    # and on the final turn hold behind safe beneficial cards while card_uses_remaining >= 2.
+                    if self._is_resource_zeroing_finisher_card(cid, plan=active_plan):
+                        if live_rem_turns > 1:
+                            return False
+                        inst_z_root = next(
+                            (c for c in self._sim.hand if c.cfg.card_id == cid or c.cfg.base_id == cid),
+                            None,
+                        )
+                        if (
+                            inst_z_root is not None
+                            and self._sim.plan_rules.should_hold_zeroing_for_same_turn_uses(self._sim, inst_z_root.cfg)
+                        ):
+                            return False
                     if kimegao_hold_now and self._is_kimegao_burst_card_id(cid):
                         return False
                     if senobi_hold_now and self._is_senobi_delayed_burst_card_id(cid):
                         return False
-                    if live_rem_turns <= 1 and self._is_senobi_delayed_burst_card_id(cid):
+                    if (
+                        live_rem_turns < self._sim.SENOBI_PLAY_MIN_TURNS_REMAINING
+                        and self._is_senobi_delayed_burst_card_id(cid)
+                        and (live_rem_turns <= 1 or has_playable_non_senobi_live)
+                    ):
                         return False
                     if is_sense_plan and fin_window > 0 and self._sim.double_card_effect_cards == 0:
                         if hold_for_final_turns and (
@@ -4216,7 +4420,15 @@ class LiveBattlePlanner:
                     }
                     if naked_burst_aids and len(naked_burst_aids) < len(allowed_root):
                         allowed_root = {aid for aid in allowed_root if aid not in naked_burst_aids}
-                    if live_rem_turns >= 2:
+                    force_combo_narrow = bool(
+                        km_ready_root
+                        or (
+                            sn_ready_root
+                            and hasattr(self._sim.plan_rules, "should_force_drink25_senobi_combo_now")
+                            and self._sim.plan_rules.should_force_drink25_senobi_combo_now(self._sim)
+                        )
+                    )
+                    if live_rem_turns >= 2 and force_combo_narrow:
                         combo_root_pool = set(d25_combo_root_aids)
                         for aid in allowed_root:
                             act_c = aid_to_ui[aid]
@@ -5206,7 +5418,15 @@ class LiveBattlePlanner:
                     if is_naked_burst_play:
                         chosen_ui = d25_combo_act
                         override_note += " [Combo #25->Burst]"
-                    elif live_rem_turns >= 2 and chosen_ui.action_type != "use_drink" and not chosen_is_free_action:
+                    elif (
+                        live_rem_turns >= 2
+                        and chosen_ui.action_type != "use_drink"
+                        and not chosen_is_free_action
+                        and (
+                            kimegao_act_guard is not None
+                            or self._sim.plan_rules.should_force_drink25_senobi_combo_now(self._sim)
+                        )
+                    ):
                         chosen_ui = d25_combo_act
                         override_note += " [Priority Combo #25->Burst]"
 
@@ -5363,12 +5583,18 @@ class LiveBattlePlanner:
             sim = self._sim
             pre_turn = sim.turn
             pre_rem = sim.turns_remaining
+            pre_raw_rem = self._last_raw_obs_turns_remaining
             pre_uses = sim.card_uses_remaining
             pre_double = sim.double_card_effect_cards
             pre_cards_used = sim.cards_used
             pre_active_used = sim.active_cards_used
             pre_extra_turns = int(getattr(sim, "extra_turns_granted", 0) or 0)
             pre_hand_bases = [c.cfg.base_id for c in sim.hand]
+            pre_score = int(sim.score or 0)
+            pre_genki = int(sim.genki or 0)
+            pre_stamina = int(sim.stamina or 0)
+            pre_gi = int(sim.buffs.get("goodImpressionTurns", 0) or 0)
+            pre_turn_attr = self._last_live_turn_attr
 
             if action.action_type == "play_card":
                 cid = int((action.payload or {}).get("card_id") or 0)
@@ -5380,7 +5606,7 @@ class LiveBattlePlanner:
                     dsl_l = (inst.cfg.dsl_actions or "").lower()
                     is_extra_turn = (
                         "turnsremaining+=" in dsl_l
-                        or inst.cfg.card_id in (170, 171, 728)
+                        or inst.cfg.card_id in (170, 171, 728, 954, 955)
                     )
                     non_phased_dsl = strip_phased_dsl_blocks(dsl_l)
                     pre_base_in_hand = pre_hand_bases.count(inst.cfg.base_id)
@@ -5428,6 +5654,11 @@ class LiveBattlePlanner:
                         or inst.cfg.base_id == 152
                         or p_item_cleared_genki
                     )
+                    dsl_cost_l = (inst.cfg.dsl_cost or "").lower()
+                    card_has_score = bool("score+=" in non_phased_dsl or inst.cfg.card_type == "active")
+                    card_has_genki = bool("genki+=" in non_phased_dsl)
+                    card_has_heal = bool("stamina+=" in non_phased_dsl or "fixedstamina+=" in non_phased_dsl)
+                    card_spends_gi = bool("goodimpressionturns-=" in dsl_cost_l or "goodimpressionturns-=" in non_phased_dsl)
                     self._pending_step_feedback = {
                         "action_type": "play_card",
                         "card_id": inst.cfg.card_id,
@@ -5437,28 +5668,41 @@ class LiveBattlePlanner:
                         "is_extra_turn": is_extra_turn,
                         "zeroes_genki": zeroes_genki,
                         "has_draw": has_draw,
+                        "card_has_score": card_has_score,
+                        "card_has_genki": card_has_genki,
+                        "card_has_heal": card_has_heal,
+                        "card_spends_gi": card_spends_gi,
                         "pre_base_in_hand": max(1, pre_base_in_hand),
                         "total_base_copies": max(1, total_base_copies),
                         "pre_turn": pre_turn,
                         "pre_rem": pre_rem,
+                        "pre_raw_rem": pre_raw_rem,
                         "pre_uses": pre_uses,
                         "pre_double": pre_double,
                         "pre_cards_used": pre_cards_used,
                         "pre_active_used": pre_active_used,
                         "pre_extra_turns": pre_extra_turns,
                         "pre_hand_bases": pre_hand_bases,
+                        "pre_score": pre_score,
+                        "pre_genki": pre_genki,
+                        "pre_stamina": pre_stamina,
+                        "pre_gi": pre_gi,
+                        "pre_turn_attr": pre_turn_attr,
                         "sim_advanced_turn": bool(sim.turn > pre_turn),
                     }
             elif action.action_type == "use_drink":
                 did = int((action.payload or {}).get("drink_id") or 0)
                 idx = next((i for i, dr in enumerate(sim.available_drinks) if dr.drink_id == did), None)
                 if idx is not None:
+                    dr_dsl_l = (sim.available_drinks[idx].dsl_actions or "").lower()
+                    drink_is_extra_turn = did == 28 or "turnsremaining+=" in dr_dsl_l
                     sim.step("drink", idx)
                     self._pending_step_feedback = {
                         "action_type": "use_drink",
-                        "is_extra_turn": False,
+                        "is_extra_turn": drink_is_extra_turn,
                         "pre_turn": pre_turn,
                         "pre_rem": pre_rem,
+                        "pre_raw_rem": pre_raw_rem,
                         "pre_extra_turns": pre_extra_turns,
                         "pre_hand_bases": pre_hand_bases,
                         "sim_advanced_turn": False,
@@ -5470,8 +5714,10 @@ class LiveBattlePlanner:
                     "is_extra_turn": False,
                     "pre_turn": pre_turn,
                     "pre_rem": pre_rem,
+                    "pre_raw_rem": pre_raw_rem,
                     "pre_extra_turns": pre_extra_turns,
                     "pre_hand_bases": pre_hand_bases,
+                    "pre_turn_attr": pre_turn_attr,
                     "sim_advanced_turn": bool(sim.turn > pre_turn),
                 }
             if self._active_tracker is not None and hasattr(self._active_tracker, "sync_from_battle_simulator"):

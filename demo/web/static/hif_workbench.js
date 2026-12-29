@@ -35,6 +35,8 @@ const hifState = {
   lastFrameSeq: -1,
   cardDraftById: new Map(), // local working state before saving when needed
   editingCustCardId: null,
+  idolStatsDirty: false,
+  memoryTabSynced: false,
 };
 
 const RARITY_RANK = {
@@ -281,7 +283,7 @@ function renderRosterStage() {
           p_idol_id: idol.id,
           auto_seed_signature: true,
         });
-        await refreshHifState();
+        await refreshHifState({ forceStatsSync: true, forceSlotsRender: true });
         setStage("workbench");
         setActiveTab("run");
         hifState.ctx.showToast(`已选择 [${idol.title}] ${idol.idol_name}`);
@@ -830,6 +832,22 @@ function renderStatOrderBadge(statsOverride = null) {
   }
 }
 
+function syncIdolStatsDom(st, { force = false } = {}) {
+  if (!st) return;
+  if (force) {
+    hifState.idolStatsDirty = false;
+  }
+  const stats = st.idol_stats || {};
+  for (const [id, k] of [["hif-stat-vo", "vocal"], ["hif-stat-da", "dance"], ["hif-stat-vi", "visual"]]) {
+    const el = byId(id);
+    if (!el) continue;
+    if (force || (!hifState.idolStatsDirty && document.activeElement !== el)) {
+      el.value = stats[k] ?? 0;
+    }
+  }
+  renderStatOrderBadge(hifState.idolStatsDirty ? null : stats);
+}
+
 /* ==================== Tab 2: Cards & P-Items Manual/Auto Editor ==================== */
 async function renderLoadoutTab() {
   const st = hifState.state;
@@ -840,12 +858,7 @@ async function renderLoadoutTab() {
   byId("hif-loadout-mode-label").textContent = LOADOUT_MODE_SHORT[lm] || lm;
   byId("hif-loadout-mode-desc").textContent = LOADOUT_MODE_DESC[lm] || "";
 
-  const stats = st.idol_stats || {};
-  for (const [id, k] of [["hif-stat-vo", "vocal"], ["hif-stat-da", "dance"], ["hif-stat-vi", "visual"]]) {
-    const el = byId(id);
-    if (el && document.activeElement !== el) el.value = stats[k] ?? 0;
-  }
-  renderStatOrderBadge();
+  syncIdolStatsDom(st);
 
   // Deck list
   const deckList = byId("hif-deck-list");
@@ -1160,12 +1173,15 @@ async function mutateDeck(transformFn) {
 }
 
 async function saveLoadout(extra = {}) {
-  const payload = {
-    idol_stats: readIdolStatsFromDom(),
-    ...extra,
-  };
+  const payload = { ...extra };
+  if (!extra.seed_signature && !("idol_stats" in extra)) {
+    payload.idol_stats = hifState.idolStatsDirty
+      ? readIdolStatsFromDom()
+      : { ...(hifState.state?.idol_stats || readIdolStatsFromDom()) };
+  }
   await hifState.ctx.apiPost("/api/hif/loadout", payload);
-  await refreshHifState();
+  hifState.idolStatsDirty = false;
+  await refreshHifState({ forceStatsSync: true });
 }
 
 /* ==================== Tab 3: Manual H.I.F Memory Editor ==================== */
@@ -2010,24 +2026,32 @@ export async function exportHifConfigPayload() {
   if (!hifState.ctx) {
     throw new Error("H.I.F 工作台尚未初始化");
   }
-  const domStats = readIdolStatsFromDom();
-  const prevStats = hifState.state?.idol_stats || {};
-  const statsDirty = ["vocal", "dance", "visual"].some(
-    (k) => Number(domStats[k] ?? 0) !== Number(prevStats[k] ?? 0),
-  );
-  if (statsDirty) {
-    await hifState.ctx.apiPost("/api/hif/loadout", { idol_stats: domStats });
+  let statsDirty = false;
+  if (hifState.idolStatsDirty) {
+    const domStats = readIdolStatsFromDom();
+    const prevStats = hifState.state?.idol_stats || {};
+    statsDirty = ["vocal", "dance", "visual"].some(
+      (k) => Number(domStats[k] ?? 0) !== Number(prevStats[k] ?? 0),
+    );
+    if (statsDirty) {
+      await hifState.ctx.apiPost("/api/hif/loadout", { idol_stats: domStats });
+    }
+    hifState.idolStatsDirty = false;
   }
-  const { nextHooks, formChanged } = buildMergedHooksWithForm();
-  const { nextSlots, hasUnsavedChanges } = collectMemorySlotsFromDom({ commitDirtyDrafts: true });
+  const { nextHooks, formChanged } = hifState.memoryTabSynced
+    ? buildMergedHooksWithForm()
+    : { nextHooks: {}, formChanged: false };
+  const { nextSlots, hasUnsavedChanges } = hifState.memoryTabSynced
+    ? collectMemorySlotsFromDom({ commitDirtyDrafts: true })
+    : { nextSlots: [], hasUnsavedChanges: false };
   if (formChanged || hasUnsavedChanges) {
     await hifState.ctx.apiPost("/api/hif/memories", {
       ...(formChanged ? { card_memory_hooks: nextHooks } : {}),
       ...(hasUnsavedChanges ? { memory_slots: nextSlots } : {}),
     });
-    await refreshHifState({ forceSlotsRender: true });
+    await refreshHifState({ forceStatsSync: true, forceSlotsRender: true });
   } else if (statsDirty) {
-    await refreshHifState();
+    await refreshHifState({ forceStatsSync: true });
   }
   const data = await hifState.ctx.apiGet("/api/hif/export-library");
   const defaultName = `hif_config_${data.plan || "logic"}_${data.p_idol_id || "custom"}.json`;
@@ -2039,7 +2063,7 @@ export async function importHifConfigData(data, sourceLabel = "") {
     throw new Error("H.I.F 工作台尚未初始化");
   }
   await hifState.ctx.apiPost("/api/hif/import-library", { data });
-  await refreshHifState({ forceSlotsRender: true });
+  await refreshHifState({ forceStatsSync: true, forceSlotsRender: true });
   setStage("workbench");
   const label = sourceLabel ? sourceLabel.split(/[\\/]/).pop() : "JSON";
   hifState.ctx.showToast(`已从 ${label} 导入 H.I.F 配置`);
@@ -2052,7 +2076,7 @@ function bindHifEvents() {
     card.addEventListener("click", async () => {
       const plan = card.dataset.plan;
       await hifState.ctx.apiPost("/api/hif/select-idol", { plan, p_idol_id: null, auto_seed_signature: false });
-      await refreshHifState();
+      await refreshHifState({ forceStatsSync: true, forceSlotsRender: true });
     });
   }
 
@@ -2079,7 +2103,7 @@ function bindHifEvents() {
     }
     try {
       await hifState.ctx.apiPost("/api/hif/import-library", { filename });
-      await refreshHifState();
+      await refreshHifState({ forceStatsSync: true, forceSlotsRender: true });
       setStage("workbench");
       hifState.ctx.showToast(`已导入配置 ${filename}`);
     } catch (err) {
@@ -2163,24 +2187,31 @@ function bindHifEvents() {
         await hifState.ctx.apiPost("/api/hif/stop");
         hifState.ctx.showToast("已请求停止 H.I.F 自动化");
       } else {
-        const { nextHooks, formChanged } = buildMergedHooksWithForm();
-        const { nextSlots, hasUnsavedChanges } = collectMemorySlotsFromDom({ commitDirtyDrafts: true });
+        const { nextHooks, formChanged } = hifState.memoryTabSynced
+          ? buildMergedHooksWithForm()
+          : { nextHooks: {}, formChanged: false };
+        const { nextSlots, hasUnsavedChanges } = hifState.memoryTabSynced
+          ? collectMemorySlotsFromDom({ commitDirtyDrafts: true })
+          : { nextSlots: [], hasUnsavedChanges: false };
         if (formChanged || hasUnsavedChanges) {
           await hifState.ctx.apiPost("/api/hif/memories", {
             ...(formChanged ? { card_memory_hooks: nextHooks } : {}),
             ...(hasUnsavedChanges ? { memory_slots: nextSlots } : {}),
           });
         }
-        const domStatsStart = readIdolStatsFromDom();
-        const prevStatsStart = hifState.state?.idol_stats || {};
-        if (["vocal", "dance", "visual"].some((k) => Number(domStatsStart[k] ?? 0) !== Number(prevStatsStart[k] ?? 0))) {
-          await hifState.ctx.apiPost("/api/hif/loadout", { idol_stats: domStatsStart });
+        if (hifState.idolStatsDirty) {
+          const domStatsStart = readIdolStatsFromDom();
+          const prevStatsStart = hifState.state?.idol_stats || {};
+          if (["vocal", "dance", "visual"].some((k) => Number(domStatsStart[k] ?? 0) !== Number(prevStatsStart[k] ?? 0))) {
+            await hifState.ctx.apiPost("/api/hif/loadout", { idol_stats: domStatsStart });
+          }
+          hifState.idolStatsDirty = false;
         }
         await saveRunConfig();
         await hifState.ctx.apiPost("/api/hif/start");
         hifState.ctx.showToast("H.I.F 自动化任务已启动！");
       }
-      await refreshHifState({ forceSlotsRender: true });
+      await refreshHifState({ forceStatsSync: true, forceSlotsRender: true });
     } catch (err) {
       hifState.ctx.showToast(`操作失败: ${err.message}`);
     }
@@ -2321,8 +2352,12 @@ function bindHifEvents() {
   for (const statId of ["hif-stat-vo", "hif-stat-da", "hif-stat-vi"]) {
     const statEl = byId(statId);
     if (statEl) {
-      statEl.addEventListener("input", () => renderStatOrderBadge());
+      statEl.addEventListener("input", () => {
+        hifState.idolStatsDirty = true;
+        renderStatOrderBadge();
+      });
       statEl.addEventListener("change", async () => {
+        hifState.idolStatsDirty = true;
         renderStatOrderBadge();
         await saveLoadout();
       });
@@ -2560,8 +2595,17 @@ export async function refreshHifState(options = {}) {
     renderRosterStage();
     renderWorkbenchHeader();
     renderRunTab();
+    // Always keep Tab 2 stat inputs & priority badge synced with backend state even when Tab 2 is hidden
+    syncIdolStatsDom(st, { force: Boolean(options.forceStatsSync) });
     if (hifState.activeTab === "loadout") await renderLoadoutTab();
-    if (hifState.activeTab === "memory") await renderMemoryTab(options);
+    if (hifState.activeTab === "memory") {
+      await renderMemoryTab(options);
+      hifState.memoryTabSynced = true;
+    } else if (options.forceSlotsRender) {
+      hifState.memoryTabSynced = false;
+      const slotsGrid = byId("hif-memory-slots-grid");
+      if (slotsGrid) slotsGrid.replaceChildren();
+    }
     if (hifState.activeTab === "prefs") await renderPrefsTab();
   } catch (err) {
     hifState.ctx.showToast(`加载 H.I.F 工作台失败: ${err.message}`);
@@ -2573,7 +2617,7 @@ export async function initHifWorkbench(ctx) {
   bindHifEvents();
   try {
     hifState.catalog = await ctx.apiGet("/api/hif/catalog");
-    await refreshHifState();
+    await refreshHifState({ forceStatsSync: true, forceSlotsRender: true });
     if (hifState.state?.selected_p_idol_id || (hifState.state?.deck_ids || []).length > 0) {
       setStage("workbench");
     } else {

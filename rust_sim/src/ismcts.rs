@@ -449,7 +449,9 @@ impl ISMCTSSearcherCore {
                         if !naked_burst.is_empty() && naked_burst.len() < updated.len() {
                             updated.retain(|a| !naked_burst.contains(a));
                         }
-                        if eff_rem >= 2 {
+                        let force_combo =
+                            km_ready || (sn_ready && sim.should_force_drink25_senobi_combo_now());
+                        if eff_rem >= 2 && force_combo {
                             let combo_pool: Vec<usize> = updated
                                 .iter()
                                 .copied()

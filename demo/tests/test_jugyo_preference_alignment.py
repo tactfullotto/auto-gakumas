@@ -564,3 +564,126 @@ def test_manual_idol_stats_override_training_priority_for_misuzu_main_da(tmp_pat
         assert lib_payload["is_custom_stat_order"] is True
     finally:
         db.close()
+
+
+def test_schedule_da_main_174_tiebreak_and_sp_two_step_continuity():
+    """Verify #174 Kotone (Da>Vi>Vo) breaks multi-SP ties for Da, and 2-step SP tap keeps SP tile locked
+    when the 2nd frame obscures the SP badge (reproducing run 145955 W2 Step 43->44 & W5 Step 130->131)."""
+    db = GakumasDB("gakumas_library.db")
+    try:
+        tracker = GameStateTracker(plan="logic", p_idol_id=174)
+        tracker.set_configured_idol_stats(
+            {"vocal": 1400, "dance": 2400, "visual": 1800},
+            p_idol_id=174,
+            db=db,
+        )
+        assert tracker.preferred_stat_order is None
+
+        ag = LocalHybridDecisionAgent(
+            db=db,
+            planner_cfg=LiveBattlePlannerConfig(ppo_episodes=4, ismcts_simulations=4),
+        )
+        try:
+            ag.bind_tracker(tracker)
+            ag.set_configured_idol_stats({"vocal": 1400, "dance": 2400, "visual": 1800}, p_idol_id=174)
+
+            obs_w5 = ScreenObservation(
+                scene_type="produce_schedule",
+                plan="logic",
+                scenario_id="hif_honsen",
+                week=5,
+                stamina=27,
+                max_stamina=45,
+                idol_stats={"vocal": 1365, "dance": 2491, "visual": 2041},
+            )
+            multi_sp_acts = [
+                LegalAction(
+                    choice_id=0,
+                    action_type="pick_option",
+                    description="Vo.SP公開レッスン",
+                    bbox=BoundingBox(xmin=50, ymin=1260, xmax=200, ymax=1420),
+                    payload={"name": "Vo.SP公開レッスン", "is_sp": True},
+                ),
+                LegalAction(
+                    choice_id=1,
+                    action_type="pick_option",
+                    description="Da.SP公開レッスン",
+                    bbox=BoundingBox(xmin=250, ymin=1260, xmax=400, ymax=1420),
+                    payload={"name": "Da.SP公開レッスン", "is_sp": True},
+                ),
+                LegalAction(
+                    choice_id=2,
+                    action_type="pick_option",
+                    description="Vi.公開レッスン",
+                    bbox=BoundingBox(xmin=450, ymin=1260, xmax=600, ymax=1420),
+                    payload={"name": "Vi.公開レッスン"},
+                ),
+            ]
+            # Multi-SP tie-break with #174 default Da>Vi>Vo must pick Da.SP (choice_id=1), never Vo.SP
+            dec_sp = ag.decide("", multi_sp_acts, obs=obs_w5, p_idol_id=174)
+            assert dec_sp.choice_id == 1
+            assert "order=Da>Vi>Vo" in dec_sp.reason
+
+            # 2-step SP continuity: suppose only Vi rolls SP on W2, then frame 2 hides the SP badge
+            obs_w2 = obs_w5.model_copy(update={"week": 2, "stamina": 40})
+            vi_sp_only = [
+                LegalAction(
+                    choice_id=0,
+                    action_type="pick_option",
+                    description="Vo.公開レッスン",
+                    bbox=BoundingBox(xmin=50, ymin=1260, xmax=200, ymax=1420),
+                    payload={"name": "Vo.公開レッスン"},
+                ),
+                LegalAction(
+                    choice_id=1,
+                    action_type="pick_option",
+                    description="Da.公開レッスン",
+                    bbox=BoundingBox(xmin=250, ymin=1260, xmax=400, ymax=1420),
+                    payload={"name": "Da.公開レッスン"},
+                ),
+                LegalAction(
+                    choice_id=2,
+                    action_type="pick_option",
+                    description="Vi.SP公開レッスン",
+                    bbox=BoundingBox(xmin=450, ymin=1260, xmax=600, ymax=1420),
+                    payload={"name": "Vi.SP公開レッスン", "is_sp": True},
+                ),
+            ]
+            dec_w2_s1 = ag.decide("", vi_sp_only, obs=obs_w2, p_idol_id=174)
+            assert dec_w2_s1.choice_id == 2
+
+            plain_lessons = [
+                LegalAction(
+                    choice_id=0,
+                    action_type="pick_option",
+                    description="Vo.公開レッスン",
+                    bbox=BoundingBox(xmin=50, ymin=1260, xmax=200, ymax=1420),
+                    payload={"name": "Vo.公開レッスン"},
+                ),
+                LegalAction(
+                    choice_id=1,
+                    action_type="pick_option",
+                    description="Da.公開レッスン",
+                    bbox=BoundingBox(xmin=250, ymin=1260, xmax=400, ymax=1420),
+                    payload={"name": "Da.公開レッスン"},
+                ),
+                LegalAction(
+                    choice_id=2,
+                    action_type="pick_option",
+                    description="Vi.公開レッスン",
+                    bbox=BoundingBox(xmin=450, ymin=1260, xmax=600, ymax=1420),
+                    payload={"name": "Vi.公開レッスン"},
+                ),
+            ]
+            # Frame 2 on the same week W2 must stay on Vi (choice_id=2) instead of switching away to Da!
+            dec_w2_s2 = ag.decide("", plain_lessons, obs=obs_w2, p_idol_id=174)
+            assert dec_w2_s2.choice_id == 2
+            assert "confirmed 2nd tap" in dec_w2_s2.reason
+
+            # After advancing to W5 with no SP tiles, continuity expires and Da.公開レッスン wins normally
+            dec_w5_plain = ag.decide("", plain_lessons, obs=obs_w5, p_idol_id=174)
+            assert dec_w5_plain.choice_id == 1
+        finally:
+            ag.close()
+    finally:
+        db.close()

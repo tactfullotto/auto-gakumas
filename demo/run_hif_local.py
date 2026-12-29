@@ -29,6 +29,8 @@ from demo.sim.live_battle_planner import (
 )
 from demo.vision.loadout_scanner import HifLoadoutScanner
 
+logger = logging.getLogger(__name__)
+
 
 def _parse_host_port(addr: str) -> tuple[str, int]:
     if ":" in addr:
@@ -465,6 +467,12 @@ def build_local_hif_runner(
                 clean_stats = {str(k): int(v or 0) for k, v in saved_stats.items()}
                 runner.tracker.set_configured_idol_stats(clean_stats, p_idol_id=init_pid_arg, db=db)
                 agent.set_configured_idol_stats(clean_stats, p_idol_id=init_pid_arg)
+                logger.info(
+                    "Configured idol_stats (manual): p_idol=%s stats=%s custom_order=%s",
+                    init_pid_arg,
+                    clean_stats,
+                    runner.tracker.preferred_stat_order,
+                )
                 if max(clean_stats.values(), default=0) > 300:
                     runner.tracker.idol_stats = dict(clean_stats)
                     if reco_inner is not None and hasattr(reco_inner, "_last_stats"):
@@ -500,6 +508,13 @@ def build_local_hif_runner(
                 clean_stats = {str(k): int(v or 0) for k, v in saved_stats.items()}
                 runner.tracker.set_configured_idol_stats(clean_stats, p_idol_id=init_pid_arg, db=db)
                 agent.set_configured_idol_stats(clean_stats, p_idol_id=init_pid_arg)
+                logger.info(
+                    "Configured idol_stats (%s): p_idol=%s stats=%s custom_order=%s",
+                    mode_l,
+                    init_pid_arg,
+                    clean_stats,
+                    runner.tracker.preferred_stat_order,
+                )
                 if max(clean_stats.values(), default=0) > 300:
                     runner.tracker.idol_stats = dict(clean_stats)
 

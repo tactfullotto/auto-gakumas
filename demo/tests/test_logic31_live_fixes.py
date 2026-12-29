@@ -1264,3 +1264,156 @@ def test_temp_in_battle_upgrade_never_mutates_produce_deck(db: GakumasDB) -> Non
         turns_remaining=12,
     )
     assert 153 in tr_c.produce_deck and 152 not in tr_c.produce_deck
+
+
+def test_w8_shop_fills_4th_drink_at_110p_and_bails_out_of_unauthorized_customize():
+    """Regression for Run #3 W8 shop:
+    1) With P=110, drinks=3/4, refresh=50P (110 >= 50+50), shop MUST refresh to fill Drink #4
+       instead of abandoning 4/4 drinks to enter カスタマイズ.
+    2) If an accidental tap enters the カスタマイズ card-selection grid during a W8 shop visit
+       when `_decide_shop` never authorized `カスタマイズ`, `_decide_card_reward` must immediately
+       back out via `もどる` without spending P-points."""
+    db = GakumasDB("gakumas_library.db")
+    agent = LocalHybridDecisionAgent(
+        db=db,
+        planner_cfg=LiveBattlePlannerConfig(ppo_episodes=4, ismcts_simulations=4),
+    )
+    tr = GameStateTracker(plan="logic", p_idol_id=174, scenario_id="hif_honsen")
+    tr.produce_deck = [953, 955, 171, 772, 153, 399, 137]
+    agent.bind_tracker(tr)
+
+    # 1) P=110, drinks=3/4, no unbanned drink on shelf, refresh=50P -> MUST refresh (not customize!)
+    obs_shop_110 = ScreenObservation(
+        scene_type="shop",
+        plan="logic",
+        scenario_id="hif_honsen",
+        week=8,
+        total_weeks=9,
+        week_activity="インターバル",
+        p_points=110,
+        drinks=[
+            RecognizedDrink(drink_id=14, name="センブリソーダ", bbox=BB),
+            RecognizedDrink(drink_id=24, name="厳選初星ブレンド", bbox=BB),
+            RecognizedDrink(drink_id=9, name="ミックススムージー", bbox=BB),
+        ],
+        raw_text="インターバル Pポイント 110",
+    )
+    shop_acts = [
+        LegalAction(
+            choice_id=0,
+            action_type="pick_option",
+            description="リフレッシュ (50P)",
+            bbox=BB,
+            payload={"name": "リフレッシュ", "shop_slot_key": "リフレッシュ", "price": 50},
+        ),
+        LegalAction(
+            choice_id=1,
+            action_type="pick_option",
+            description="スキルカードカスタマイズ",
+            bbox=BB,
+            payload={"name": "カスタマイズ", "shop_slot_key": "カスタマイズ", "price": 40},
+        ),
+        LegalAction(
+            choice_id=2,
+            action_type="pick_option",
+            description="終了",
+            bbox=BB,
+            payload={"name": "終了", "shop_slot_key": "終了", "price": 0},
+        ),
+    ]
+    dec_shop = agent._decide_shop(shop_acts, obs_shop_110, p_idol_id=174)
+    assert dec_shop.choice_id == 0, f"Expected リフレッシュ(50P) to fill 4th drink at 110P, got {dec_shop}"
+    assert agent._shop_customize_authorized is False
+
+    # 2) Accidental entry into カスタマイズ grid while unauthorized -> MUST click もどる immediately!
+    obs_accidental_cust = ScreenObservation(
+        scene_type="card_reward",
+        plan="logic",
+        scenario_id="hif_honsen",
+        week=8,
+        total_weeks=9,
+        p_points=495,
+        drinks=[RecognizedDrink(drink_id=14, name="センブリソーダ", bbox=BB)],
+        raw_text="カスタマイズ カスタマイズ可能スキルカード あと2枚 イメトレ+",
+    )
+    cust_grid_acts = [
+        LegalAction(
+            choice_id=0,
+            action_type="pick_option",
+            description="カスタマイズする",
+            bbox=BB,
+            payload={"name": "カスタマイズする", "card_id": 135},
+        ),
+        LegalAction(
+            choice_id=1,
+            action_type="pick_option",
+            description="もどる",
+            bbox=BB,
+            payload={"name": "もどる"},
+        ),
+    ]
+    dec_bail = agent._decide_card_reward(cust_grid_acts, obs_accidental_cust, p_idol_id=174)
+    assert dec_bail.choice_id == 1, f"Expected immediate もどる bailout on unauthorized customize, got {dec_bail}"
+
+    # 3) Control: once drinks are 4/4 and _decide_shop authorizes カスタマイズ, customize grid proceeds normally!
+    obs_shop_4 = ScreenObservation(
+        scene_type="shop",
+        plan="logic",
+        scenario_id="hif_honsen",
+        week=8,
+        total_weeks=9,
+        week_activity="インターバル",
+        p_points=200,
+        drinks=[
+            RecognizedDrink(drink_id=14, name="センブリソーダ", bbox=BB),
+            RecognizedDrink(drink_id=24, name="厳選初星ブレンド", bbox=BB),
+            RecognizedDrink(drink_id=9, name="ミックススムージー", bbox=BB),
+            RecognizedDrink(drink_id=25, name="特製ハツボシエキス", bbox=BB),
+        ],
+        raw_text="インターバル Pポイント 200",
+    )
+    dec_auth = agent._decide_shop(shop_acts, obs_shop_4, p_idol_id=174)
+    assert dec_auth.choice_id == 1
+    assert agent._shop_customize_authorized is True
+    dec_ok = agent._decide_card_reward(cust_grid_acts, obs_accidental_cust, p_idol_id=174)
+    assert dec_ok.choice_id == 0, f"Authorized customize should proceed, got {dec_ok}"
+
+
+def test_shop_obtain_pill_never_routes_to_produce_event():
+    """Regression for Run #3 W8 S231: dimmed post-purchase drink obtain popup whose pill OCR reads
+    `◇・パラメータ上昇量増加10%(5ターン)` over インターバル must return single-tap upper-center
+    `popup: 次へ`, NEVER `produce_event` (whose double-tap lands on スキルカードカスタマイズ)."""
+    import numpy as np
+    from demo.vision.live_adb_recognizer import LiveScreenRecognizer
+
+    db = GakumasDB("gakumas_library.db")
+    reco = LiveScreenRecognizer(db=db, scenario_id="hif_honsen")
+    frame = np.full((1600, 720, 3), 80, dtype=np.uint8)
+    def _fake_ocr_rec(img):
+        h_i, w_i = img.shape[:2]
+        if h_i >= 1500:
+            return {
+                "text": "インターバル 495",
+                "lines": [
+                    {"text": "インターバル", "bbox": [40, 30, 200, 70]},
+                    {"text": "495", "bbox": [340, 95, 420, 125]},
+                ],
+            }
+        # Header badge crop (top-left) returns インターバル; bottom dock crops return empty
+        if h_i <= 160 and w_i <= 360:
+            return {"text": "インターバル", "lines": [{"text": "インターバル", "bbox": [10, 10, 160, 50]}]}
+        return {"text": "", "lines": []}
+
+    reco.ocr = type("FakeOcr", (), {"recognize_array": staticmethod(_fake_ocr_rec)})()
+    reco.en_ocr = reco.ocr
+    reco._find_event_choice_pills = lambda _f, _l, _w, _h: [  # type: ignore[method-assign]
+        {"text": "◇・パラメータ上昇量増加10%(5ターン)", "bbox": [120, 1060, 600, 1130], "is_selected": False},
+        {"text": "スキルカードを2枚引く", "bbox": [120, 1150, 600, 1210], "is_selected": False},
+    ]
+    reco._ocr_bottom_orange_button = lambda _f, _w, _h: None  # type: ignore[method-assign]
+
+    obs = reco.recognize(frame, plan="logic")
+    assert obs.scene_type == "popup", f"Expected safe single-tap popup, got {obs.scene_type}"
+    assert obs.options and obs.options[0]["name"] == "次へ"
+    opt_bb = obs.options[0]["bbox"]
+    assert opt_bb["ymax"] < int(1600 * 0.62), f"Obtain popup tap must stay above カスタマイズ (y~1095), got {opt_bb}"

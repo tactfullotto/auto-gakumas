@@ -2088,6 +2088,148 @@ def test_hif_configs_subfolder_save_catalog_import_and_persistence(tmp_path):
     assert not Path("demo/state").exists()
 
 
+def test_hif_workbench_hidden_tab_stats_not_overwritten_on_restart(tmp_path):
+    """Regression: restarting on a Da-main idol (#174) and clicking Start/Export from Tab 1
+    must never overwrite backend idol_stats with Tab 2's static HTML defaults (2400/1400/1800)."""
+    js_src = (Path(__file__).resolve().parents[1] / "web" / "static" / "hif_workbench.js").read_text(
+        encoding="utf-8"
+    )
+    # 1. refreshHifState must unconditionally sync Tab 2 stat inputs before checking activeTab === 'loadout'
+    refresh_block = js_src.split("export async function refreshHifState", 1)[1].split(
+        "export async function initHifWorkbench", 1
+    )[0]
+    sync_pos = refresh_block.find("syncIdolStatsDom(st")
+    loadout_pos = refresh_block.find('if (hifState.activeTab === "loadout")')
+    assert sync_pos != -1 and loadout_pos != -1 and sync_pos < loadout_pos
+
+    # 2. Both exportHifConfigPayload and toggleRun must gate /api/hif/loadout stat pushes on idolStatsDirty
+    export_block = js_src.split("export async function exportHifConfigPayload", 1)[1].split(
+        "export async function importHifConfigData", 1
+    )[0]
+    assert "if (hifState.idolStatsDirty)" in export_block
+    assert "hifState.memoryTabSynced" in export_block
+
+    toggle_block = js_src.split("const toggleRun = async () =>", 1)[1].split(
+        'byId("btn-hif-launch")', 1
+    )[0]
+    assert "if (hifState.idolStatsDirty)" in toggle_block
+    assert "hifState.memoryTabSynced" in toggle_block
+
+    # 3. Backend persistence round-trip for #174 (Da>Vi>Vo) keeps is_custom_stat_order=False across restart
+    logs_dir = tmp_path / "logs"
+    configs_dir = tmp_path / "configs"
+    httpd, manager = create_web_server(
+        host="127.0.0.1",
+        port=0,
+        auto_preview=False,
+        logs_dir=logs_dir,
+        configs_dir=configs_dir,
+        persist_runtime_settings=True,
+    )
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        st_sel, sel_res = _post_json(
+            f"{base_url}/api/hif/select-idol",
+            {"plan": "logic", "p_idol_id": 174, "auto_seed_signature": True},
+        )
+        assert st_sel == 200
+        assert sel_res["state"]["idol_stats"] == {"dance": 2400, "visual": 1800, "vocal": 1400}
+        assert sel_res["state"]["effective_stat_order"] == ["dance", "visual", "vocal"]
+        assert sel_res["state"]["is_custom_stat_order"] is False
+    finally:
+        manager.stop_all()
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=3.0)
+        manager.close()
+
+    httpd2, manager2 = create_web_server(
+        host="127.0.0.1",
+        port=0,
+        auto_preview=False,
+        logs_dir=logs_dir,
+        configs_dir=configs_dir,
+        persist_runtime_settings=True,
+    )
+    try:
+        st2 = manager2.hif.get_state()
+        assert st2["selected_p_idol_id"] == 174
+        assert st2["idol_stats"] == {"dance": 2400, "visual": 1800, "vocal": 1400}
+        assert st2["effective_stat_order"] == ["dance", "visual", "vocal"]
+        assert st2["is_custom_stat_order"] is False
+    finally:
+        manager2.close()
+        httpd2.server_close()
+
+
+def test_static_and_asset_mime_types_ignore_polluted_windows_registry(monkeypatch):
+    """Regression for GitHub issue #2: Windows HKCU\\Software\\Classes\\.js Content Type=text/plain
+    must never make /static/app.js or other static/asset responses fail browser strict MIME checks."""
+    import mimetypes
+    from demo.web.server import _guess_static_content_type
+
+    monkeypatch.setattr(mimetypes, "guess_type", lambda _path: ("text/plain", None))
+
+    # Helper checks across common web types (including uppercase suffixes)
+    assert _guess_static_content_type(Path("app.js")) == "text/javascript; charset=utf-8"
+    assert _guess_static_content_type(Path("APP.JS")) == "text/javascript; charset=utf-8"
+    assert _guess_static_content_type(Path("mod.mjs")) == "text/javascript; charset=utf-8"
+    assert _guess_static_content_type(Path("styles.css")) == "text/css; charset=utf-8"
+    assert _guess_static_content_type(Path("index.html")) == "text/html; charset=utf-8"
+    assert _guess_static_content_type(Path("data.json")) == "application/json; charset=utf-8"
+    assert _guess_static_content_type(Path("icon.svg")) == "image/svg+xml"
+    assert _guess_static_content_type(Path("card.PNG")) == "image/png"
+    assert _guess_static_content_type(Path("img.webp")) == "image/webp"
+    assert _guess_static_content_type(Path("font.woff2")) == "font/woff2"
+    assert _guess_static_content_type(Path("sim.wasm")) == "application/wasm"
+    # Unknown extension falls back to mimetypes.guess_type / application/octet-stream
+    assert _guess_static_content_type(Path("notes.customext")) == "text/plain"
+    monkeypatch.setattr(mimetypes, "guess_type", lambda _path: (None, None))
+    assert _guess_static_content_type(Path("blob.unknownbin")) == "application/octet-stream"
+
+    # Re-poison mimetypes.guess_type and verify live HTTP responses
+    monkeypatch.setattr(mimetypes, "guess_type", lambda _path: ("text/plain", None))
+
+    httpd, manager = create_web_server(host="127.0.0.1", port=0, auto_preview=False)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        for path, expected_ctype in (
+            ("/static/app.js", "text/javascript; charset=utf-8"),
+            ("/static/hif_workbench.js", "text/javascript; charset=utf-8"),
+            ("/static/styles.css", "text/css; charset=utf-8"),
+            ("/static/index.html", "text/html; charset=utf-8"),
+        ):
+            status, headers, body = _get_bytes(f"{base_url}{path}")
+            assert status == 200
+            assert headers.get("Content-Type") == expected_ctype
+            assert len(body) > 0
+
+        # /assets/ PNG must also return image/png instead of text/plain
+        cards_dir = Path(__file__).resolve().parents[2] / "cards"
+        sample_png = next(cards_dir.glob("*.png"), None)
+        if sample_png is not None:
+            status_a, headers_a, body_a = _get_bytes(f"{base_url}/assets/cards/{sample_png.name}")
+            assert status_a == 200
+            assert headers_a.get("Content-Type") == "image/png"
+            assert body_a.startswith(b"\x89PNG")
+
+        # /favicon.ico returns cleanly without 404 console noise
+        status_fav, _headers_fav, _body_fav = _get_bytes(f"{base_url}/favicon.ico")
+        assert status_fav in (200, 204)
+    finally:
+        manager.stop_all()
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=3.0)
+        manager.close()
+
+
 
 
 

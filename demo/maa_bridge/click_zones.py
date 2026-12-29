@@ -87,6 +87,7 @@ _PILL_NAME_KEYWORDS = (
     "決定",
     "受け取る",
     "受け取らない",
+    "残す",
     "キャンセル",
     "再抽選",
     "捨てる",
@@ -243,8 +244,16 @@ def refine_action_click_box(
             y1 = max(int(round(fh * 0.72)), y1 - lift_px)
             y2 = max(y1 + 24, y2 - lift_px)
         box_raw = BoundingBox(xmin=x1, ymin=y1, xmax=x2, ymax=y2)
-        inset_x = 0.22 if n_hand_slots >= 5 else 0.18
-        return shrink_bbox_to_safe_zone(box_raw, shape="card", inset_x=inset_x, inset_y=0.12, frame_size=frame_size), "card"
+        if n_hand_slots >= 5:
+            return shrink_bbox_to_safe_zone(
+                box_raw,
+                shape="card",
+                inset_x=0.30,
+                inset_y=0.14,
+                max_inset_px=42,
+                frame_size=frame_size,
+            ), "card"
+        return shrink_bbox_to_safe_zone(box_raw, shape="card", inset_x=0.18, inset_y=0.12, frame_size=frame_size), "card"
 
     # 2. Cutscene / skip generic screen-continue tap: widen safely across comfortable mid-lower band
     if scene == "skip" and name == "点击屏幕继续" and len(getattr(obs, "options", None) or []) <= 1:

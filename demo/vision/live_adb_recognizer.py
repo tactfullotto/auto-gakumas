@@ -111,6 +111,7 @@ class LiveScreenRecognizer:
         self._pending_stamina_streak: int = 0
         self._last_p_points: int = 0
         self._last_turns_remaining: int = 8
+        self._last_extra_turns_badge: int = 0
         self._turn_drop_candidate: Optional[Tuple[int, int]] = None
         self._in_battle_scene: bool = False
         self._seen_produce_hud: bool = False
@@ -721,15 +722,27 @@ class LiveScreenRecognizer:
                     return val_sw
             return None
 
+        is_shop_hud = ("Pポイント" in full_text) or ("交換する" in full_text)
+
         def _is_implausible_p_spike(val: int) -> bool:
             prev = self._last_p_points
-            if prev >= 50 and val > max(2000, prev + 1200):
-                return True
+            if prev >= 50:
+                if val > max(2000, prev + 1200):
+                    return True
+                # Guard icon-edge leading-digit hallucinations (e.g. 380 -> 1380, 200 -> 1200)
+                if (
+                    val >= prev + 500
+                    and len(str(val)) > len(str(prev))
+                    and str(val).endswith(str(prev))
+                ):
+                    return True
+                # Inside a shop, P-points can only decrease (allow small +150 healing margin if prev was slightly low)
+                if is_shop_hud and val > prev + 250:
+                    return True
             if prev == 0 and val > 3500:
                 return True
             return False
 
-        is_shop_hud = ("Pポイント" in full_text) or ("交換する" in full_text)
         if hp_found or is_shop_hud:
             p_sw = _ocr_hud_p_points_sandwich()
             p_wv: Optional[int] = None
@@ -1205,7 +1218,11 @@ class LiveScreenRecognizer:
                 "Pドリンク詳細",
                 "ドリンク詳細",
                 "ンク詳細",
+                "ソク詳細",
+                "リンク詳",
                 "ドリンク詳",
+                "ドリング詳細",
+                "ドリソク詳細",
                 "表示設定",
                 "獲得ガイド表示",
                 "メニュー>設定",
@@ -1373,12 +1390,28 @@ class LiveScreenRecognizer:
         has_achievement_modal = ("アチーブメント達成" in joined) and ("TAPで次へ" not in joined)
         fg_discard_btn = self._detect_drink_discard_button(frame, lines, w, h)
         is_drink_cap_reward = (
-            ("受け取らない" in joined or "Pドリンク所持上限" in joined)
+            (
+                "受け取らない" in joined
+                or "Pドリンク所持上限" in joined
+                or "保持しておくドリンク" in joined
+                or "受け取ったドリンク" in joined
+                or "手持ちのドリンク" in joined
+            )
             and fg_discard_btn is None
             and not any(k in joined for k in ("詳細", "破棄", "捨てる", "捨てますか", "進みますか", "よろしいですか", "確認"))
         )
         is_drink_detail_popup = any(
-            k in joined for k in ("Pドリンク詳細", "ドリンク詳細", "ンク詳細")
+            k in joined or k in norm_joined_early
+            for k in (
+                "Pドリンク詳細",
+                "ドリンク詳細",
+                "ンク詳細",
+                "ソク詳細",
+                "リンク詳",
+                "ドリンク詳",
+                "ドリング詳細",
+                "ドリソク詳細",
+            )
         )
         has_move_to_hand_top_pill_early = (
             any(
@@ -1414,6 +1447,10 @@ class LiveScreenRecognizer:
                     "カスタマイズするスキルカード",
                     "カスタマイズを選",
                     "ドリンクを選",
+                    "Pドリンク所持上限",
+                    "保持しておくドリンク",
+                    "受け取ったドリンク",
+                    "手持ちのドリンク",
                     "手札に移動",
                     "保留へ移動",
                     "保留に移動",
@@ -1677,6 +1714,9 @@ class LiveScreenRecognizer:
                     "ドリンクを選",
                     "ドリンク獲得",
                     "Pドリンク所持上限",
+                    "保持しておくドリンク",
+                    "受け取ったドリンク",
+                    "手持ちのドリンク",
                     "受け取らない",
                     "受け取る",
                     "強化する",
@@ -1857,6 +1897,8 @@ class LiveScreenRecognizer:
 
         # Guard against 授業/おでかけ option tooltips mentioning "スキルカードを選択...セレクトチェンジ"
         has_orange_reward_confirm = False
+        orange_reward_btn: Optional[Dict[str, Any]] = None
+        oc_reward_name = ""
         if (
             (not is_shop_like)
             and (not is_produce_home)
@@ -1868,6 +1910,51 @@ class LiveScreenRecognizer:
         ):
             orange_reward_btn = self._ocr_bottom_orange_button(frame, w, h)
             oc_reward_name = str((orange_reward_btn or {}).get("name") or "").strip().lstrip("ノ")
+            # In battle, tapping a P-drink icon opens the lower 'Pドリンク詳細' sheet with an orange '使う' button.
+            # When bright stage lights make dim_top_backdrop=False and full-frame OCR omits 'Pドリンク詳細',
+            # route orange '使う'/'使用する' without card-selection cues directly to popup (preserving _in_battle_scene),
+            # instead of letting card_reward hijack it and clear _in_battle_scene!
+            if (
+                self._in_battle_scene
+                and oc_reward_name in ("使う", "使用する")
+                and (not is_in_battle_card_modal_early)
+                and (not has_move_to_hand_btn)
+            ):
+                has_explicit_card_select_cue = any(
+                    k in norm_joined
+                    for k in (
+                        "使用するスキルカード",
+                        "使うスキルカード",
+                        "スキルカードを選択",
+                        "スキルカードを選",
+                        "スキルカードが選択されていません",
+                        "再タップで選択",
+                        "手札に移動",
+                        "保留へ移動",
+                        "保留に移動",
+                    )
+                )
+                if not has_explicit_card_select_cue:
+                    if h >= 400 and w >= 240 and not is_drink_detail_popup:
+                        sheet_hdr_txt = self._ocr_crop_upscaled(
+                            frame,
+                            (int(w * 0.06), int(h * 0.64), int(w * 0.94), int(h * 0.78)),
+                            scale=2,
+                            mode="dark_on_light",
+                            pad=10,
+                        )
+                        norm_sheet_hdr = _normalize_katakana_ocr(sheet_hdr_txt)
+                        if any(
+                            dk in sheet_hdr_txt or dk in norm_sheet_hdr
+                            for dk in ("Pドリンク詳細", "ドリンク詳細", "ンク詳細", "ソク詳細", "リンク詳", "ドリンク詳", "詳細")
+                        ):
+                            lines.append(
+                                {
+                                    "text": sheet_hdr_txt.strip() or "Pドリンク詳細",
+                                    "bbox": [int(w * 0.10), int(h * 0.68), int(w * 0.60), int(h * 0.73)],
+                                }
+                            )
+                    return self._parse_popup_screen(frame, lines, active_plan, meta)
             has_orange_reward_confirm = (
                 oc_reward_name
                 in (
@@ -1883,6 +1970,7 @@ class LiveScreenRecognizer:
                 )
                 or (
                     self._in_battle_scene
+                    and is_in_battle_card_modal_early
                     and oc_reward_name in ("使用する", "使う", "選択する", "選択")
                 )
                 or (
@@ -1939,7 +2027,16 @@ class LiveScreenRecognizer:
                     if _is_lav or _is_light:
                         _ev_other_pill_cnt += 1
             has_selected_event_pill = _ev_pink or (_ev_color_sel and _ev_other_pill_cnt >= 1)
-        is_shop_hdr_ctx = ("インターバル" in hdr_label) or ("相談" in hdr_label)
+        is_shop_hdr_ctx = (
+            ("インターバル" in hdr_label)
+            or ("相談" in hdr_label)
+            or any(
+                ("インターバル" in str(ln.get("text") or "") or "相談" in str(ln.get("text") or ""))
+                and ln["bbox"][1] < int(h * 0.14)
+                and ln["bbox"][0] < int(w * 0.45)
+                for ln in lines
+            )
+        )
         is_event_tooltip_hud = (
             (
                 (
@@ -2020,6 +2117,9 @@ class LiveScreenRecognizer:
             or "ドリンク獲得" in norm_joined
             or "受け取らない" in norm_joined
             or "Pドリンク所持上限" in norm_joined
+            or "保持しておくドリンク" in norm_joined
+            or "受け取ったドリンク" in norm_joined
+            or "手持ちのドリンク" in norm_joined
             or "受け取る" in norm_joined
             or "強化確認" in norm_joined
             or (
@@ -2038,6 +2138,9 @@ class LiveScreenRecognizer:
                     "Pドリンク獲得",
                     "ドリンク獲得",
                     "Pドリンク所持上限",
+                    "保持しておくドリンク",
+                    "受け取ったドリンク",
+                    "手持ちのドリンク",
                     "チェンジで獲得",
                     "チェンジする",
                     "手放すスキルカード",
@@ -2083,7 +2186,11 @@ class LiveScreenRecognizer:
         # 5b. Post-purchase shop obtain celebration popup (dimmed overlay over 相談/インターバル where
         # dimmed shop controls fail OCR so `is_shop_like` is False). Must be caught BEFORE
         # `produce_event` so runner NEVER double-taps drink effect text (~y=1090 -> カスタマイズ)!
-        if (not self._in_battle_scene) and (not has_selected_event_pill) and (not ("授業" in hdr_label or "おでかけ" in hdr_label)):
+        if (
+            (not self._in_battle_scene)
+            and (is_shop_hdr_ctx or not has_selected_event_pill)
+            and (not ("授業" in hdr_label or "おでかけ" in hdr_label))
+        ):
             obtain_popup_obs = self._detect_shop_obtain_celebration(
                 frame,
                 lines,
@@ -2100,13 +2207,82 @@ class LiveScreenRecognizer:
                 self._non_battle_streak = 0
                 return obtain_popup_obs
 
-        # 6. Produce event choice screen (guarded against mid-battle modal & Home HUD fallthrough!)
+        # 6. Produce event choice screen (guarded against mid-battle modal, shop obtain popups, & Home HUD fallthrough!)
         has_home_only_hud = ("PLV" in joined_upper) or any(
             hk in joined for hk in ("ガシャ", "コンテスト", "っンテスト", "コミュ", "活動費", "お仕事", "セール中", "プレゼント")
         )
         if (not self._in_battle_scene) and (not has_home_only_hud) and not any(tok in joined for tok in ("TrueEnd", "True End", "TAPで次へ", "アチーブメント", "最終評価", "総合評価", "メモリー")):
             pill_lines = self._find_event_choice_pills(frame, lines, w, h)
             if len(pill_lines) >= 2 or (is_event_tooltip_hud and len(pill_lines) >= 1):
+                _pill_texts = [str(pl.get("text") or "") for pl in pill_lines]
+                _pill_norm_blob = _normalize_katakana_ocr(" ".join(_pill_texts))
+                _pill_drink_detail_hit = any(
+                    any(
+                        dk in pt or dk in _normalize_katakana_ocr(pt)
+                        for dk in ("Pドリンク詳細", "ドリンク詳細", "ンク詳細", "ソク詳細", "リンク詳", "ドリンク詳", "ドリング詳細", "ドリソク詳細")
+                    )
+                    for pt in _pill_texts
+                )
+                if _pill_drink_detail_hit or oc_reward_name in ("使う", "使用する"):
+                    for pl in pill_lines:
+                        if str(pl.get("text") or "").strip():
+                            lines.append({"text": str(pl["text"]), "bbox": list(pl["bbox"])})
+                    return self._parse_popup_screen(frame, lines, active_plan, meta)
+                # Shop screens (インターバル / 相談) NEVER show a multi-option produce_event choice screen.
+                # If pill OCR picked up a post-purchase drink/card obtain effect (e.g. `◇・パラメータ上昇量増加10%(5ターン)`
+                # at y~1095 right over `スキルカードカスタマイズ`), return a safe single-tap upper-center popup instead of
+                # `produce_event` (whose double-tap dismisses the popup on tap 1 and enters カスタマイズ on tap 2!).
+                _pill_shop_obtain_strong = any(
+                    tok in _pill_norm_blob
+                    for tok in (
+                        "を獲得しました",
+                        "ドリンクを獲得",
+                        "スキルカードを獲得",
+                        "パラメータ上昇量増加",
+                        "以降の5ターン",
+                        "以降、ターン終了時",
+                        "固定体力消費",
+                        "スキルカードを2枚引く",
+                        "スキルカード使用数追加",
+                        "手札をすべて入れ替える",
+                        "アクティブスキルカードの効果をもう1回",
+                    )
+                )
+                _pill_shop_obtain_effect = _pill_shop_obtain_strong or ("◇" in _pill_norm_blob)
+                if (
+                    is_shop_hdr_ctx
+                    or _pill_shop_obtain_strong
+                    or (_pill_shop_obtain_effect and dim_top_backdrop)
+                ) and not ("授業" in hdr_label or "おでかけ" in hdr_label):
+                    self._in_battle_scene = False
+                    self._non_battle_streak = 0
+                    return ScreenObservation(
+                        scene_type="popup",
+                        plan=active_plan,
+                        scenario_id=self.scenario_id,
+                        week=meta["week"],
+                        total_weeks=meta["total_weeks"],
+                        week_activity=f"{meta['week_label'] or '商店'} | 獲得演出",
+                        stamina=meta["stamina"],
+                        max_stamina=meta["max_stamina"],
+                        p_points=meta["p_points"],
+                        idol_stats=meta["stats"],
+                        options=[
+                            {
+                                "choice_id": 0,
+                                "name": "次へ",
+                                "title": "次へ (关闭获得演出弹窗)",
+                                "description": "点击屏幕中上部安全区域关闭商店获得演出画面",
+                                "bbox": BoundingBox(
+                                    xmin=int(w * 0.25),
+                                    ymin=int(h * 0.42),
+                                    xmax=int(w * 0.75),
+                                    ymax=int(h * 0.56),
+                                ).model_dump(),
+                            }
+                        ],
+                        raw_text=f"獲得演出 (ショップ購入ポップアップ: {_pill_norm_blob[:80]})",
+                    )
                 self._in_battle_scene = False
                 self._seen_produce_hud = True
                 self._non_battle_streak = 0
@@ -4965,10 +5141,253 @@ class LiveScreenRecognizer:
                 break
         return best
 
+    def _parse_drink_keep_checklist_screen(
+        self,
+        frame: np.ndarray,
+        lines: List[Dict[str, Any]],
+        plan: str,
+        meta: Dict[str, Any],
+    ) -> Optional[ScreenObservation]:
+        """Parse vertical checklist modal `Pドリンク所持上限` (保持しておくドリンクを選んでください / 受け取ったドリンク / 手持ちのドリンク / 残す)."""
+        h, w = frame.shape[:2]
+        if h < 400 or w < 300:
+            return None
+        full_joined = "".join(ln["text"] for ln in lines)
+        norm_joined = _normalize_katakana_ocr(full_joined)
+
+        # 1. Detect right-side checkboxes (orange checked OR gray unchecked) inside modal body y=0.20..0.885, x=0.840..0.915
+        cb_y1, cb_y2 = int(h * 0.20), int(h * 0.885)
+        cb_x1, cb_x2 = int(w * 0.840), int(w * 0.915)
+        strip = frame[cb_y1:cb_y2, cb_x1:cb_x2]
+        if strip.size == 0:
+            return None
+        sr = strip[:, :, 0].astype(np.int16)
+        sg = strip[:, :, 1].astype(np.int16)
+        sb = strip[:, :, 2].astype(np.int16)
+        is_ora = (sr > 215) & (sg > 85) & (sg < 175) & (sb < 55) & ((sr - sb) > 160)
+        is_gray = (np.abs(sr - sg) <= 14) & (np.abs(sg - sb) <= 14) & (sr >= 150) & (sr <= 220)
+        row_cnt = (is_ora | is_gray).sum(axis=1)
+        min_w_px = max(8, int(w * 0.015))
+        min_h_px = max(10, int(h * 0.0085))
+        max_h_px = max(48, int(h * 0.045))
+        cb_spans = [
+            (cb_y1 + s0, cb_y1 + s1)
+            for s0, s1 in self._contiguous_true_spans(np.where(row_cnt >= min_w_px)[0], max_gap=4, min_len=min_h_px)
+            if (s1 - s0) <= max_h_px
+        ]
+        if len(cb_spans) < 2:
+            return None
+
+        # Locate section divider ("手持ちのドリンク") Y position
+        held_hdr_y: Optional[int] = None
+        for ln in lines:
+            if "手持ち" in ln["text"] and ln["bbox"][1] >= int(h * 0.22):
+                held_hdr_y = (ln["bbox"][1] + ln["bbox"][3]) // 2
+                break
+
+        # Bottom `残す` button state & `あとN個選択` counter
+        btn_x1, btn_y1 = int(w * 0.32), int(h * 0.896)
+        btn_x2, btn_y2 = int(w * 0.68), int(h * 0.948)
+        btn_patch = frame[btn_y1:btn_y2, btn_x1:btn_x2]
+        confirm_active = False
+        if btn_patch.size > 0:
+            br = btn_patch[:, :, 0].astype(np.int16)
+            bg = btn_patch[:, :, 1].astype(np.int16)
+            bb = btn_patch[:, :, 2].astype(np.int16)
+            bright_ora = float(((br > 225) & (bg > 95) & (bg < 185) & (bb < 65) & ((br - bb) > 165)).mean())
+            confirm_active = bright_ora >= 0.25
+
+        m_rem = re.search(r"あと\s*(\d+)\s*個", norm_joined)
+        if m_rem is None and not confirm_active:
+            rem_txt = self._ocr_crop_upscaled(
+                frame,
+                (int(w * 0.25), int(h * 0.940), int(w * 0.75), int(h * 0.976)),
+                scale=3,
+                mode="white_on_dark",
+                pad=8,
+            )
+            m_rem = re.search(r"あと\s*(\d+)", _normalize_katakana_ocr(rem_txt))
+
+        # Parse each drink row: checkbox state + icon template match + OCR fallback
+        parsed_rows: List[Dict[str, Any]] = []
+        centers = [(y1 + y2) // 2 for y1, y2 in cb_spans]
+        plan_drinks = self.db.get_drinks_for_plan(plan) or []
+        for idx, (cy1, cy2) in enumerate(cb_spans):
+            cy = centers[idx]
+            cb_patch = frame[cy1:cy2, cb_x1:cb_x2]
+            pr = cb_patch[:, :, 0].astype(np.int16)
+            pg = cb_patch[:, :, 1].astype(np.int16)
+            pb = cb_patch[:, :, 2].astype(np.int16)
+            ora_cnt = int(((pr > 215) & (pg > 85) & (pg < 175) & (pb < 55) & ((pr - pb) > 160)).sum())
+            bg_p = frame[max(0, cy - 14) : min(h, cy + 14), int(w * 0.72) : int(w * 0.82)]
+            warm_bg = False
+            if bg_p.size > 0:
+                mr, mg, mb = float(bg_p[:, :, 0].mean()), float(bg_p[:, :, 1].mean()), float(bg_p[:, :, 2].mean())
+                warm_bg = mr >= 245.0 and mg >= 225.0 and mb <= 215.0 and (mr - mb) >= 30.0
+            is_checked = (ora_cnt >= max(40, int(0.12 * max(1, (cy2 - cy1) * (cb_x2 - cb_x1))))) or (
+                ora_cnt >= 25 and warm_bg
+            )
+
+            ix1, ix2 = int(w * 0.075), int(w * 0.210)
+            iy1, iy2 = max(0, cy - int(h * 0.030)), min(h, cy + int(h * 0.030))
+            cd, score = self._match_square_drink_slot_with_score(frame, ix1, iy1, ix2, iy2)
+            if cd is not None and score < 0.56:
+                cd = None
+
+            # Collect row OCR text for description & fallback drink identification
+            row_top = int((centers[idx - 1] + cy) // 2) if idx > 0 else max(int(h * 0.20), cy - int(h * 0.06))
+            row_bot = int((cy + centers[idx + 1]) // 2) if idx + 1 < len(centers) else min(int(h * 0.89), cy + int(h * 0.06))
+            row_ocr_lines = [
+                ln["text"].strip()
+                for ln in lines
+                if ln["bbox"][0] >= int(w * 0.16)
+                and row_top <= ((ln["bbox"][1] + ln["bbox"][3]) // 2) <= row_bot
+                and not any(hdr in ln["text"] for hdr in ("受け取ったドリンク", "手持ちのドリンク", "保持しておく"))
+            ]
+            row_ocr_txt = " / ".join(row_ocr_lines)
+            if cd is None and row_ocr_txt:
+                row_norm = _normalize_katakana_ocr(row_ocr_txt).replace(" ", "")
+                best_fb: Optional[Dict[str, Any]] = None
+                best_fb_hits = 0
+                for cand_d in plan_drinks:
+                    d_desc = _normalize_katakana_ocr(str(cand_d.get("description") or "")).replace("\n", "")
+                    if not d_desc:
+                        continue
+                    toks = [t for t in re.split(r"[、。・/（）()\s]+", d_desc) if len(t) >= 3]
+                    hits = sum(1 for t in toks if t in row_norm)
+                    if hits > best_fb_hits:
+                        best_fb_hits = hits
+                        best_fb = cand_d
+                if best_fb is not None and best_fb_hits >= 1:
+                    cd = best_fb
+
+            section = "held" if (held_hdr_y is not None and cy > held_hdr_y) else "received"
+            parsed_rows.append({
+                "idx": idx,
+                "cy": cy,
+                "is_checked": bool(is_checked),
+                "section": section,
+                "drink": cd,
+                "ocr_text": row_ocr_txt,
+            })
+
+        checked_count = sum(1 for r in parsed_rows if r["is_checked"])
+        default_cap = 4 if self.scenario_id in ("hif_honsen", "hif") else 3
+        if m_rem is not None:
+            remaining_to_select = int(m_rem.group(1))
+            inferred_cap = checked_count + remaining_to_select
+            keep_cap = inferred_cap if 2 <= inferred_cap <= 5 else default_cap
+        elif confirm_active:
+            remaining_to_select = 0
+            keep_cap = checked_count if 2 <= checked_count <= 5 else default_cap
+        else:
+            remaining_to_select = max(0, default_cap - checked_count)
+            keep_cap = default_cap
+        effective_confirm_active = bool(confirm_active and remaining_to_select == 0)
+
+        options: List[Dict[str, Any]] = []
+        for r in parsed_rows:
+            idx = r["idx"]
+            cy = r["cy"]
+            cd = r["drink"]
+            is_checked = r["is_checked"]
+            sec_zh = "手持ち" if r["section"] == "held" else "新獲得"
+            d_name = str(cd["name"]) if cd else f"候选饮料#{idx + 1}"
+            d_eff = (
+                str(cd.get("description") or "").replace("\n", " / ")
+                if cd
+                else (r["ocr_text"] or "未知效果")
+            )
+            # Safe right-side row/checkbox click zone: well clear of left `i` detail button and right scrollbar
+            row_bbox = BoundingBox(
+                xmin=int(w * 0.56),
+                ymin=max(int(h * 0.21), cy - max(16, int(h * 0.013))),
+                xmax=int(w * 0.895),
+                ymax=min(int(h * 0.875), cy + max(16, int(h * 0.013))),
+            ).model_dump()
+            options.append({
+                "choice_id": len(options),
+                **({"drink_id": int(cd["id"])} if cd else {}),
+                "slot_idx": idx,
+                "is_drink_keep_checklist": True,
+                "is_checked": is_checked,
+                "drink_section": r["section"],
+                "keep_cap": keep_cap,
+                "remaining_to_select": remaining_to_select,
+                "confirm_active": effective_confirm_active,
+                "name": f"保持饮料选项{idx + 1}",
+                "title": f"{'已勾选' if is_checked else '未勾选'} #{idx + 1}《{d_name}》({sec_zh})",
+                "description": f"{'取消勾选' if is_checked else '勾选保留'}第{idx + 1}瓶饮料《{d_name}》({sec_zh}): {d_eff}",
+                "bbox": row_bbox,
+            })
+
+        confirm_bbox = BoundingBox(
+            xmin=btn_x1,
+            ymin=btn_y1,
+            xmax=btn_x2,
+            ymax=btn_y2,
+        ).model_dump()
+        options.append({
+            "choice_id": len(options),
+            "is_drink_keep_checklist": True,
+            "is_keep_confirm": True,
+            "keep_cap": keep_cap,
+            "remaining_to_select": remaining_to_select,
+            "confirm_active": effective_confirm_active,
+            "name": "残す",
+            "title": f"确认保留已勾选的{keep_cap}瓶饮料 (残す)",
+            "description": (
+                f"已选满{keep_cap}瓶饮料，点击底部橙色『残す』按钮确认保留"
+                if effective_confirm_active
+                else f"底部『残す』按钮（当前已选{checked_count}/{keep_cap}，还需选择{remaining_to_select}瓶）"
+            ),
+            "bbox": confirm_bbox,
+        })
+
+        ctx = compute_week_stats_and_stage_bonus(
+            scenario_id=self.scenario_id,
+            week=meta["week"],
+            plan=plan,
+            override_stats=meta["stats"],
+        )
+        return ScreenObservation(
+            scene_type="card_reward",
+            plan=plan,
+            scenario_id=self.scenario_id,
+            week=meta["week"],
+            total_weeks=meta["total_weeks"],
+            week_activity=f"{meta['week_label'] or ctx['week_node'].title} · Pドリンク所持上限({checked_count}/{keep_cap})",
+            stamina=meta["stamina"],
+            max_stamina=meta["max_stamina"],
+            p_points=meta["p_points"],
+            idol_stats=meta["stats"],
+            p_items=ctx["p_items"],
+            stage_bonuses=ctx["stage_bonuses"],
+            drinks=[],
+            options=options,
+            raw_text="\n".join(ln["text"] for ln in lines),
+        )
+
     def _parse_card_reward_screen(self, frame: np.ndarray, lines: List[Dict[str, Any]], plan: str, meta: Dict[str, Any]) -> ScreenObservation:
         h, w = frame.shape[:2]
         full_joined = "".join(ln["text"] for ln in lines)
         norm_joined = _normalize_katakana_ocr(full_joined)
+        is_drink_keep_checklist = (
+            (
+                "保持しておくドリンク" in norm_joined
+                or "受け取ったドリンク" in norm_joined
+                or "手持ちのドリンク" in norm_joined
+                or (
+                    "Pドリンク所持上限" in norm_joined
+                    and ("残す" in norm_joined or bool(re.search(r"あと\s*\d+\s*個", norm_joined)))
+                )
+            )
+            and "受け取らない" not in norm_joined
+        )
+        if is_drink_keep_checklist:
+            checklist_obs = self._parse_drink_keep_checklist_screen(frame, lines, plan, meta)
+            if checklist_obs is not None:
+                return checklist_obs
         held_drinks = self._recognize_bottom_drinks(frame, plan)
         options: List[Dict[str, Any]] = []
 
@@ -5212,7 +5631,32 @@ class LiveScreenRecognizer:
             max_select_count = 2
         else:
             max_select_count = 1
-        self._in_battle_scene = bool(is_battle_card_select_flow)
+        if is_battle_card_select_flow:
+            self._in_battle_scene = True
+        elif (
+            has_reward_receive_cue
+            or is_customize_flow
+            or has_change_or_delete_cue
+            or has_upgrade_header
+            or any(
+                k in norm_joined
+                for k in (
+                    "スキルカード獲得",
+                    "Pドリンク獲得",
+                    "ドリンク獲得",
+                    "Pドリンク所持上限",
+                    "保持しておくドリンク",
+                    "受け取ったドリンク",
+                    "手持ちのドリンク",
+                    "受け取らない",
+                    "再抽選",
+                    "報酬",
+                    "CLEAR",
+                    "PERFECT",
+                )
+            )
+        ):
+            self._in_battle_scene = False
         is_shop_delete_flow = (
             not is_customize_flow
             and not is_battle_card_select_flow
@@ -6593,7 +7037,8 @@ class LiveScreenRecognizer:
         cap_count = 4 if self.scenario_id in ("hif_honsen", "hif") else 3
         held_drinks = self._recognize_bottom_drinks(frame, plan)
         # Any red unaffordable price on the shop grid proves p_pts < price!
-        min_red_price = min((g[6] for g in grid_entries if g[8] and 10 <= g[6] < 999), default=None)
+        # Require >=25P to guard against rim-truncated OCR prices (e.g. 75P -> 15P) crushing real P-points.
+        min_red_price = min((g[6] for g in grid_entries if g[8] and 25 <= g[6] < 999), default=None)
         if min_red_price is not None and p_pts >= min_red_price:
             p_pts = max(0, min_red_price - 1)
         ex_btn_is_rendered_disabled = False
@@ -6646,15 +7091,27 @@ class LiveScreenRecognizer:
                 if matched_dr is not None:
                     ex_extra["drink_id"] = int(matched_dr["id"])
                     pv_name = matched_dr["name"]
-            if "card_id" not in ex_extra and "drink_id" not in ex_extra and selected_key is not None:
+            if selected_key is not None:
                 cached_slot = self._shop_slot_cache.get(f"{selected_key[0]}:{selected_key[1]}")
                 if isinstance(cached_slot, dict):
-                    if cached_slot.get("card_id"):
-                        ex_extra["card_id"] = int(cached_slot["card_id"])
-                    if cached_slot.get("drink_id"):
-                        ex_extra["drink_id"] = int(cached_slot["drink_id"])
-                    if not pv_name and cached_slot.get("name"):
-                        pv_name = str(cached_slot["name"])
+                    if "card_id" not in ex_extra and "drink_id" not in ex_extra:
+                        if cached_slot.get("card_id"):
+                            ex_extra["card_id"] = int(cached_slot["card_id"])
+                        if cached_slot.get("drink_id"):
+                            ex_extra["drink_id"] = int(cached_slot["drink_id"])
+                        if not pv_name and cached_slot.get("name"):
+                            pv_name = str(cached_slot["name"])
+                    cached_price = cached_slot.get("price")
+                    if (
+                        isinstance(cached_price, int)
+                        and 25 <= cached_price < 999
+                        and (
+                            selected_price is None
+                            or selected_price >= 999
+                            or (selected_price < 25 and str(cached_price).endswith(str(selected_price)[-1:]))
+                        )
+                    ):
+                        selected_price = cached_price
             if selected_price is not None and selected_price < 999:
                 ex_extra["price"] = selected_price
             if selected_key is not None:
@@ -6711,9 +7168,23 @@ class LiveScreenRecognizer:
                 else None
             )
             if slot_dr is not None:
-                self._shop_slot_cache[slot_key] = {"drink_id": int(slot_dr["id"]), "name": str(slot_dr["name"])}
+                self._shop_slot_cache[slot_key] = {
+                    "drink_id": int(slot_dr["id"]),
+                    "name": str(slot_dr["name"]),
+                    **({"price": int(price)} if 25 <= price < 999 else {}),
+                }
             elif slot_card is not None:
-                self._shop_slot_cache[slot_key] = {"card_id": int(slot_card["id"]), "name": str(slot_card["name"])}
+                self._shop_slot_cache[slot_key] = {
+                    "card_id": int(slot_card["id"]),
+                    "name": str(slot_card["name"]),
+                    **({"price": int(price)} if 25 <= price < 999 else {}),
+                }
+            elif 25 <= price < 999:
+                prev_c = self._shop_slot_cache.get(slot_key)
+                if isinstance(prev_c, dict):
+                    prev_c["price"] = int(price)
+                else:
+                    self._shop_slot_cache[slot_key] = {"price": int(price)}
             if selected_key == (kind, ci) or slot_key in self._shop_visited_slots:
                 continue
             if (not is_red_unaff) and p_pts >= price:
@@ -7213,10 +7684,30 @@ class LiveScreenRecognizer:
                         r_nums.extend(
                             int(n) for n in re.findall(r"\d{1,3}", oln["text"]) if 5 <= int(n) <= 300
                         )
+                ref_price_band_box = (
+                    max(0, r_box[0]),
+                    min(h - 1, r_box[3]),
+                    min(w, r_box[2]),
+                    min(h, r_box[3] + int(h * 0.038)),
+                )
+                if not r_nums and ref_price_band_box[3] > ref_price_band_box[1] + 4 and ref_price_band_box[2] > ref_price_band_box[0] + 10:
+                    for rp_mode in ("dark_on_light", "raw"):
+                        rp_txt = self._ocr_crop_upscaled(
+                            frame,
+                            ref_price_band_box,
+                            scale=3,
+                            use_en=True,
+                            mode=rp_mode,
+                            pad=12,
+                        )
+                        rp_found = [int(n) for n in re.findall(r"\d{1,3}", rp_txt) if 10 <= int(n) <= 300]
+                        if rp_found:
+                            r_nums.extend(rp_found)
+                            break
                 ref_price = r_nums[-1] if r_nums else 10
                 ref_price_band = frame[
-                    min(h - 1, r_box[3]) : min(h, r_box[3] + int(h * 0.035)),
-                    max(0, r_box[0]) : min(w, r_box[2]),
+                    ref_price_band_box[1] : min(h, r_box[3] + int(h * 0.035)),
+                    ref_price_band_box[0] : ref_price_band_box[2],
                 ]
                 ref_red_px = (
                     int(
@@ -8950,9 +9441,10 @@ class LiveScreenRecognizer:
                             turn_cand = val
             raw_turn_cand = turn_cand
 
-        # Detect blue-on-white "+N" extra-turn pill rendered below the turn multiplier (e.g. #171 私がスター+, #728, #485).
-        # Without adding this badge, the game's base turn circle reaches "1" while "+1" is still active, causing the
-        # planner to treat the penultimate turn as the final turn and fire genki-zeroing finishers 1 turn early!
+        # Detect blue-on-white "+N" extra-turn pill rendered below the turn multiplier (e.g. #171 私がスター+, #955, #728).
+        # Handles both full-brightness frames (white ~255) and dimmed support-card overlay frames (white ~173),
+        # maps WinRT ja OCR's hiragana "ろ" misread of Gakumas's flat-top "3" back to 3, and synthesizes a clean
+        # leading "+" if VFX arcs occlude the original "+" while leaving the digit component intact.
         extra_turns_badge = 0
         if raw_turn_cand is not None and h >= 400 and w >= 240:
             ex_y1, ex_y2 = int(h * 0.071), int(h * 0.103)
@@ -8965,9 +9457,21 @@ class LiveScreenRecognizer:
                 ex_white = (ex_r > 225) & (ex_g > 225) & (ex_b > 225)
                 white_ratio = float(ex_white.mean())
                 if white_ratio >= 0.25:
+                    ex_bg = ex_white
+                else:
+                    # Support-card flash dims the upper HUD (~173,173,173 neutral gray for the white pill)
+                    ex_bg = (
+                        (ex_r > 155)
+                        & (ex_g > 155)
+                        & (ex_b > 155)
+                        & (np.abs(ex_r - ex_g) < 20)
+                        & (np.abs(ex_g - ex_b) < 20)
+                    )
+                    white_ratio = float(ex_bg.mean())
+                if white_ratio >= 0.25:
                     # Confine crisp sky-blue glyph check strictly to the interior of the white rounded pill
                     # so bright stage spotlights (pale white/blue) and background blue outside pill corners never false-trigger.
-                    wy, wx = np.where(ex_white)
+                    wy, wx = np.where(ex_bg)
                     if wy.size >= 40:
                         py1, py2 = int(wy.min()), int(wy.max()) + 1
                         px1, px2 = int(wx.min()), int(wx.max()) + 1
@@ -8982,19 +9486,123 @@ class LiveScreenRecognizer:
                                 pr = pill_core[:, :, 0].astype(np.int16)
                                 pg = pill_core[:, :, 1].astype(np.int16)
                                 pb = pill_core[:, :, 2].astype(np.int16)
-                                core_white_ratio = float(((pr > 225) & (pg > 225) & (pb > 225)).mean())
-                                # Crisp sky-blue "+1" / "+2" ink on pure white pill surface (high B, low R)
-                                crisp_blue = (pb > 200) & (pr < 120) & ((pb - pr) > 90)
+                                bg_ref = max(165, int(np.percentile(pb, 90)))
+                                norm_scale = 255.0 / float(bg_ref)
+                                nr = pr.astype(np.float32) * norm_scale
+                                ng = pg.astype(np.float32) * norm_scale
+                                nb = pb.astype(np.float32) * norm_scale
+                                core_white_ratio = float(
+                                    ((nr > 215) & (ng > 215) & (nb > 215) & (np.abs(nr - nb) < 35)).mean()
+                                )
+                                # Crisp sky-blue "+1" / "+2" / "+3" ink on pill surface (high B, low R)
+                                crisp_blue = (nb > 200) & (nr < 120) & ((nb - nr) > 90)
                                 blue_cnt = int(crisp_blue.sum())
                                 min_blue_px = max(35, int((w / 720.0) * (h / 1600.0) * 55))
                                 if core_white_ratio >= 0.45 and blue_cnt >= min_blue_px:
-                                    badge_num = self._ocr_bw_banner_number(
-                                        crisp_blue,
-                                        prefix="+",
-                                        max_val=4,
-                                        scale=3,
-                                        min_val=1,
-                                    )
+                                    from PIL import ImageOps as _BadgeImageOps
+
+                                    def _parse_badge_digit_txt(raw_txt: str) -> Optional[int]:
+                                        # WinRT ja OCR consistently reads Gakumas's flat-top game-font '3' as 'ろ'
+                                        cleaned_b = (
+                                            _clean_ocr_text(raw_txt)
+                                            .replace("＋", "+")
+                                            .replace("ろ", "3")
+                                            .replace("З", "3")
+                                        )
+                                        m_pl = re.search(r"\+\s*([1-4])\b", cleaned_b)
+                                        if m_pl:
+                                            return int(m_pl.group(1))
+                                        m_solo = re.fullmatch(r"\s*([1-4])\s*", cleaned_b)
+                                        if m_solo:
+                                            return int(m_solo.group(1))
+                                        return None
+
+                                    def _ocr_badge_mask_4x(mask_2d: np.ndarray) -> Optional[int]:
+                                        bw_arr = np.where(mask_2d[:, :, None], 0, 255).astype(np.uint8).repeat(3, axis=2)
+                                        im4 = _BadgeImageOps.expand(
+                                            Image.fromarray(bw_arr).resize(
+                                                (bw_arr.shape[1] * 4, bw_arr.shape[0] * 4),
+                                                Image.Resampling.BICUBIC,
+                                            ),
+                                            30,
+                                            (255, 255, 255),
+                                        )
+                                        arr4 = np.array(im4)
+                                        for ocr_eng in (self.en_ocr, self.ocr):
+                                            val_b = _parse_badge_digit_txt(ocr_eng.recognize_array(arr4).get("text", ""))
+                                            if val_b is not None:
+                                                return val_b
+                                        return None
+
+                                    badge_num = _ocr_badge_mask_4x(crisp_blue)
+                                    if badge_num is None:
+                                        # VFX arcs can slice the leading '+' while leaving the rightmost digit intact:
+                                        # isolate the rightmost tall component and synthesize a crisp '+' to its left.
+                                        num_b, lbl_b, stats_b, _ = cv2.connectedComponentsWithStats(
+                                            crisp_blue.astype(np.uint8)
+                                        )
+                                        comps_b = [
+                                            (
+                                                int(stats_b[i, cv2.CC_STAT_LEFT]),
+                                                int(stats_b[i, cv2.CC_STAT_TOP]),
+                                                int(stats_b[i, cv2.CC_STAT_WIDTH]),
+                                                int(stats_b[i, cv2.CC_STAT_HEIGHT]),
+                                                int(stats_b[i, cv2.CC_STAT_AREA]),
+                                                i,
+                                            )
+                                            for i in range(1, num_b)
+                                            if int(stats_b[i, cv2.CC_STAT_AREA]) >= 6
+                                        ]
+                                        if comps_b:
+                                            comps_b.sort(key=lambda t: t[0])
+                                            tall_comps = [c for c in comps_b if c[3] >= max(10, int(crisp_blue.shape[0] * 0.45))]
+                                            rc = tall_comps[-1] if tall_comps else comps_b[-1]
+                                            rx, ry, rw_c, rh_c, _ra, r_idx = rc
+                                            dig_sub = (lbl_b[ry : ry + rh_c, rx : rx + rw_c] == r_idx)
+                                            plus_sz = max(10, int(round(rh_c * 0.70)))
+                                            bar_t = max(3, int(round(plus_sz * 0.28)))
+                                            for gap_frac in (0.16, 0.25):
+                                                gap_w = max(3, int(round(rh_c * gap_frac)))
+                                                syn_h = max(rh_c + 4, plus_sz + 4)
+                                                syn_w = plus_sz + gap_w + rw_c + 6
+                                                syn_m = np.zeros((syn_h, syn_w), dtype=bool)
+                                                p_y0 = (syn_h - plus_sz) // 2
+                                                p_x0 = 2
+                                                mid_p = plus_sz // 2
+                                                syn_m[p_y0 + mid_p - bar_t // 2 : p_y0 + mid_p + (bar_t + 1) // 2, p_x0 : p_x0 + plus_sz] = True
+                                                syn_m[p_y0 : p_y0 + plus_sz, p_x0 + mid_p - bar_t // 2 : p_x0 + mid_p + (bar_t + 1) // 2] = True
+                                                d_y0 = (syn_h - rh_c) // 2
+                                                d_x0 = p_x0 + plus_sz + gap_w
+                                                syn_m[d_y0 : d_y0 + rh_c, d_x0 : d_x0 + rw_c] = dig_sub
+                                                badge_num = _ocr_badge_mask_4x(syn_m)
+                                                if badge_num is not None:
+                                                    break
+                                            if badge_num is None and len(comps_b) >= 2:
+                                                badge_num = self._ocr_bw_banner_number(
+                                                    lbl_b == r_idx,
+                                                    prefix="T:",
+                                                    max_val=4,
+                                                    scale=3,
+                                                    min_val=1,
+                                                    en_first=True,
+                                                )
+                                    if badge_num is None:
+                                        badge_num = self._ocr_bw_banner_number(
+                                            crisp_blue,
+                                            prefix="T:",
+                                            max_val=4,
+                                            scale=3,
+                                            min_val=1,
+                                            en_first=True,
+                                        )
+                                    if badge_num is None:
+                                        badge_num = self._ocr_bw_banner_number(
+                                            crisp_blue,
+                                            prefix="+",
+                                            max_val=4,
+                                            scale=3,
+                                            min_val=1,
+                                        )
                                     if badge_num is not None and 1 <= badge_num <= 4:
                                         extra_turns_badge = int(badge_num)
                                     elif core_white_ratio >= 0.55 and blue_cnt >= int(min_blue_px * 1.4):
@@ -9004,17 +9612,32 @@ class LiveScreenRecognizer:
 
         if not was_in_battle:
             self._turn_drop_candidate = None
+            self._last_extra_turns_badge = 0
+        if extra_turns_badge > 0:
+            self._last_extra_turns_badge = max(self._last_extra_turns_badge, int(extra_turns_badge))
         if raw_turn_cand is not None and 1 <= raw_turn_cand <= 18:
             if was_in_battle and self._last_turns_remaining > 0:
                 # Within a single continuous battle, remaining turns normally drop by <=2 per step;
                 # if 2+ turns were missed earlier, recover once 2 consecutive battle frames confirm the lower turn.
                 diff_turns = self._last_turns_remaining - raw_turn_cand
-                # Allow +1 turn increase (or +2 only when a >=2 extra-turn pill is visually confirmed)
-                # in addition to normal 0..2 turn decrements; live_battle_planner guards spurious spikes.
-                max_up_turns = 2 if extra_turns_badge >= 2 else 1
+                # Allow +1..+4 turn increase when a matching "+N" extra-turn pill is visually confirmed
+                # (e.g. #955 x2 via #536 = +2, plus #171 = +3), OR when entering the extra-turn phase where
+                # the "+N" pill merges into the main turn circle (e.g. circle 1 (+3) -> circle 3 with no badge).
+                extra_phase_handoff = (
+                    extra_turns_badge == 0
+                    and self._last_extra_turns_badge > 0
+                    and raw_turn_cand > self._last_turns_remaining
+                    and raw_turn_cand <= self._last_extra_turns_badge
+                )
+                max_up_turns = max(
+                    1,
+                    min(4, int(self._last_extra_turns_badge if extra_phase_handoff else extra_turns_badge)),
+                )
                 if raw_turn_cand <= self._last_turns_remaining + max_up_turns and diff_turns <= 2:
                     turns_remaining = raw_turn_cand
                     self._turn_drop_candidate = None
+                    if extra_phase_handoff:
+                        self._last_extra_turns_badge = 0
                 elif raw_turn_cand < self._last_turns_remaining and diff_turns > 2:
                     prev_drop = self._turn_drop_candidate
                     if prev_drop is not None and raw_turn_cand <= prev_drop[0] and (prev_drop[0] - raw_turn_cand) <= 1:

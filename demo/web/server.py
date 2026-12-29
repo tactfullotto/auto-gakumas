@@ -86,6 +86,43 @@ ALLOWED_ASSET_ROOTS = (
 _LOCALHOST_CLIENTS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"})
 _DIALOG_LOCK = threading.Lock()
 
+# Explicit MIME map so Windows registry pollution (e.g. HKCU\Software\Classes\.js
+# Content Type=text/plain) never causes WebView2/browsers to block ES module scripts
+# or stylesheets under strict MIME type checking.
+_STATIC_CONTENT_TYPES: Dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".cjs": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".map": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".avif": "image/avif",
+    ".ico": "image/x-icon",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".ttf": "font/ttf",
+    ".otf": "font/otf",
+    ".wasm": "application/wasm",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+
+def _guess_static_content_type(path: Path) -> str:
+    """Resolve static/asset Content-Type without trusting polluted OS MIME registries."""
+    explicit = _STATIC_CONTENT_TYPES.get(path.suffix.lower())
+    if explicit:
+        return explicit
+    ctype, _ = mimetypes.guess_type(str(path))
+    return ctype or "application/octet-stream"
+
 
 def get_default_desktop_logs_dir() -> Path:
     """Return `<PROJECT_ROOT>/logs` (or AUTOGAKUMAS_LOGS_DIR / LocalAppData fallback)."""
@@ -1832,8 +1869,8 @@ class GakumasWebHandler(BaseHTTPRequestHandler):
         if not candidate.is_file():
             self.send_error(HTTPStatus.NOT_FOUND, "File not found")
             return
-        ctype, _ = mimetypes.guess_type(str(candidate))
-        self._send_bytes(candidate.read_bytes(), ctype or "application/octet-stream", cache_control=cache_control)
+        ctype = _guess_static_content_type(candidate)
+        self._send_bytes(candidate.read_bytes(), ctype, cache_control=cache_control)
 
     def _verify_desktop_access(self, qs: Dict[str, List[str]]) -> bool:
         """Enforce localhost-only access + X-Desktop-Token (or ?token=) when configured."""
@@ -1879,6 +1916,21 @@ class GakumasWebHandler(BaseHTTPRequestHandler):
                 self.send_error(HTTPStatus.NOT_FOUND, "index.html missing")
                 return
             self._send_bytes(index_file.read_bytes(), "text/html; charset=utf-8", cache_control="no-store")
+            return
+
+        if path == "/favicon.ico":
+            favicon_file = STATIC_DIR / "favicon.ico"
+            if favicon_file.is_file():
+                self._send_bytes(
+                    favicon_file.read_bytes(),
+                    _guess_static_content_type(favicon_file),
+                    cache_control="public, max-age=86400",
+                )
+            else:
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
             return
 
         if path.startswith("/static/"):

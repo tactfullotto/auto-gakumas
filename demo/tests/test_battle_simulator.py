@@ -1160,7 +1160,7 @@ def test_trouble_generating_cards_714_715_tracker_and_dominating_guard():
 
         # 2 & 3. Tracker records #23 in battle zones without ever polluting permanent produce_deck
         tr = GameStateTracker(plan="logic", p_idol_id=136, scenario_id="hif_honsen")
-        tr.set_initial_loadout(p_idol_id=136, plan="logic", deck_ids=[800, 714, 715, 135, 23], p_items=[], db=db)
+        tr.set_initial_loadout(p_idol_id=136, plan="logic", deck_ids=[800, 714, 135, 23], p_items=[], db=db)
         tr.start_new_battle(db=db)
         assert tr.produce_deck.count(23) == 1
         tr.sync_observed_hand([SimpleNamespace(card_id=714), SimpleNamespace(card_id=23)], db=db, turn=1, turns_remaining=12)

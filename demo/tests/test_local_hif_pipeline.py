@@ -8134,7 +8134,9 @@ def test_drink22_selected_pill_full_scan_combo163_w6_soudan_and_w8_refresh_fixes
         assert len(rec._shop_visited_slots) == 0
         assert runner_lr.tracker.p_points == 240
 
-        # Consecutive fruitless refresh cap in _decide_shop
+        # Consecutive fruitless refresh behavior in _decide_shop (W8 インターバル):
+        # At refresh_since_purchase=2 with 1/4 drinks & 190P (>= 30+75), MUST keep refreshing to fill drinks
+        # instead of jumping prematurely into カスタマイズ; at refresh_since_purchase=5 (cap hit), falls back cleanly.
         agent.reset_session()
         agent.bind_tracker(tr_t)
         agent._shop_refresh_since_purchase = 2
@@ -8152,6 +8154,10 @@ def test_drink22_selected_pill_full_scan_combo163_w6_soudan_and_w8_refresh_fixes
             LegalAction(choice_id=1, action_type="pick_option", description="カスタマイズ", bbox=BoundingBox(xmin=300, ymin=1050, xmax=500, ymax=1120), payload={"name": "カスタマイズ", "shop_slot_key": "カスタマイズ"}),
             LegalAction(choice_id=2, action_type="pick_option", description="終了", bbox=BoundingBox(xmin=580, ymin=1220, xmax=690, ymax=1270), payload={"name": "終了", "shop_slot_key": "終了"}),
         ]
+        d_still_ref = agent.decide("", acts_w8_cap, obs=obs_w8_cap)
+        assert d_still_ref.choice_id == 0
+
+        agent._shop_refresh_since_purchase = 5
         d_cap = agent.decide("", acts_w8_cap, obs=obs_w8_cap)
         assert d_cap.choice_id == 1
     finally:
@@ -13558,17 +13564,17 @@ def test_sense_kanae_164_165_166_tsubame_167_and_933_mechanics():
         assert sim167.p_item_mental_conc_counters[521] == 0
         sim167.play_card(0)  # #930: conc >=13 -> #521 cnt=1; #933 cnt=1 (no buff yet)
         assert sim167.p_item_mental_conc_counters[521] == 1
-        assert sim167.total_conc_gain_buff() == pytest.approx(0.0)
-        sim167.play_card(0)  # #111: pre_cost mentalCardUsed (#521 cnt=2; #933 cnt=2 -> setConcentrationBuff(0.1, 2)); then processCard adds ceil(4*1.1)=5 conc -> 18 & gc+=3 (<7)
+        assert sim167.total_conc_effect_buff() == pytest.approx(0.0)
+        sim167.play_card(0)  # #111: pre_cost mentalCardUsed (#521 cnt=2; #933 cnt=2 -> setConcentrationEffectBuff(0.1, 2)); then processCard adds +4 conc -> 17 & gc+=3 (<7)
         assert sim167.p_item_mental_conc_counters[521] == 2
-        assert sim167.total_conc_gain_buff() == pytest.approx(0.1)
+        assert sim167.total_conc_effect_buff() == pytest.approx(0.1)
         assert sim167.buffs["goodConditionTurns"] == 3
-        assert sim167.buffs["concentration"] == 18
-        sim167.play_card(0)  # #113: pre_cost mentalCardUsed #521 procs! conc += ceil(6*1.1)=7 -> 25, genki += 5; then #113 adds gc+7 -> #930 procs (+6 gc, -1 conc -> conc=24, gc=3+7+6=16)
+        assert sim167.buffs["concentration"] == 17
+        sim167.play_card(0)  # #113: pre_cost mentalCardUsed #521 procs! conc += 6 -> 23, genki += 5; then #113 adds gc+7 -> #930 procs (+6 gc, -1 conc -> conc=22, gc=3+7+6=16)
         assert sim167.p_item_trigger_counts[521] == 1
         assert sim167.genki == 5
         assert sim167.buffs["goodConditionTurns"] == 16
-        assert sim167.buffs["concentration"] == 24
+        assert sim167.buffs["concentration"] == 22
 
         # Verify #933 fires 3 times total (M#2, M#4, M#6) and #930 can fire twice max
         sim167.hand = [sim167._new_instance(_make_card_config(db, 113)), sim167._new_instance(_make_card_config(db, 113)), sim167._new_instance(_make_card_config(db, 17)), sim167._new_instance(_make_card_config(db, 17))]
@@ -13577,7 +13583,7 @@ def test_sense_kanae_164_165_166_tsubame_167_and_933_mechanics():
         assert sim167.buffs["goodConditionTurns"] == 16 + 13 + 7
         sim167.play_card(0)  # M#6 (#933 3/3 -> buff 0.3)
         sim167.play_card(0)  # M#7 -> stays 0.3 (still 3/3)
-        assert sim167.total_conc_gain_buff() == pytest.approx(0.3)
+        assert sim167.total_conc_effect_buff() == pytest.approx(0.3)
 
         # 5. Encoder 112 dims, order-invariance, stat order, OCR matching, guides & resolve_p_idol_id
         cfg_live167 = build_live_battle_config(
@@ -14618,8 +14624,12 @@ def test_china_114_sora_to_yakusoku_sense_p_item_and_signature_cards():
         assert sim_fin.plan_rules.should_forbid_double_on_card(sim_fin, c619_f.cfg, has_other_double_target=True) is True
         sim_fin.turns_remaining = 1
         sim_fin.card_uses_remaining = 2
-        assert sim_fin.should_hold_for_finisher(card_cfg=c619_f.cfg, fin_window=2) is False
+        # With another playable card (#835) in hand on rem=1 and 2 uses left, hold #619 until the final use!
+        assert sim_fin.should_hold_for_finisher(card_cfg=c619_f.cfg, fin_window=2) is True
         assert sim_fin.plan_rules.should_forbid_double_on_card(sim_fin, c619_f.cfg, has_other_double_target=True) is True
+        sim_fin.card_uses_remaining = 1
+        assert sim_fin.should_hold_for_finisher(card_cfg=c619_f.cfg, fin_window=2) is False
+        sim_fin.card_uses_remaining = 2
         sim_fin.double_card_effect_cards = 0
 
         sim_fin.buffs["goodConditionTurns"] = 20
@@ -14861,24 +14871,24 @@ def test_kotone_106_shuki_sense_mental_only_p_item_and_signature_cards():
         assert sim320.card_uses_remaining == 3
         assert sim320.has_armed_mental_retrigger(same_turn_only=True) is True
 
-        # Coexistence branch: when double_card_effect_cards == 1 is already active, non-L Mental consumes universal 2x first
-        # and #320's mentalCardUsed trigger stays armed (skips firing without spending limit=1)
+        # Coexistence branch: when both timed Mental-only (#320) and untimed double_card_effect_cards == 1 are active,
+        # non-L Mental consumes timed #320 first and preserves untimed double_card_effect_cards == 1 (aligned with v0.2.1)!
         sim_co = sim320.clone()
         sim_co.double_card_effect_cards = 1
         _put_hand(sim_co, next(c for c in sim_co._all_instances.values() if c.uid == c52_3b.uid))
         sim_co.buffs["concentration"] = 20
         c52_co = next(c for c in sim_co.hand if c.uid == c52_3b.uid)
         sim_co.play_card(sim_co.hand.index(c52_co))
-        assert sim_co.buffs["concentration"] == 26  # 2x from double_card_effect_cards
-        assert sim_co.double_card_effect_cards == 0
-        assert sim_co.has_armed_mental_retrigger() is True  # #320 reservation still preserved!
+        assert sim_co.buffs["concentration"] == 26  # 2x from #320 timed mental trigger
+        assert sim_co.double_card_effect_cards == 1  # untimed retrigger preserved!
+        assert sim_co.has_armed_mental_retrigger() is False
 
         # Next-turn survival (T1 -> T2, ttl: 1->0): Mental card on T2 still executes 2x
         sim_t2 = sim320.clone()
         sim_t2.end_turn()
         assert sim_t2.turn == 2
         assert sim_t2.has_armed_mental_retrigger() is True
-        assert sim_t2.has_armed_mental_retrigger(same_turn_only=True) is False
+        assert sim_t2.has_armed_mental_retrigger(same_turn_only=True) is True
         c52_t2 = next(c for c in sim_t2._all_instances.values() if c.cfg.card_id == 52)
         _put_hand(sim_t2, c52_t2)
         sim_t2.card_uses_remaining = 2

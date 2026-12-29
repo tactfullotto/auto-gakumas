@@ -765,7 +765,9 @@ fn narrow_armed_or_combo_for_sim(
                             map_out[aid] = None;
                         }
                     }
-                    if eff_rem >= 2 {
+                    let force_combo =
+                        km_ready || (sn_ready && sim.should_force_drink25_senobi_combo_now());
+                    if eff_rem >= 2 && force_combo {
                         let mut any_kept = false;
                         let mut keep_flags = vec![false; mask_out.len()];
                         for aid in 0..mask_out.len() {

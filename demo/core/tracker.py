@@ -197,6 +197,7 @@ class GameStateTracker:
                 cid for cid in clean_deck
                 if not self._is_foreign_idol_card(cid, db=db)
             ]
+        clean_deck = self._deduplicate_unique_deck_cards(clean_deck, db=db)
         self.produce_deck = clean_deck
         self.equipped_p_items = [dict(it) for it in (p_items or [])]
         self.card_memory_hooks = {
@@ -314,8 +315,49 @@ class GameStateTracker:
             "log": list(self.produce_library_log),
         }
 
+    @staticmethod
+    def _deduplicate_unique_deck_cards(
+        deck_ids: List[int],
+        db: Optional[Any] = None,
+    ) -> List[int]:
+        """Enforce 重複不可 (`is_unique_in_deck` / `is_unique`) uniqueness by card family (`base_id`),
+        preserving order and keeping the upgraded `+` variant if both base and `+` appear."""
+        if not deck_ids or db is None or not hasattr(db, "get_card_by_id"):
+            return list(deck_ids)
+        out: List[int] = []
+        unique_base_pos: Dict[int, Tuple[int, bool]] = {}
+        for raw_cid in deck_ids:
+            cid_i = int(raw_cid or 0)
+            if cid_i <= 0:
+                continue
+            try:
+                row = db.get_card_by_id(cid_i)
+            except Exception:
+                row = None
+            is_u = bool(
+                row is not None
+                and (
+                    row.get("is_unique_in_deck")
+                    or row.get("is_unique")
+                    or ("重複不可" in str(row.get("description") or ""))
+                )
+            )
+            if not is_u:
+                out.append(cid_i)
+                continue
+            base_i = int(row.get("base_id") or cid_i) if row else cid_i
+            is_upg = bool(row.get("upgraded")) if row else False
+            prev = unique_base_pos.get(base_i)
+            if prev is None:
+                unique_base_pos[base_i] = (len(out), is_upg)
+                out.append(cid_i)
+            elif is_upg and not prev[1]:
+                out[prev[0]] = cid_i
+                unique_base_pos[base_i] = (prev[0], True)
+        return out
+
     def sanitize_produce_deck(self, db: Optional[Any] = None) -> None:
-        """Remove temporary battle-generated token cards (e.g. #757/#758, #832/#833) from persistent produce_deck."""
+        """Remove temporary battle-generated token cards (e.g. #757/#758, #832/#833) and duplicate 重複不可 cards from persistent produce_deck."""
         if not self.produce_deck:
             return
         cleaned: List[int] = []
@@ -331,7 +373,7 @@ class GameStateTracker:
                 except Exception:
                     pass
             cleaned.append(cid_i)
-        self.produce_deck = cleaned
+        self.produce_deck = self._deduplicate_unique_deck_cards(cleaned, db=db)
 
     def _is_foreign_idol_card(
         self,
@@ -2398,7 +2440,10 @@ class GameStateTracker:
             self.p_idol_id = int(data["p_idol_id"]) if data["p_idol_id"] is not None else None
         if data.get("scenario_id"):
             self.scenario_id = str(data["scenario_id"]).lower()
-        self.produce_deck = [int(x) for x in (data.get("produce_deck") or [])]
+        self.produce_deck = self._deduplicate_unique_deck_cards(
+            [int(x) for x in (data.get("produce_deck") or [])],
+            db=db,
+        )
         self.equipped_p_items = [dict(it) for it in (data.get("equipped_p_items") or [])]
         self.card_memory_hooks = {
             int(k): dict(v) for k, v in (data.get("card_memory_hooks") or {}).items()

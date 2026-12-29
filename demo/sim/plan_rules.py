@@ -166,6 +166,20 @@ class BasePlanBattleRules:
         """Return True when `#771/#772 せのびの魔法(+)` should be held for its optimal 4-turn landing window."""
         return False
 
+    def should_force_drink25_senobi_combo_now(self, sim: "HeadlessBattleSimulator") -> bool:
+        """Return True when `#25 -> #771/#772` must be forced immediately to avoid missing the landing window."""
+        return False
+
+    def should_hold_zeroing_for_same_turn_uses(
+        self,
+        sim: "HeadlessBattleSimulator",
+        card_cfg: "CardConfig",
+    ) -> bool:
+        """On the true final turn (`eff_rem == 1`) with `card_uses_remaining >= 2`, hold a resource-zeroing
+        finisher (`#152/#153`, `#618/#619`) behind other safe beneficial cards in hand so we don't zero
+        genki / goodConditionTurns before finishing remaining plays."""
+        return False
+
     def drink_draw_count(self, drink: Any) -> int:
         """Count immediate cards added/drawn to hand by a drink (ignoring delayed `at:` triggers)."""
         dsl_l = (drink.dsl_actions or "").lower()
@@ -294,6 +308,82 @@ class BasePlanBattleRules:
         return False
 
 
+def _can_play_other_before_zeroing_safely(
+    sim: "HeadlessBattleSimulator",
+    rules: BasePlanBattleRules,
+    z_cfg: "CardConfig",
+    *,
+    is_logic: bool,
+) -> bool:
+    """Return True if `eff_rem == 1`, `card_uses_remaining >= 2`, and another playable non-trouble,
+    non-zeroing card in hand can be played first without starving `z_cfg`'s cost."""
+    if sim.effective_turns_remaining() != 1 or sim.card_uses_remaining < 2:
+        return False
+    z_inst = next(
+        (c for c in sim.hand if c.cfg.card_id == z_cfg.card_id or c.cfg.base_id == z_cfg.base_id),
+        None,
+    )
+    if z_inst is None or not sim.can_play_card(z_inst):
+        return False
+    z_var, z_amt = sim._effective_cost(z_inst.cfg, owner=z_inst)
+    for other in sim.hand:
+        if other is z_inst:
+            continue
+        if rules.is_trouble_card(other.cfg) or rules.is_resource_zeroing_finisher(other.cfg):
+            continue
+        if not sim.can_play_card(other):
+            continue
+        o_var, o_amt = sim._effective_cost(other.cfg, owner=other)
+        if is_logic:
+            # Don't force a tiny genki-draining filler card ahead of #152/#153 unless it gains genki,
+            # scales score on genki, or is a free action card.
+            if (
+                o_var == "cost"
+                and o_amt > 0
+                and not getattr(other.cfg, "_has_genki_action", False)
+                and not getattr(other.cfg, "_has_genki_score_scaling", False)
+                and not sim.is_free_action_card(other)
+            ):
+                continue
+        else:
+            if (
+                o_var == "goodConditionTurns"
+                and o_amt > 0
+                and not getattr(other.cfg, "_has_score_action", False)
+                and not sim.is_free_action_card(other)
+            ):
+                continue
+        post_buff_delta: Dict[str, int] = {}
+        if o_var == "cost":
+            spend_g = min(sim.genki, o_amt)
+            post_genki = sim.genki - spend_g
+            post_stamina = sim.stamina - (o_amt - spend_g)
+        elif o_var == "stamina":
+            post_genki = sim.genki
+            post_stamina = sim.stamina - o_amt
+        elif o_var == "none":
+            post_genki = sim.genki
+            post_stamina = sim.stamina
+        else:
+            post_genki = sim.genki
+            post_stamina = sim.stamina
+            post_buff_delta[o_var] = o_amt
+        if post_stamina < 0:
+            continue
+        if z_var == "cost":
+            if (post_genki + post_stamina) >= z_amt:
+                return True
+        elif z_var == "stamina":
+            if post_stamina >= z_amt:
+                return True
+        elif z_var == "none":
+            return True
+        else:
+            if (int(sim.buffs.get(z_var, 0) or 0) - post_buff_delta.get(z_var, 0)) >= z_amt:
+                return True
+    return False
+
+
 def _should_forbid_zeroing_double(
     sim: "HeadlessBattleSimulator",
     rules: BasePlanBattleRules,
@@ -380,6 +470,15 @@ class SenseBattleRules(BasePlanBattleRules):
     ) -> bool:
         return _should_forbid_zeroing_double(sim, self, card_cfg, has_other_double_target=has_other_double_target)
 
+    def should_hold_zeroing_for_same_turn_uses(
+        self,
+        sim: "HeadlessBattleSimulator",
+        card_cfg: "CardConfig",
+    ) -> bool:
+        if not self.is_resource_zeroing_finisher(card_cfg):
+            return False
+        return _can_play_other_before_zeroing_safely(sim, self, card_cfg, is_logic=False)
+
     def should_hold_action(
         self,
         sim: "HeadlessBattleSimulator",
@@ -393,9 +492,11 @@ class SenseBattleRules(BasePlanBattleRules):
         has_senobi: Optional[bool] = None,
     ) -> bool:
         eff_rem = sim.effective_turns_remaining()
-        # Hold Sense zeroing finisher (#618/#619) until final turn (effective_turns_remaining == 1).
-        if card_cfg is not None and self.is_resource_zeroing_finisher(card_cfg) and eff_rem > 1:
-            return True
+        # Hold Sense zeroing finisher (#618/#619) until final turn (effective_turns_remaining == 1),
+        # and on the final turn hold behind other safe plays while card_uses_remaining >= 2.
+        if card_cfg is not None and self.is_resource_zeroing_finisher(card_cfg):
+            if eff_rem > 1 or self.should_hold_zeroing_for_same_turn_uses(sim, card_cfg):
+                return True
         # Hold #938/#939 私のなりたい姿(+) (limit=1) until concentration >= 10 so its 3rd 2x-conc hit fires.
         if (
             card_cfg is not None
@@ -625,39 +726,83 @@ class LogicBattleRules(BasePlanBattleRules):
     def has_unexhausted_senobi_card(self, sim: "HeadlessBattleSimulator") -> bool:
         return sim.has_unexhausted_card_family(771)
 
+    @staticmethod
+    def next_turn_expected_draw(sim: "HeadlessBattleSimulator", *, horizon_turns: int = 1) -> int:
+        """Expected cards drawn over the next `horizon_turns` turn starts (base TURN_DRAW + active draw triggers)."""
+        h = max(1, int(horizon_turns))
+        turn_draw = max(1, int(getattr(sim, "TURN_DRAW", 3) or 3))
+        extra_draw = 0
+        max_delay = h - 1
+        for tr in sim.triggers:
+            if tr.limit is not None and tr.triggers_count >= tr.limit:
+                continue
+            if tr.ttl is not None and tr.ttl < 0:
+                continue
+            if tr.phase not in ("startOfTurn", "afterStartOfTurn", "turn"):
+                continue
+            if tr.delay is not None and tr.delay > max_delay:
+                continue
+            per_turn_d = 0
+            for act in (tr.actions or ()):
+                if isinstance(act, dict) and act.get("name") == "drawCard":
+                    args = act.get("args") or []
+                    per_turn_d += (
+                        max(1, int(float(args[0].get("value", 1))))
+                        if args and isinstance(args[0], dict) and args[0].get("type") == "number"
+                        else 1
+                    )
+            if per_turn_d > 0:
+                rem_trig = h if tr.limit is None else min(h, max(0, int(tr.limit) - int(tr.triggers_count or 0)))
+                extra_draw += per_turn_d * rem_trig
+        return h * turn_draw + extra_draw
+
     def should_hold_senobi_now(self, sim: "HeadlessBattleSimulator") -> bool:
         """Hold `#771/#772 せのびの魔法(+)` (`at:startOfTurn genki+=2 x3` + `delay:3` 4-turn burst)
-        until `rem <= 6` so the 4-turn burst lands on the final 2 turns (`rem = 1..2`), EXCEPT at
-        `rem == 7` when `#771/#772` is in hand and `draw_pile` is too deep to reshuffle before `rem=5`
-        (otherwise discarding at `rem=7` guarantees missing `rem=6..5` and dying at `rem<=4`)."""
+        until `eff_rem <= 6` so the 4-turn burst lands on the final 2 turns (`rem = 1..2`),
+        AND delay from `eff_rem == 6` to `eff_rem == 5` whenever redrawing on `eff_rem == 5` is 100%
+        guaranteed (`active_cycle <= next_turn_expected_draw(1)`), EXCEPT at `eff_rem == 7` when
+        `#771/#772` is in hand and `draw_pile` is too deep to reshuffle before `eff_rem == 5`."""
         eff_rem = sim.effective_turns_remaining()
-        if eff_rem <= self.SENOBI_PLAY_MAX_TURNS_REMAINING:
+        if eff_rem < self.SENOBI_PLAY_MAX_TURNS_REMAINING:
+            return False
+        if eff_rem == self.SENOBI_PLAY_MAX_TURNS_REMAINING:
+            active_cycle = len(sim.hand) + len(sim.draw_pile) + len(sim.discard_pile)
+            if active_cycle <= self.next_turn_expected_draw(sim, horizon_turns=1):
+                return True
             return False
         if eff_rem == self.SENOBI_PLAY_MAX_TURNS_REMAINING + 1:
             in_hand = any(self.is_senobi_delayed_burst_card(c.cfg) for c in sim.hand)
             if in_hand:
-                turn_draw = max(1, int(getattr(sim, "TURN_DRAW", 3) or 3))
-                extra_draw_next_2 = 0
-                for tr in sim.triggers:
-                    if tr.limit is not None and tr.triggers_count >= tr.limit:
-                        continue
-                    if tr.ttl is not None and tr.ttl < 0:
-                        continue
-                    if tr.phase not in ("startOfTurn", "afterStartOfTurn", "turn"):
-                        continue
-                    if tr.delay is not None and tr.delay > 1:
-                        continue
-                    per_turn_d = 0
-                    for act in (tr.actions or ()):
-                        if isinstance(act, dict) and act.get("name") == "drawCard":
-                            args = act.get("args") or []
-                            per_turn_d += max(1, int(float(args[0].get("value", 1)))) if args and isinstance(args[0], dict) and args[0].get("type") == "number" else 1
-                    if per_turn_d > 0:
-                        rem_trig = 2 if tr.limit is None else min(2, max(0, int(tr.limit) - int(tr.triggers_count or 0)))
-                        extra_draw_next_2 += per_turn_d * rem_trig
-                if len(sim.draw_pile) >= 2 * turn_draw + extra_draw_next_2:
+                if len(sim.draw_pile) >= self.next_turn_expected_draw(sim, horizon_turns=2):
                     return False
         return True
+
+    def should_force_drink25_senobi_combo_now(self, sim: "HeadlessBattleSimulator") -> bool:
+        """Force `#25 -> #771/#772` immediately only when skipping risks 0% redraw on the next live turn:
+        - `eff_rem == 5` (true final live turn before `#772` dies at `eff_rem <= 4`),
+        - `eff_rem == 6` with `len(draw_pile) >= next_turn_expected_draw(1)` (cannot reshuffle by `eff_rem == 5`),
+        - `eff_rem == 7` deep-deck rescue (`not should_hold_senobi_now`).
+        When `eff_rem == 6` and a reshuffle WILL happen on `eff_rem == 5`, leave other cards open so ISMCTS
+        can weigh playing `#25+#772` now (`rem=2` burst) vs delaying for `eff_rem == 5` (`rem=1` burst)."""
+        eff_rem = sim.effective_turns_remaining()
+        if eff_rem < self.SENOBI_PLAY_MIN_TURNS_REMAINING or self.should_hold_senobi_now(sim):
+            return False
+        if eff_rem == self.SENOBI_PLAY_MIN_TURNS_REMAINING:
+            return True
+        if eff_rem == self.SENOBI_PLAY_MAX_TURNS_REMAINING:
+            return len(sim.draw_pile) >= self.next_turn_expected_draw(sim, horizon_turns=1)
+        return False
+
+    def should_hold_zeroing_for_same_turn_uses(
+        self,
+        sim: "HeadlessBattleSimulator",
+        card_cfg: "CardConfig",
+    ) -> bool:
+        if not self.is_resource_zeroing_finisher(card_cfg):
+            return False
+        if self._has_consumed_genki_engine(sim):
+            return False
+        return _can_play_other_before_zeroing_safely(sim, self, card_cfg, is_logic=True)
 
     @staticmethod
     def _has_consumed_genki_engine(sim: "HeadlessBattleSimulator") -> bool:
@@ -843,14 +988,15 @@ class LogicBattleRules(BasePlanBattleRules):
         has_senobi: Optional[bool] = None,
     ) -> bool:
         eff_rem = sim.effective_turns_remaining()
-        # Hold Logic zeroing finisher (#152/#153) until final turn (turns_remaining == 1),
+        # Hold Logic zeroing finisher (#152/#153) until final turn (effective_turns_remaining == 1),
+        # and on the final turn hold behind safe beneficial plays while card_uses_remaining >= 2,
         # UNLESS the active deck/idol runs a consumedGenki engine (#136 / #799/#800 / #9136 / #782)
         # where mid-battle genki=0 intentionally feeds 80% genki rebound.
         if (
             card_cfg is not None
             and self.is_resource_zeroing_finisher(card_cfg)
-            and eff_rem > 1
             and not self._has_consumed_genki_engine(sim)
+            and (eff_rem > 1 or self.should_hold_zeroing_for_same_turn_uses(sim, card_cfg))
         ):
             return True
         # Hold #777/#778 びしっとキメ顔(+) until the final 5 turns (turns_remaining <= 5).
@@ -868,12 +1014,17 @@ class LogicBattleRules(BasePlanBattleRules):
             if eff_rem <= 1:
                 return True
         # Hold #940/#941 海底のゆりかご(+) (`delay:3` 4-turn genki*1.0/1.3 burst) until rem <= 6
-        # (unless draw pile at rem == 7 is too deep to reshuffle before rem == 5).
-        if card_cfg is not None and card_cfg.base_id == 940 and eff_rem > self.SENOBI_PLAY_MAX_TURNS_REMAINING:
-            if eff_rem > self.SENOBI_PLAY_MAX_TURNS_REMAINING + 1 or len(sim.draw_pile) < 2 * max(
-                1, int(getattr(sim, "TURN_DRAW", 3) or 3)
-            ):
-                return True
+        # (delaying from eff_rem == 6 to 5 when redraw is 100% guaranteed, and allowing deep-deck rescue at eff_rem == 7).
+        if card_cfg is not None and card_cfg.base_id == 940:
+            if eff_rem > self.SENOBI_PLAY_MAX_TURNS_REMAINING:
+                if eff_rem > self.SENOBI_PLAY_MAX_TURNS_REMAINING + 1 or len(sim.draw_pile) < self.next_turn_expected_draw(
+                    sim, horizon_turns=2
+                ):
+                    return True
+            elif eff_rem == self.SENOBI_PLAY_MAX_TURNS_REMAINING:
+                active_cycle = len(sim.hand) + len(sim.draw_pile) + len(sim.discard_pile)
+                if active_cycle <= self.next_turn_expected_draw(sim, horizon_turns=1):
+                    return True
         if drink_cfg is not None:
             if self.is_active_retrigger_drink(drink_cfg):
                 has_km = has_kimegao if has_kimegao is not None else self.has_unexhausted_kimegao_card(sim)
@@ -1041,7 +1192,8 @@ class LogicBattleRules(BasePlanBattleRules):
                 if naked_burst and len(naked_burst) < len(out_map):
                     for aid in naked_burst:
                         out_map.pop(aid, None)
-                if sim.effective_turns_remaining() >= 2:
+                force_combo = km_ready or (sn_ready and self.should_force_drink25_senobi_combo_now(sim))
+                if sim.effective_turns_remaining() >= 2 and force_combo:
                     narrowed = {
                         aid: v
                         for aid, v in out_map.items()
@@ -1147,7 +1299,8 @@ class LogicBattleRules(BasePlanBattleRules):
                 }
                 if naked_burst and len(naked_burst) < len(updated):
                     updated = [a for a in updated if a not in naked_burst]
-                if sim.effective_turns_remaining() >= 2:
+                force_combo = km_ready or (sn_ready and self.should_force_drink25_senobi_combo_now(sim))
+                if sim.effective_turns_remaining() >= 2 and force_combo:
                     combo_pool = [
                         a
                         for a in updated

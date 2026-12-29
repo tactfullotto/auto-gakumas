@@ -436,6 +436,67 @@ def _count_direct_action_lhs(clauses: Any, target_lhs: str) -> int:
     return cnt
 
 
+def _count_unconditional_extra_turns(parsed_effects: Dict[str, Any], dsl_actions: str = "") -> int:
+    """Count literal unconditional top-level `turnsRemaining += k` in a card or drink's actions."""
+    raw_actions = (parsed_effects or {}).get("actions") if isinstance(parsed_effects, dict) else None
+    if isinstance(raw_actions, list) and raw_actions:
+        total = 0
+        for blk in raw_actions:
+            if not isinstance(blk, dict):
+                continue
+            if blk.get("phase") or blk.get("targets") or blk.get("conditions"):
+                continue
+            for act in blk.get("actions") or ():
+                if (
+                    isinstance(act, dict)
+                    and act.get("type") == "assignment"
+                    and act.get("lhs") == "turnsRemaining"
+                    and act.get("op") == "+="
+                ):
+                    rhs = act.get("rhs")
+                    amt = (
+                        int(float(rhs.get("value", 1)))
+                        if isinstance(rhs, dict) and rhs.get("type") == "number"
+                        else 1
+                    )
+                    total += max(0, amt)
+        return total
+    if dsl_actions and "turnsRemaining+=" in dsl_actions.replace(" ", ""):
+        stripped = re.sub(r"\b(?:at|if)\s*:[^;{]*\{[^}]*\}", "", dsl_actions, flags=re.IGNORECASE)
+        return sum(max(0, int(m)) for m in re.findall(r"\bturnsRemaining\s*\+=\s*(\d+)", stripped))
+    return 0
+
+
+def _has_direct_genki_score_scaling(parsed_effects: Dict[str, Any], dsl_actions: str = "") -> bool:
+    """Return True if a card has an immediate `score += ...genki...` action."""
+    raw_actions = (parsed_effects or {}).get("actions") if isinstance(parsed_effects, dict) else None
+    if isinstance(raw_actions, list) and raw_actions:
+        def _walk(clauses: Any) -> bool:
+            if not isinstance(clauses, list):
+                return False
+            for blk in clauses:
+                if not isinstance(blk, dict) or blk.get("phase") or blk.get("targets"):
+                    continue
+                for act in blk.get("actions") or ():
+                    if (
+                        isinstance(act, dict)
+                        and act.get("type") == "assignment"
+                        and act.get("lhs") == "score"
+                        and act.get("op") == "+="
+                        and _ast_contains_identifier(act.get("rhs"), "genki")
+                    ):
+                        return True
+                if blk.get("effects") and _walk(blk["effects"]):
+                    return True
+            return False
+
+        return _walk(raw_actions)
+    if dsl_actions:
+        stripped = re.sub(r"\bat\s*:[^;{]*\{[^}]*\}", "", dsl_actions, flags=re.IGNORECASE)
+        return bool(re.search(r"\bscore\s*\+=\s*[^;]*\bgenki\b", stripped))
+    return False
+
+
 @dataclass
 class CardConfig:
     """Deck card configuration with optional H.I.F memory/custom battle hooks."""
@@ -479,6 +540,8 @@ class CardConfig:
     _has_score_action: bool = field(init=False, repr=False, compare=False)
     _direct_genki_hits: int = field(init=False, repr=False, compare=False)
     _has_genki_action: bool = field(init=False, repr=False, compare=False)
+    _unconditional_extra_turns: int = field(init=False, repr=False, compare=False)
+    _has_genki_score_scaling: bool = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         pe = self.parsed_effects if isinstance(self.parsed_effects, dict) else {}
@@ -487,6 +550,8 @@ class CardConfig:
         self._has_score_action = self._direct_score_hits > 0
         self._direct_genki_hits = _count_direct_action_lhs(pe.get("actions"), "genki")
         self._has_genki_action = self._direct_genki_hits > 0
+        self._unconditional_extra_turns = _count_unconditional_extra_turns(pe, self.dsl_actions)
+        self._has_genki_score_scaling = _has_direct_genki_score_scaling(pe, self.dsl_actions)
         self._conditions = tuple(pe.get("conditions") or ())
         cost_clauses = pe.get("cost") or ()
         act_list = cost_clauses[0].get("actions") or () if cost_clauses else ()
@@ -540,6 +605,10 @@ class DrinkConfig:
     description: str
     dsl_actions: str = ""
     parsed_effects: Dict[str, Any] = field(default_factory=dict)
+    _unconditional_extra_turns: int = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self._unconditional_extra_turns = _count_unconditional_extra_turns(self.parsed_effects, self.dsl_actions)
 
 
 @dataclass
@@ -3327,6 +3396,31 @@ class HeadlessBattleSimulator:
                 return found
         return None
 
+    def _card_pending_extra_turns(self, inst: CardInstance) -> int:
+        et = int(getattr(inst.cfg, "_unconditional_extra_turns", 0) or 0)
+        if inst.cfg.base_id == 728:
+            et += (
+                (1 if self.preservation_times >= 2 else 0)
+                + (1 if self.strength_times >= 2 else 0)
+                + (1 if self.full_power_times >= 2 else 0)
+            )
+        return et
+
+    def _card_retrigger_charges_by_base_id(self) -> Dict[int, int]:
+        charges: Dict[int, int] = {}
+        for tr in self.triggers:
+            if tr.owner_uid >= 0 or tr.limit is None or not tr.grants_double_card_effect:
+                continue
+            if tr.ttl is not None and tr.ttl < 0:
+                continue
+            rem_tr = max(0, int(tr.limit) - int(tr.triggers_count or 0))
+            if rem_tr <= 0:
+                continue
+            req_bid = self._extract_required_used_card_base_id(tr.conditions)
+            if req_bid is not None:
+                charges[req_bid] = charges.get(req_bid, 0) + rem_tr
+        return charges
+
     def pending_extra_turns(self) -> int:
         pending = 0
         for it in (self.config.p_items or ()):
@@ -3354,6 +3448,41 @@ class HeadlessBattleSimulator:
                     rhs = act.get("rhs")
                     amt = int(float(rhs.get("value", 1))) if isinstance(rhs, dict) and rhs.get("type") == "number" else 1
                     pending += rem_tr * max(0, amt)
+        raw_rem = int(self.turns_remaining)
+        if raw_rem > 0:
+            retrigger_charges = self._card_retrigger_charges_by_base_id()
+            # In-hand extra-turn cards (#170/#171 私がスター(+), #954/#955 伝われ～～～っ！(+), #728):
+            # on raw_rem <= 2 require can_play_card() so unplayable copies never lock out #153/#619 on the final turn.
+            for inst in self.hand:
+                et = self._card_pending_extra_turns(inst)
+                if et <= 0:
+                    continue
+                if raw_rem <= 2 and not self.can_play_card(inst):
+                    continue
+                add = et
+                bid = inst.cfg.base_id
+                if retrigger_charges.get(bid, 0) > 0:
+                    add += et
+                    retrigger_charges[bid] -= 1
+                pending += add
+            # Deck/discard/held extra-turn cards only count when raw_rem >= 2 (future draw phases exist).
+            if raw_rem >= 2:
+                for zone in (self.draw_pile, self.discard_pile, self.held_pile):
+                    for inst in zone:
+                        et = self._card_pending_extra_turns(inst)
+                        if et <= 0:
+                            continue
+                        add = et
+                        bid = inst.cfg.base_id
+                        if retrigger_charges.get(bid, 0) > 0:
+                            add += et
+                            retrigger_charges[bid] -= 1
+                        pending += add
+            # Usable extra-turn drinks (#28 初星湯) can be drunk immediately on any turn including raw_rem == 1.
+            for dr in self.available_drinks:
+                et_d = int(getattr(dr, "_unconditional_extra_turns", 0) or 0)
+                if et_d > 0 and self.can_use_drink(dr):
+                    pending += et_d
         return pending
 
     def effective_turns_remaining(self) -> int:
@@ -7512,7 +7641,8 @@ class HeadlessBattleSimulator:
                 has_zfin_in_hand = any(self.is_resource_zeroing_finisher(c.cfg) for c in self.hand)
                 has_162_in_hand = any(self.is_double_effect_enabler(c.cfg) for c in self.hand)
                 fin_unexhausted = self.has_unexhausted_card_family(813)
-                in_fin_window = (self.turns_remaining <= 2) or (self.double_card_effect_cards > 0)
+                eff_rem_tutor = self.effective_turns_remaining()
+                in_fin_window = (eff_rem_tutor <= 2) or (self.double_card_effect_cards > 0)
 
                 def _tutor_key(item: Tuple[List[CardInstance], CardInstance]) -> Tuple[Any, ...]:
                     c = item[1].cfg
@@ -7521,7 +7651,7 @@ class HeadlessBattleSimulator:
                     tier = 2
                     if self.is_resource_zeroing_finisher(c):
                         # Only tutor resource-zeroing finisher (#618/#619, #152/#153) on final turn when not in hand
-                        if self.turns_remaining <= 1 and not has_zfin_in_hand:
+                        if eff_rem_tutor <= 1 and not has_zfin_in_hand:
                             tier = 6
                         else:
                             tier = 0

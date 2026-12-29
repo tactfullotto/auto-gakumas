@@ -1199,6 +1199,9 @@ class _IRCompiler:
             "senobi_burst_mult": senobi_mult,
             "has_score_action_dsl": "score+=" in (cfg.dsl_actions or ""),
             "has_card_uses_dsl": "cardUsesRemaining+=" in (cfg.dsl_actions or ""),
+            "unconditional_extra_turns": int(getattr(cfg, "_unconditional_extra_turns", 0) or 0),
+            "has_genki_action": bool(getattr(cfg, "_has_genki_action", False)),
+            "has_genki_score_scaling": bool(getattr(cfg, "_has_genki_score_scaling", False)),
         }
 
         slot_id = int(self.codec.card_slot_index(cfg))
@@ -1304,6 +1307,7 @@ class _IRCompiler:
                         "draw_count": int(self.rules.drink_draw_count(dr)),
                         "active_retrigger_stamina_drop": stam_drop,
                         "active_retrigger_adds_double_cost": adds_double_cost,
+                        "unconditional_extra_turns": int(getattr(dr, "_unconditional_extra_turns", 0) or 0),
                     },
                     "action_blocks": action_blocks,
                 })

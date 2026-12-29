@@ -1178,14 +1178,12 @@ impl BattleSim {
 
     pub fn pending_extra_turns(&self) -> i32 {
         let mut pending = 0i32;
+        let mut retrigger_charges: HashMap<i32, i32> = HashMap::new();
         for tr in &self.triggers {
             if tr.owner_uid >= 0 {
                 continue;
             }
             let Some(lim) = tr.limit else { continue };
-            if tr.block.pending_extra_turns_per_trigger <= 0 {
-                continue;
-            }
             if let Some(ttl) = tr.ttl {
                 if ttl < 0 {
                     continue;
@@ -1195,12 +1193,64 @@ impl BattleSim {
             if rem_tr <= 0 {
                 continue;
             }
+            if tr.block.grants_double_card_effect {
+                if let Some(req_bid) = tr.block.required_used_card_base_id {
+                    *retrigger_charges.entry(req_bid).or_insert(0) += rem_tr;
+                }
+            }
+            if tr.block.pending_extra_turns_per_trigger <= 0 {
+                continue;
+            }
             if let Some(req_bid) = tr.block.required_used_card_base_id {
                 if !self.has_unexhausted_card_family(req_bid) {
                     continue;
                 }
             }
             pending += rem_tr * tr.block.pending_extra_turns_per_trigger;
+        }
+        let raw_rem = self.turns_remaining;
+        if raw_rem > 0 {
+            for &uid in &self.hand {
+                let cfg = self.card_def_by_uid(uid);
+                let et = cfg.tags.unconditional_extra_turns;
+                if et <= 0 {
+                    continue;
+                }
+                if raw_rem <= 2 && !self.can_play_card(uid) {
+                    continue;
+                }
+                let mut add = et;
+                if let Some(ch) = retrigger_charges.get_mut(&cfg.base_id) {
+                    if *ch > 0 {
+                        add += et;
+                        *ch -= 1;
+                    }
+                }
+                pending += add;
+            }
+            if raw_rem >= 2 {
+                for &uid in self.draw_pile.iter().chain(self.discard_pile.iter()) {
+                    let cfg = self.card_def_by_uid(uid);
+                    let et = cfg.tags.unconditional_extra_turns;
+                    if et <= 0 {
+                        continue;
+                    }
+                    let mut add = et;
+                    if let Some(ch) = retrigger_charges.get_mut(&cfg.base_id) {
+                        if *ch > 0 {
+                            add += et;
+                            *ch -= 1;
+                        }
+                    }
+                    pending += add;
+                }
+            }
+            for &ddid in &self.available_drinks {
+                let et_d = self.ir.battle.drink_defs[ddid].tags.unconditional_extra_turns;
+                if et_d > 0 && self.can_use_drink(ddid) {
+                    pending += et_d;
+                }
+            }
         }
         pending
     }
@@ -2512,62 +2562,180 @@ impl BattleSim {
         false
     }
 
+    pub fn next_turn_expected_draw(&self, horizon_turns: i32) -> usize {
+        let h = horizon_turns.max(1) as usize;
+        let max_delay = (h as i32) - 1;
+        let mut extra_draw = 0usize;
+        for tr in &self.triggers {
+            if tr.is_hardcoded_p_item_trigger() {
+                continue;
+            }
+            if let Some(lim) = tr.limit {
+                if tr.triggers_count >= lim {
+                    continue;
+                }
+            }
+            if let Some(ttl) = tr.ttl {
+                if ttl < 0 {
+                    continue;
+                }
+            }
+            if !matches!(
+                tr.phase,
+                Phase::StartOfTurn | Phase::AfterStartOfTurn | Phase::Turn
+            ) {
+                continue;
+            }
+            if let Some(delay) = tr.delay {
+                if delay > max_delay {
+                    continue;
+                }
+            }
+            let per_turn_d = tr.block.draw_cards_per_trigger.max(0) as usize;
+            if per_turn_d > 0 {
+                let rem_trig = match tr.limit {
+                    None => h,
+                    Some(lim) => h.min((lim - tr.triggers_count).max(0) as usize),
+                };
+                extra_draw += per_turn_d * rem_trig;
+            }
+        }
+        h * TURN_DRAW + extra_draw
+    }
+
     pub fn should_hold_senobi_now(&self) -> bool {
         if self.ir.battle.plan != Plan::Logic {
             return false;
         }
         let eff_rem = self.effective_turns_remaining();
         let max_rem = self.ir.battle.senobi_play_max_turns_remaining;
-        if eff_rem <= max_rem {
+        if eff_rem < max_rem {
             return false;
+        }
+        if eff_rem == max_rem {
+            let active_cycle = self.hand.len() + self.draw_pile.len() + self.discard_pile.len();
+            return active_cycle <= self.next_turn_expected_draw(1);
         }
         if eff_rem == max_rem + 1 {
             let in_hand = self
                 .hand
                 .iter()
                 .any(|&u| self.card_def_by_uid(u).tags.is_senobi_delayed_burst);
-            if in_hand {
-                let mut extra_draw_next_2 = 0usize;
-                for tr in &self.triggers {
-                    if tr.is_hardcoded_p_item_trigger() {
-                        continue;
-                    }
-                    if let Some(lim) = tr.limit {
-                        if tr.triggers_count >= lim {
-                            continue;
-                        }
-                    }
-                    if let Some(ttl) = tr.ttl {
-                        if ttl < 0 {
-                            continue;
-                        }
-                    }
-                    if !matches!(
-                        tr.phase,
-                        Phase::StartOfTurn | Phase::AfterStartOfTurn | Phase::Turn
-                    ) {
-                        continue;
-                    }
-                    if let Some(delay) = tr.delay {
-                        if delay > 1 {
-                            continue;
-                        }
-                    }
-                    let per_turn_d = tr.block.draw_cards_per_trigger.max(0) as usize;
-                    if per_turn_d > 0 {
-                        let rem_trig = match tr.limit {
-                            None => 2,
-                            Some(lim) => 2.min((lim - tr.triggers_count).max(0) as usize),
-                        };
-                        extra_draw_next_2 += per_turn_d * rem_trig;
-                    }
-                }
-                if self.draw_pile.len() >= 2 * TURN_DRAW + extra_draw_next_2 {
-                    return false;
-                }
+            if in_hand && self.draw_pile.len() >= self.next_turn_expected_draw(2) {
+                return false;
             }
         }
         true
+    }
+
+    pub fn should_force_drink25_senobi_combo_now(&self) -> bool {
+        if self.ir.battle.plan != Plan::Logic {
+            return false;
+        }
+        let eff_rem = self.effective_turns_remaining();
+        let min_rem = self.ir.battle.senobi_play_min_turns_remaining;
+        let max_rem = self.ir.battle.senobi_play_max_turns_remaining;
+        if eff_rem < min_rem || self.should_hold_senobi_now() {
+            return false;
+        }
+        if eff_rem == min_rem {
+            return true;
+        }
+        if eff_rem == max_rem {
+            return self.draw_pile.len() >= self.next_turn_expected_draw(1);
+        }
+        false
+    }
+
+    pub fn should_hold_zeroing_for_same_turn_uses(&self, card_def_id: usize) -> bool {
+        let cfg = &self.ir.battle.card_defs[card_def_id];
+        if !cfg.tags.is_resource_zeroing_finisher {
+            return false;
+        }
+        let is_logic = self.ir.battle.plan == Plan::Logic;
+        if is_logic && self.has_consumed_genki_engine() {
+            return false;
+        }
+        if self.effective_turns_remaining() != 1 || self.card_uses_remaining < 2 {
+            return false;
+        }
+        let Some(&z_uid) = self.hand.iter().find(|&&u| {
+            let c = self.card_def_by_uid(u);
+            c.card_id == cfg.card_id || c.base_id == cfg.base_id
+        }) else {
+            return false;
+        };
+        if !self.can_play_card(z_uid) {
+            return false;
+        }
+        let (z_var, z_amt) = self.effective_cost(z_uid);
+        for &o_uid in &self.hand {
+            if o_uid == z_uid {
+                continue;
+            }
+            let o_cfg = self.card_def_by_uid(o_uid);
+            if o_cfg.tags.is_trouble
+                || o_cfg.tags.is_resource_zeroing_finisher
+                || !self.can_play_card(o_uid)
+            {
+                continue;
+            }
+            let (o_var, o_amt) = self.effective_cost(o_uid);
+            if is_logic {
+                if o_var == CostVar::Cost
+                    && o_amt > 0
+                    && !o_cfg.tags.has_genki_action
+                    && !o_cfg.tags.has_genki_score_scaling
+                    && !self.is_free_action_card(o_uid)
+                {
+                    continue;
+                }
+            } else if o_var == CostVar::GoodConditionTurns
+                && o_amt > 0
+                && !o_cfg.tags.has_score_action_dsl
+                && !self.is_free_action_card(o_uid)
+            {
+                continue;
+            }
+            let mut post_genki = self.genki;
+            let mut post_stamina = self.stamina;
+            let mut post_buffs = self.buffs;
+            match o_var {
+                CostVar::Cost => {
+                    let spend_g = post_genki.min(o_amt);
+                    post_genki -= spend_g;
+                    post_stamina -= o_amt - spend_g;
+                }
+                CostVar::Stamina => {
+                    post_stamina -= o_amt;
+                }
+                CostVar::None => {}
+                other => {
+                    if let Some(bk) = other.as_buff_key() {
+                        post_buffs[bk.idx()] -= o_amt;
+                    }
+                }
+            }
+            if post_stamina < 0 {
+                continue;
+            }
+            let z_ok = match z_var {
+                CostVar::Cost => (post_genki + post_stamina) >= z_amt,
+                CostVar::Stamina => post_stamina >= z_amt,
+                CostVar::None => true,
+                other => {
+                    if let Some(bk) = other.as_buff_key() {
+                        post_buffs[bk.idx()] >= z_amt
+                    } else {
+                        true
+                    }
+                }
+            };
+            if z_ok {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn should_forbid_double_on_card(&self, cfg: &CardIR, has_other_double_target: bool) -> bool {
@@ -2734,8 +2902,10 @@ impl BattleSim {
         match self.ir.battle.plan {
             Plan::Sense => {
                 if let Some(cdid) = card_def_id {
-                    let cfg = &self.ir.battle.card_defs[cdid];
-                    if cfg.tags.is_resource_zeroing_finisher && eff_rem > 1 {
+                    let is_zfin = self.ir.battle.card_defs[cdid].tags.is_resource_zeroing_finisher;
+                    if is_zfin
+                        && (eff_rem > 1 || self.should_hold_zeroing_for_same_turn_uses(cdid))
+                    {
                         return true;
                     }
                 }
@@ -2783,21 +2953,38 @@ impl BattleSim {
             }
             Plan::Logic => {
                 if let Some(cdid) = card_def_id {
-                    let cfg = &self.ir.battle.card_defs[cdid];
-                    if cfg.tags.is_resource_zeroing_finisher
-                        && eff_rem > 1
+                    let is_zfin = self.ir.battle.card_defs[cdid].tags.is_resource_zeroing_finisher;
+                    let is_km = self.ir.battle.card_defs[cdid].tags.is_kimegao_burst;
+                    let is_sn = self.ir.battle.card_defs[cdid].tags.is_senobi_delayed_burst;
+                    let bid = self.ir.battle.card_defs[cdid].base_id;
+                    if is_zfin
                         && !self.has_consumed_genki_engine()
+                        && (eff_rem > 1 || self.should_hold_zeroing_for_same_turn_uses(cdid))
                     {
                         return true;
                     }
-                    if cfg.tags.is_kimegao_burst
-                        && eff_rem > self.ir.battle.kimegao_play_max_turns_remaining
-                    {
+                    if is_km && eff_rem > self.ir.battle.kimegao_play_max_turns_remaining {
                         return true;
                     }
-                    if cfg.tags.is_senobi_delayed_burst {
+                    if is_sn {
                         if self.should_hold_senobi_now() || eff_rem <= 1 {
                             return true;
+                        }
+                    }
+                    if bid == 940 {
+                        let max_rem = self.ir.battle.senobi_play_max_turns_remaining;
+                        if eff_rem > max_rem {
+                            if eff_rem > max_rem + 1
+                                || self.draw_pile.len() < self.next_turn_expected_draw(2)
+                            {
+                                return true;
+                            }
+                        } else if eff_rem == max_rem {
+                            let active_cycle =
+                                self.hand.len() + self.draw_pile.len() + self.discard_pile.len();
+                            if active_cycle <= self.next_turn_expected_draw(1) {
+                                return true;
+                            }
                         }
                     }
                 }
@@ -5037,9 +5224,9 @@ impl BattleSim {
                             .iter()
                             .any(|&u| self.card_def_by_uid(u).tags.is_double_effect_enabler);
                         let fin_unexhausted = self.has_unexhausted_card_family(813);
+                        let turns_rem = self.effective_turns_remaining();
                         let in_fin_window =
-                            self.turns_remaining <= 2 || self.double_card_effect_cards > 0;
-                        let turns_rem = self.turns_remaining;
+                            turns_rem <= 2 || self.double_card_effect_cards > 0;
                         let dbl_cards = self.double_card_effect_cards;
 
                         for _ in 0..n_move {

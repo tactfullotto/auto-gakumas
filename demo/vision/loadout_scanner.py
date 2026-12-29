@@ -2046,11 +2046,14 @@ class HifLoadoutScanner:
                                     )
                     if matched_card is None and body_txt:
                         if "ターン追加" in body_txt and ("好印象" in body_txt or "スキルカード使用数追加" in body_txt):
-                            star_cid = (
-                                171
-                                if (is_up or "スキルカードを引く" in body_txt or "好印象消費1" in body_txt)
-                                else 170
-                            )
+                            if "やる気" in body_txt and "好印象" not in body_txt:
+                                star_cid = 955 if (is_up or "スキルカードを引く" in body_txt) else 954
+                            else:
+                                star_cid = (
+                                    171
+                                    if (is_up or "スキルカードを引く" in body_txt or "好印象消費1" in body_txt)
+                                    else 170
+                                )
                             matched_card = self.db.get_card_by_id(star_cid)
                     if matched_card is not None:
                         cid = int(matched_card["id"])
@@ -2062,6 +2065,34 @@ class HifLoadoutScanner:
                         ):
                             current_section = item_sec
                             continue
+                        # Enforce 重複不可 (`is_unique_in_deck` / `is_unique`) uniqueness by base_id:
+                        # scroll overlap or fallback OCR must NEVER emit 2+ copies of a unique card
+                        # (e.g. #171 私がスター+, #955 伝われ～～～っ！+), which would inflate pending_extra_turns().
+                        mc_row_u = matched_card
+                        if mc_row_u.get("is_unique_in_deck") is None and mc_row_u.get("is_unique") is None:
+                            mc_row_u = self.db.get_card_by_id(cid) or mc_row_u
+                        is_unique_scan = bool(
+                            mc_row_u.get("is_unique_in_deck")
+                            or mc_row_u.get("is_unique")
+                            or ("重複不可" in str(mc_row_u.get("description") or ""))
+                        )
+                        if is_unique_scan:
+                            mc_base = int(mc_row_u.get("base_id") or cid)
+                            dup_idx: Optional[int] = None
+                            for prev_i, prev_cid in enumerate(deck_card_ids):
+                                prev_r = self.db.get_card_by_id(int(prev_cid))
+                                prev_base = int(prev_r.get("base_id") or prev_cid) if prev_r else int(prev_cid)
+                                if prev_base == mc_base:
+                                    dup_idx = prev_i
+                                    break
+                            if dup_idx is not None:
+                                prev_r = self.db.get_card_by_id(int(deck_card_ids[dup_idx]))
+                                if bool(mc_row_u.get("upgraded")) and not bool((prev_r or {}).get("upgraded")):
+                                    deck_card_ids[dup_idx] = cid
+                                    card_names[dup_idx] = str(matched_card["name"])
+                                seen_entries.append((doc_y, entry_key))
+                                current_section = item_sec
+                                continue
                         seen_entries.append((doc_y, entry_key))
                         deck_card_ids.append(cid)
                         card_names.append(str(matched_card["name"]))
@@ -2170,7 +2201,24 @@ class HifLoadoutScanner:
                     it for it in dedup_items
                     if str(it.get("source_type") or "") != "pIdol" or it is best_pidol
                 ]
-            parsed_p_items = dedup_items
+            # Filter synthetic OCR-fragment P-items (item_id >= 10000) whose name starts with fragment
+            # punctuation (`~`, `十`, `・`, `◆`) or whose name/body is already covered by a real DB P-item.
+            real_desc_blob = " ".join(
+                str(it.get("description") or it.get("name") or "")
+                for it in dedup_items
+                if 0 < int(it.get("item_id") or 0) < 10000
+            )
+            cleaned_items: List[Dict[str, Any]] = []
+            for it in dedup_items:
+                iid = int(it.get("item_id") or 0)
+                if iid >= 10000:
+                    nm_s = str(it.get("name") or "").strip()
+                    if not nm_s or len(nm_s) <= 2 or nm_s[0] in ("~", "〜", "～", "十", "+", "＋", "・", "◆", "◇", "、", "。"):
+                        continue
+                    if nm_s in real_desc_blob:
+                        continue
+                cleaned_items.append(it)
+            parsed_p_items = cleaned_items
 
         return LoadoutScanResult(
             p_idol_id=meta["p_idol_id"],

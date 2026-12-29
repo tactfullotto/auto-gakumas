@@ -1314,6 +1314,39 @@ class GakumasRunner:
                             or (not has_post_battle_reward_cue)
                         )
                     )
+                    keep_mid_battle_spurious_event = False
+                    if self.tracker.in_battle and obs.scene_type == "produce_event":
+                        _ev_blob = f"{obs.raw_text or ''} {_opt_blob}"
+                        _has_drink_detail_ev_cue = any(
+                            k in _ev_blob
+                            for k in ("ドリンク", "ンク詳細", "ソク詳細", "リンク詳", "詳細", "使う", "使用する")
+                        )
+                        _has_real_post_battle_ev_cue = any(
+                            k in _ev_blob
+                            for k in (
+                                "CLEAR",
+                                "PERFECT",
+                                "結果",
+                                "順位",
+                                "獲得",
+                                "報酬",
+                                "試験開始時",
+                                "レッスン終了時",
+                                "公開レッスン",
+                                "授業",
+                                "おでかけ",
+                                "差し入れ",
+                                "メモリー",
+                            )
+                        )
+                        if _has_drink_detail_ev_cue:
+                            keep_mid_battle_spurious_event = True
+                        elif not _has_real_post_battle_ev_cue:
+                            self._mid_battle_skip_streak += 1
+                            if self._mid_battle_skip_streak <= 4:
+                                keep_mid_battle_spurious_event = True
+                            else:
+                                self._mid_battle_skip_streak = 0
                     keep_mid_battle_skip = False
                     if (
                         self.tracker.in_battle
@@ -1328,10 +1361,15 @@ class GakumasRunner:
                             keep_mid_battle_skip = True
                         else:
                             self._mid_battle_skip_streak = 0
-                    elif not (keep_mid_battle_popup or keep_mid_battle_move_modal):
+                    elif not (keep_mid_battle_popup or keep_mid_battle_move_modal or keep_mid_battle_spurious_event):
                         self._mid_battle_skip_streak = 0
 
-                    if not (keep_mid_battle_popup or keep_mid_battle_move_modal or keep_mid_battle_skip):
+                    if not (
+                        keep_mid_battle_popup
+                        or keep_mid_battle_move_modal
+                        or keep_mid_battle_skip
+                        or keep_mid_battle_spurious_event
+                    ):
                         if self.tracker.in_battle:
                             self.tracker.sanitize_produce_deck(self.db)
                             if hasattr(self.agent, "reset_battle"):
@@ -1606,16 +1644,22 @@ class GakumasRunner:
                     safe_reward_act = next(
                         (
                             a for a in legal_actions
-                            if str((a.payload or {}).get("name") or "") in (
-                                "決定",
-                                "受け取らない",
-                                "スキップ",
-                                "受け取る",
-                                "次へ",
-                                "強化する",
-                                "カスタマイズする",
+                            if (
+                                str((a.payload or {}).get("name") or "") in (
+                                    "決定",
+                                    "受け取らない",
+                                    "スキップ",
+                                    "受け取る",
+                                    "次へ",
+                                    "強化する",
+                                    "カスタマイズする",
+                                )
+                                or (
+                                    str((a.payload or {}).get("name") or "") == "残す"
+                                    and bool((a.payload or {}).get("confirm_active"))
+                                )
+                                or any(k in a.description for k in ("已勾选『受け取らない』", "直接不拿新饮料", "スキップ"))
                             )
-                            or any(k in a.description for k in ("已勾选『受け取らない』", "直接不拿新饮料", "スキップ"))
                         ),
                         None,
                     )
@@ -1989,6 +2033,10 @@ class GakumasRunner:
                         time.sleep(1.35 if chosen_name in ("交換", "交換する", "チェンジ", "チェンジする", "決定", "更新する") else 1.00)
                     elif obs.scene_type == "popup" and chosen_name in ("次へ", "閉じる"):
                         time.sleep(0.85)
+                    elif obs.scene_type == "card_reward" and chosen_name == "カスタマイズ実行":
+                        # Customize execution plays a ~2s flash animation over the background shop while P-points roll;
+                        # wait for the animation to settle so the next capture never misroutes to phantom `scene=shop`!
+                        time.sleep(2.20)
                     elif is_drink_discard_click and obs.scene_type in ("card_reward", "produce_schedule"):
                         time.sleep(0.90)
                     else:
@@ -2125,7 +2173,7 @@ class GakumasRunner:
                                 reco_inner._shop_visited_slots.add(str(shop_slot_key))
                             if hasattr(reco_inner, "_shop_last_clicked_slot"):
                                 reco_inner._shop_last_clicked_slot = str(shop_slot_key)
-                if obs.scene_type == "shop" and (picked_name in ("交換する", "チェンジする", "チェンジ", "強化", "リフレッシュ") or str((chosen_action.payload or {}).get("shop_slot_key") or "") == "リフレッシュ"):
+                if obs.scene_type == "shop" and (picked_name in ("交換する", "チェンジする", "チェンジ", "リフレッシュ") or str((chosen_action.payload or {}).get("shop_slot_key") or "") == "リフレッシュ"):
                     if chosen_action.payload.get("price"):
                         spent = int(chosen_action.payload["price"])
                         base_p = (

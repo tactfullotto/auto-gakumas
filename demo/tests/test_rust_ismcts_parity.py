@@ -1136,9 +1136,17 @@ def test_targeted_logic_armed_combo_priors_and_early_exile_parity():
         py1b, rs1b = _assert_root_and_priors_parity("logic_d25_778_armed", sim1_armed, codec, enc, net, mcts_cfg)
         assert codec.card_slot_index(_make_card_config(db, 778)) in rs1b["root_legal"]
 
-        # 2) #25 + #772 live window (rem=5) AND dead window (rem=3 -> suppresses #772 prior <= 0.05)
+        # 2) #25 + #772 live window (eff_rem=5, exhausting #171 so raw_rem == eff_rem) AND dead window (eff_rem=3)
+        def _exhaust_171(sim: HeadlessBattleSimulator) -> None:
+            for z in (sim.draw_pile, sim.discard_pile):
+                for c in list(z):
+                    if c.cfg.card_id == 171:
+                        z.remove(c)
+                        sim.exhaust_pile.append(c)
+
         sim2 = HeadlessBattleSimulator(cfg_l, db=db, seed=11)
         _arrange(sim2, [772, 35, 35])
+        _exhaust_171(sim2)
         sim2.turns_remaining = 5
         sim2.turn = 8
         _assert_root_and_priors_parity("logic_d25_772_ready_rem5", sim2, codec, enc, net, mcts_cfg)
@@ -1152,9 +1160,10 @@ def test_targeted_logic_armed_combo_priors_and_early_exile_parity():
         sim2_dead.turn = 10
         _assert_root_and_priors_parity("logic_772_dead_rem3_suppress", sim2_dead, codec, enc, net, mcts_cfg)
 
-        # 3) rem == 7 deep-deck #772 (draw_pile >= 6 -> NOT held) vs shallow-deck #772 (draw_pile < 6 -> HELD)
+        # 3) eff_rem == 7 deep-deck #772 (draw_pile >= 6 -> NOT held) vs shallow-deck (HELD) vs raw_rem==7 + unplayed #171 (eff_rem==8 -> HELD)
         sim3_deep = HeadlessBattleSimulator(cfg_l, db=db, seed=12)
         _arrange(sim3_deep, [772, 35, 35])
+        _exhaust_171(sim3_deep)
         sim3_deep.turns_remaining = 7
         sim3_deep.turn = 6
         assert len(sim3_deep.draw_pile) >= 6
@@ -1167,9 +1176,18 @@ def test_targeted_logic_armed_combo_priors_and_early_exile_parity():
         py3s, rs3s = _assert_root_and_priors_parity("logic_772_rem7_shallow_deck", sim3_shallow, codec, enc, net, mcts_cfg)
         assert codec.card_slot_index(_make_card_config(db, 772)) not in rs3s["root_legal"]
 
+        sim3_with_171 = HeadlessBattleSimulator(cfg_l, db=db, seed=12)
+        _arrange(sim3_with_171, [772, 35, 35])
+        sim3_with_171.turns_remaining = 7
+        sim3_with_171.turn = 6
+        assert sim3_with_171.effective_turns_remaining() == 8
+        py3e, rs3e = _assert_root_and_priors_parity("logic_772_rem7_with_unplayed_171_held", sim3_with_171, codec, enc, net, mcts_cfg)
+        assert codec.card_slot_index(_make_card_config(db, 772)) not in rs3e["root_legal"]
+
         # 4) eff_rem == 2 #399 draw probe (with unexhausted #153 & active_cycle_cards > 3 -> floor 0.38)
         sim4 = HeadlessBattleSimulator(cfg_l, db=db, seed=13)
         _arrange(sim4, [399, 35, 35])
+        _exhaust_171(sim4)
         sim4.available_drinks = []
         sim4.turns_remaining = 2
         sim4.turn = 11
