@@ -696,6 +696,62 @@ class HifWorkbenchSession:
         res["logs_dir"] = str(self.logs_dir)
         return res
 
+    @staticmethod
+    def _is_unique_card_row(row: Optional[Dict[str, Any]]) -> bool:
+        if not row:
+            return False
+        return bool(
+            row.get("is_unique_in_deck")
+            or row.get("is_unique")
+            or ("重複不可" in str(row.get("description") or ""))
+        )
+
+    def _dedup_unique_deck_ids(
+        self,
+        deck_ids: List[int],
+        *,
+        prefer_latest_variant: bool = False,
+    ) -> Tuple[List[int], int]:
+        """Enforce 重複不可 (`is_unique`) uniqueness by `base_id`.
+
+        - Non-unique cards are preserved verbatim in order.
+        - Unique cards are capped at 1 copy per `base_id`:
+          - When `prefer_latest_variant=True` (interactive WebUI edit), a different variant of the
+            same `base_id` (e.g. base <-> '+') replaces the existing slot in place, while an exact
+            duplicate ID is dropped.
+          - When `prefer_latest_variant=False` (file import), the upgraded '+' variant is preferred.
+        """
+        out: List[int] = []
+        unique_base_pos: Dict[int, Tuple[int, int, bool]] = {}  # base_id -> (idx, cid, is_upgraded)
+        dropped = 0
+        for raw_cid in deck_ids:
+            cid = int(raw_cid or 0)
+            if cid <= 0:
+                continue
+            row = self.db.get_card_by_id(cid)
+            if row is None:
+                continue
+            if not self._is_unique_card_row(row):
+                out.append(cid)
+                continue
+            base_id = int(row.get("base_id") or cid)
+            is_upg = bool(row.get("upgraded"))
+            prev = unique_base_pos.get(base_id)
+            if prev is None:
+                unique_base_pos[base_id] = (len(out), cid, is_upg)
+                out.append(cid)
+            else:
+                dropped += 1
+                prev_idx, prev_cid, prev_upg = prev
+                if prefer_latest_variant:
+                    if cid != prev_cid:
+                        out[prev_idx] = cid
+                        unique_base_pos[base_id] = (prev_idx, cid, is_upg)
+                elif is_upg and not prev_upg:
+                    out[prev_idx] = cid
+                    unique_base_pos[base_id] = (prev_idx, cid, True)
+        return out, dropped
+
     def _enrich_card_summary(self, cid: int) -> Dict[str, Any]:
         from demo.core.idol_guides import resolve_card_family_meta
 
@@ -717,6 +773,7 @@ class HifWorkbenchSession:
             "card_type": str(row.get("type") or "") if row else "",
             "rarity": str(row.get("rarity") or "") if row else "",
             "upgraded": bool(row.get("upgraded")) if row else False,
+            "is_unique": self._is_unique_card_row(row),
             "limit_count": row.get("limit_count") if row else None,
             "description": str(row.get("description") or "") if row else "",
             "icon_url": to_asset_url(row.get("icon_path")) if row else None,
@@ -958,16 +1015,21 @@ class HifWorkbenchSession:
         return out
 
     def update_loadout(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        dedup_unique_removed = 0
         with self.lock:
             if "seed_signature" in payload and payload["seed_signature"] and self.selected_p_idol_id:
                 self._seed_idol_defaults(self.selected_p_idol_id)
             if "deck_ids" in payload and payload["deck_ids"] is not None:
-                cleaned_deck: List[int] = []
-                for raw_cid in payload["deck_ids"]:
-                    cid = int(raw_cid)
-                    if self.db.get_card_by_id(cid) is not None:
-                        cleaned_deck.append(cid)
-                self.deck_ids = cleaned_deck
+                raw_ids = [int(raw_cid) for raw_cid in payload["deck_ids"] if raw_cid]
+                self.deck_ids, dedup_unique_removed = self._dedup_unique_deck_ids(
+                    raw_ids,
+                    prefer_latest_variant=True,
+                )
+                if dedup_unique_removed > 0:
+                    self.add_log(
+                        "info",
+                        f"已自动过滤 {dedup_unique_removed} 张『重複不可』重复技能卡（按同系列限 1 张）",
+                    )
             if "p_items" in payload and payload["p_items"] is not None:
                 cleaned_items: List[Dict[str, Any]] = []
                 for raw_it in payload["p_items"]:
@@ -1034,7 +1096,11 @@ class HifWorkbenchSession:
             )
             self._persist_autosave_locked()
         self._broadcast("hif_state", {"ts": time.time()})
-        return {"ok": True, "state": self.get_state()}
+        return {
+            "ok": True,
+            "dedup_unique_removed": dedup_unique_removed,
+            "state": self.get_state(),
+        }
 
     @staticmethod
     def _normalize_hook_entry(raw: Dict[str, Any]) -> Dict[str, Any]:
@@ -1197,10 +1263,10 @@ class HifWorkbenchSession:
         deck_raw = raw_data.get("deck_ids") or [
             c.get("card_id") for c in (raw_data.get("cards") or ()) if isinstance(c, dict)
         ]
-        self.deck_ids = [
-            int(cid) for cid in (deck_raw or ())
-            if cid and self.db.get_card_by_id(int(cid)) is not None
-        ]
+        self.deck_ids, _imp_dedup = self._dedup_unique_deck_ids(
+            [int(cid) for cid in (deck_raw or ()) if cid],
+            prefer_latest_variant=False,
+        )
         self.p_items = [
             dict(it) for it in (raw_data.get("p_items") or ()) if isinstance(it, dict)
         ]

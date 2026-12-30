@@ -37,7 +37,23 @@ const hifState = {
   editingCustCardId: null,
   idolStatsDirty: false,
   memoryTabSynced: false,
+  deckMutating: false,
+  lastDeckAddClick: { cid: null, ts: 0 },
 };
+
+function isUniqueCard(card) {
+  if (!card || typeof card !== "object") return false;
+  return Boolean(
+    card.is_unique ||
+    card.is_unique_in_deck ||
+    String(card.description || "").includes("重複不可"),
+  );
+}
+
+function getCardBaseId(card) {
+  if (!card || typeof card !== "object") return 0;
+  return Number(card.base_id || card.card_id || card.id || 0);
+}
 
 const RARITY_RANK = {
   L: 6,
@@ -886,10 +902,11 @@ async function renderLoadoutTab() {
 
       const info = makeEl("div", "hif-deck-info");
       const title = makeEl("strong", "", `${idx + 1}. ${card.name} (#${card.card_id})`);
+      const cardIsUnique = isUniqueCard(card);
       const meta = makeEl(
         "span",
         "muted-note",
-        `${(card.card_type || "").toUpperCase()} · ${card.rarity}${card.limit_count === 1 ? " · 限1" : ""}`,
+        `${(card.card_type || "").toUpperCase()} · ${card.rarity}${card.limit_count === 1 ? " · 限1" : ""}${cardIsUnique ? " · 重複不可" : ""}`,
       );
       info.append(title, meta);
 
@@ -904,9 +921,18 @@ async function renderLoadoutTab() {
       left.appendChild(info);
 
       const actions = makeEl("div", "hif-deck-actions");
-      const btnDup = makeEl("button", "btn-secondary btn-compact", "+1");
-      btnDup.type = "button";
-      btnDup.addEventListener("click", () => mutateDeck((ids) => [...ids, card.card_id]));
+      if (cardIsUnique) {
+        const btnUnique = makeEl("button", "btn-secondary btn-compact", "重複不可");
+        btnUnique.type = "button";
+        btnUnique.disabled = true;
+        btnUnique.title = "此技能卡为重複不可，卡组中最多录入 1 张";
+        actions.appendChild(btnUnique);
+      } else {
+        const btnDup = makeEl("button", "btn-secondary btn-compact", "+1");
+        btnDup.type = "button";
+        btnDup.addEventListener("click", () => addCardToDeck(card));
+        actions.appendChild(btnDup);
+      }
 
       const btnCust = makeEl("button", "btn-secondary btn-compact", "✨强化");
       btnCust.type = "button";
@@ -930,7 +956,7 @@ async function renderLoadoutTab() {
         mutateDeck((ids) => ids.filter((_, i) => i !== idx))
       );
 
-      actions.append(btnDup, btnCust, btnMem, btnDel);
+      actions.append(btnCust, btnMem, btnDel);
       row.append(left, actions);
       deckList.appendChild(row);
     });
@@ -1025,6 +1051,20 @@ async function renderCardPicker() {
   const grid = byId("hif-card-picker-grid");
   grid.replaceChildren();
 
+  const deckCardsCur = st.deck_cards || [];
+  const uniqueByBase = new Map();
+  const countByCardId = new Map();
+  deckCardsCur.forEach((dc, idx) => {
+    const dcid = Number(dc.card_id || dc.id || 0);
+    countByCardId.set(dcid, (countByCardId.get(dcid) || 0) + 1);
+    if (isUniqueCard(dc)) {
+      const dbid = getCardBaseId(dc);
+      if (dbid && !uniqueByBase.has(dbid)) {
+        uniqueByBase.set(dbid, { idx, card_id: dcid, name: dc.name, upgraded: Boolean(dc.upgraded) });
+      }
+    }
+  });
+
   for (const c of sorted) {
     const item = makeEl("div", "hif-picker-card");
     const head = makeEl("div", "hif-picker-head");
@@ -1042,18 +1082,42 @@ async function renderCardPicker() {
     metaCol.appendChild(makeEl("strong", "", `${c.name} (#${c.id})`));
     const custCount = (c.available_customization_ids || []).length;
     const custHint = custCount > 0 ? ` · 可強化×${custCount}` : "";
+    const cIsUnique = isUniqueCard(c);
     metaCol.appendChild(
       makeEl(
         "span",
         "muted-note",
-        `${(c.type || "").toUpperCase()} · ${c.rarity}${c.limit_count === 1 ? " · 限1" : ""}${custHint}`,
+        `${(c.type || "").toUpperCase()} · ${c.rarity}${c.limit_count === 1 ? " · 限1" : ""}${cIsUnique ? " · 重複不可" : ""}${custHint}`,
       ),
     );
     head.appendChild(metaCol);
 
-    const addBtn = makeEl("button", "btn-secondary btn-compact", "＋加入");
-    addBtn.type = "button";
-    addBtn.addEventListener("click", () => mutateDeck((ids) => [...ids, c.id]));
+    const existingUnique = cIsUnique ? uniqueByBase.get(getCardBaseId(c)) : null;
+    const curCount = countByCardId.get(Number(c.id)) || 0;
+    let addBtn;
+    if (existingUnique && Number(existingUnique.card_id) === Number(c.id)) {
+      addBtn = makeEl("button", "btn-secondary btn-compact", "✓ 已录入");
+      addBtn.type = "button";
+      addBtn.disabled = true;
+      addBtn.title = "重複不可卡牌已在卡组中，不可重复加入";
+    } else if (existingUnique) {
+      addBtn = makeEl(
+        "button",
+        "btn-secondary btn-compact",
+        c.upgraded ? "⇄ 替换强化+" : "⇄ 替换未强化",
+      );
+      addBtn.type = "button";
+      addBtn.title = `当前卡组已有同系列重複不可卡 ${existingUnique.name}，点击将原地替换`;
+      addBtn.addEventListener("click", () => addCardToDeck(c));
+    } else {
+      addBtn = makeEl(
+        "button",
+        "btn-secondary btn-compact",
+        curCount > 0 ? `＋加入 (已×${curCount})` : "＋加入",
+      );
+      addBtn.type = "button";
+      addBtn.addEventListener("click", () => addCardToDeck(c));
+    }
 
     const desc = makeEl("p", "hif-picker-desc", c.description || "");
     item.append(head, desc, addBtn);
@@ -1166,10 +1230,46 @@ function openCardCustomizationModal(card) {
   dialog.showModal();
 }
 
+async function addCardToDeck(card) {
+  const cid = Number(card?.card_id || card?.id || 0);
+  if (!cid) return;
+  const now = Date.now();
+  if (hifState.deckMutating) return;
+  if (hifState.lastDeckAddClick.cid === cid && now - hifState.lastDeckAddClick.ts < 350) {
+    return;
+  }
+  hifState.lastDeckAddClick = { cid, ts: now };
+
+  const deckCards = hifState.state?.deck_cards || [];
+  if (isUniqueCard(card)) {
+    const baseId = getCardBaseId(card);
+    const existingIdx = deckCards.findIndex(
+      (dc) => isUniqueCard(dc) && getCardBaseId(dc) === baseId,
+    );
+    if (existingIdx >= 0) {
+      const existing = deckCards[existingIdx];
+      if (Number(existing.card_id || existing.id) === cid) {
+        hifState.ctx?.showToast?.(`「${card.name}」为重複不可卡，卡组中最多录入 1 张`);
+        return;
+      }
+      await mutateDeck((ids) => ids.map((id, i) => (i === existingIdx ? cid : id)));
+      hifState.ctx?.showToast?.(`已将同系列重複不可卡 ${existing.name} 替换为 ${card.name}`);
+      return;
+    }
+  }
+  await mutateDeck((ids) => [...ids, cid]);
+}
+
 async function mutateDeck(transformFn) {
-  const curIds = [...(hifState.state?.deck_ids || [])];
-  const nextIds = transformFn(curIds);
-  await saveLoadout({ deck_ids: nextIds });
+  if (hifState.deckMutating) return;
+  hifState.deckMutating = true;
+  try {
+    const curIds = [...(hifState.state?.deck_ids || [])];
+    const nextIds = transformFn(curIds);
+    await saveLoadout({ deck_ids: nextIds });
+  } finally {
+    hifState.deckMutating = false;
+  }
 }
 
 async function saveLoadout(extra = {}) {

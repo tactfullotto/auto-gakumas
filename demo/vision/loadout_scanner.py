@@ -1654,6 +1654,238 @@ class HifLoadoutScanner:
         return best_dy, best_corr
 
     @staticmethod
+    def _estimate_stitch_scroll_delta(prev_vp: np.ndarray, cur_vp: np.ndarray) -> Tuple[int, float, float]:
+        """Estimate vertical pixel scroll delta `(dy, corr, mae)` between adjacent detail-list viewports.
+
+        Masks out the bottom-right floating list-toggle button (`x > 0.81*w` or `y > 0.80*h`) and the
+        right-edge scrollbar so candidate shifts are verified across the clean full overlap band.
+        """
+        h, w = prev_vp.shape[:2]
+        x1, x2 = int(w * 0.05), int(w * 0.81)
+        y_safe = int(h * 0.80)
+        if x2 - x1 < 40 or y_safe < 140:
+            dy_fb, corr_fb = HifLoadoutScanner._estimate_scroll_delta(prev_vp, cur_vp)
+            return dy_fb, corr_fb, 999.0
+
+        prev_g = cv2.cvtColor(prev_vp[:y_safe, x1:x2], cv2.COLOR_RGB2GRAY)
+        cur_g = cv2.cvtColor(cur_vp[:y_safe, x1:x2], cv2.COLOR_RGB2GRAY)
+
+        cand_dys: set[int] = set()
+        for f1, f2 in ((0.60, 0.85), (0.45, 0.70), (0.30, 0.55)):
+            ty1, ty2 = int(y_safe * f1), int(y_safe * f2)
+            tmpl = prev_g[ty1:ty2, :]
+            if tmpl.shape[0] < 64 or float(tmpl.std()) < 4.0 or cur_g.shape[0] <= tmpl.shape[0]:
+                continue
+            res = cv2.matchTemplate(cur_g, tmpl, cv2.TM_CCOEFF_NORMED)
+            _, _max_v, _, max_loc = cv2.minMaxLoc(res)
+            dy = ty1 - int(max_loc[1])
+            if -8 <= dy <= int(h * 0.75):
+                cand_dys.add(dy)
+        for f1, f2 in ((0.04, 0.28), (0.18, 0.42)):
+            ty1, ty2 = int(y_safe * f1), int(y_safe * f2)
+            tmpl = cur_g[ty1:ty2, :]
+            if tmpl.shape[0] < 64 or float(tmpl.std()) < 4.0 or prev_g.shape[0] <= tmpl.shape[0]:
+                continue
+            res = cv2.matchTemplate(prev_g, tmpl, cv2.TM_CCOEFF_NORMED)
+            _, _max_v, _, max_loc = cv2.minMaxLoc(res)
+            dy = int(max_loc[1]) - ty1
+            if -8 <= dy <= int(h * 0.75):
+                cand_dys.add(dy)
+
+        best_score = -1e9
+        best_dy = 0
+        best_corr = 0.0
+        best_mae = 999.0
+        min_ov_h = max(80, int(y_safe * 0.15))
+        for dy in cand_dys:
+            ov_top = max(20, dy)
+            ov_bot = min(y_safe, y_safe + dy)
+            if ov_bot - ov_top < min_ov_h:
+                continue
+            a = prev_g[ov_top:ov_bot, :].astype(np.float32)
+            b = cur_g[ov_top - dy : ov_bot - dy, :].astype(np.float32)
+            mae = float(np.mean(np.abs(a - b)))
+            a0 = a - a.mean()
+            b0 = b - b.mean()
+            denom = float(np.sqrt((a0 * a0).sum() * (b0 * b0).sum())) + 1e-6
+            corr = float((a0 * b0).sum() / denom)
+            score = corr - mae / 60.0
+            if score > best_score:
+                best_score = score
+                best_dy = dy
+                best_corr = corr
+                best_mae = mae
+        return best_dy, best_corr, best_mae
+
+    @classmethod
+    def _stitch_detail_viewports(
+        cls,
+        frames: Sequence[np.ndarray],
+    ) -> Tuple[Optional[np.ndarray], int, bool]:
+        """Stitch scrolled detail-modal viewports into one seamless ghost-free vertical long image.
+
+        Returns `(canvas_rgb, viewport_height, stitch_clean)`. Overwriting each subsequent frame
+        starting from `safe_top` erases the previous frame's bottom-right floating `目` button.
+        """
+        if not frames:
+            return None, 0, False
+        h0, w0 = frames[0].shape[:2]
+        if h0 < 400 or w0 < 240:
+            return None, 0, False
+        y_top, y_bot = int(h0 * 0.254), int(h0 * 0.858)
+        h_vp = y_bot - y_top
+        if h_vp < 200:
+            return None, 0, False
+        safe_top = max(12, int(h_vp * 0.020))
+
+        vps: List[np.ndarray] = []
+        for fr in frames:
+            if fr.shape[:2] != (h0, w0):
+                return None, h_vp, False
+            vps.append(fr[y_top:y_bot, :])
+
+        offsets: List[int] = [0]
+        kept_indices: List[int] = [0]
+        stitch_clean = True
+
+        for i in range(1, len(vps)):
+            prev_vp = vps[kept_indices[-1]]
+            cur_vp = vps[i]
+            dy, corr, mae = cls._estimate_stitch_scroll_delta(prev_vp, cur_vp)
+            if dy > 4 and corr >= 0.78 and mae <= 16.0:
+                offsets.append(offsets[-1] + int(dy))
+                kept_indices.append(i)
+            elif abs(dy) <= 6 and corr >= 0.85 and mae <= 12.0:
+                # Bottom-of-list stagnant duplicate frame — safely skip
+                continue
+            else:
+                diff_vp = float(np.mean(np.abs(cur_vp.astype(np.float32) - prev_vp.astype(np.float32))))
+                if diff_vp <= 8.0:
+                    continue
+                stitch_clean = False
+                break
+
+        if not stitch_clean:
+            return None, h_vp, False
+
+        total_h = offsets[-1] + h_vp
+        canvas = np.full((total_h, w0, 3), 255, dtype=np.uint8)
+        canvas[0:h_vp, :] = vps[kept_indices[0]]
+        for idx_pos in range(1, len(kept_indices)):
+            vp = vps[kept_indices[idx_pos]]
+            y0 = offsets[idx_pos]
+            canvas[y0 + safe_top : y0 + h_vp, :] = vp[safe_top:h_vp, :]
+        return canvas, h_vp, True
+
+    @staticmethod
+    def _segment_stitched_card_boxes(stitched: np.ndarray, h_vp: int) -> List[Tuple[int, int]]:
+        """Detect every rounded gray-bordered card/P-item box `(y1, y2)` in a stitched long image.
+
+        Uses the continuous left & right vertical side borders (`x ~ 0.034..0.054*W` and
+        `x ~ 0.944..0.964*W`), immune to internal title/body divider lines and tolerant of the
+        bottom-right floating `目` button on the very last frame.
+        """
+        H, W = stitched.shape[:2]
+        if H < 160 or W < 240:
+            return []
+        lx1, lx2 = int(W * 0.034), int(W * 0.054)
+        rx1, rx2 = int(W * 0.944), int(W * 0.964)
+        if lx2 <= lx1 or rx2 <= rx1:
+            return []
+
+        def _is_neutral_border(patch: np.ndarray) -> np.ndarray:
+            r = patch[:, :, 0].astype(np.int16)
+            g = patch[:, :, 1].astype(np.int16)
+            b = patch[:, :, 2].astype(np.int16)
+            return (
+                (np.minimum(np.minimum(r, g), b) >= 140)
+                & (np.maximum(np.maximum(r, g), b) <= 232)
+                & (np.abs(r - g) <= 16)
+                & (np.abs(g - b) <= 16)
+            ).any(axis=1)
+
+        left_ok = _is_neutral_border(stitched[:, lx1:lx2])
+        right_ok = _is_neutral_border(stitched[:, rx1:rx2])
+        # In the final bottom band where the last frame's floating '目' pill sits on the right edge,
+        # trust the unoccluded left vertical border if the right border is occluded by white pill fill.
+        bottom_float_start = max(0, H - max(180, int(h_vp * 0.25)))
+        if bottom_float_start < H:
+            right_ok = right_ok.copy()
+            right_ok[bottom_float_start:] = right_ok[bottom_float_start:] | (
+                stitched[bottom_float_start:, rx1:rx2].min(axis=2).mean(axis=1) > 235
+            )
+        in_box_row = left_ok & right_ok
+
+        min_box_h = max(100, int(h_vp * 0.155))
+        min_bottom_box_h = max(46, int(h_vp * 0.050))
+        pad_y = max(5, int(h_vp * 0.008))
+        boxes: List[Tuple[int, int]] = []
+        y = 0
+        while y < H:
+            if in_box_row[y]:
+                s = y
+                while y < H and (in_box_row[y] or any(in_box_row[y : min(H, y + 5)])):
+                    y += 1
+                e = y
+                y1 = max(0, s - pad_y)
+                y2 = min(H, e + pad_y)
+                req_h = min_bottom_box_h if e >= H - 4 else min_box_h
+                if (y2 - y1) >= req_h:
+                    boxes.append((y1, y2))
+            else:
+                y += 1
+        return boxes
+
+    @staticmethod
+    def _postprocess_p_items(
+        parsed_p_items: List[Dict[str, Any]],
+        resolved_pid: Optional[int],
+    ) -> List[Dict[str, Any]]:
+        """Deduplicate upgrade-paired P-items, enforce single pIdol item, and strip synthetic OCR fragments."""
+        if not parsed_p_items:
+            return []
+        seen_ids = {int(it.get("item_id") or 0) for it in parsed_p_items if it.get("item_id")}
+        dedup_items: List[Dict[str, Any]] = []
+        for it in parsed_p_items:
+            iid = int(it.get("item_id") or 0)
+            pair_id = int(it.get("upgrade_pair_id") or 0)
+            if pair_id and pair_id in seen_ids and not bool(it.get("upgraded")):
+                continue
+            if any(int(prev.get("item_id") or 0) == iid and iid > 0 for prev in dedup_items):
+                continue
+            dedup_items.append(it)
+        pidol_items = [it for it in dedup_items if str(it.get("source_type") or "") == "pIdol"]
+        if len(pidol_items) > 1:
+            best_pidol = max(
+                pidol_items,
+                key=lambda x: (
+                    1 if (resolved_pid is not None and x.get("p_idol_id") == resolved_pid) else 0,
+                    1 if bool(x.get("upgraded")) else 0,
+                    int(x.get("item_id") or 0),
+                ),
+            )
+            dedup_items = [
+                it for it in dedup_items
+                if str(it.get("source_type") or "") != "pIdol" or it is best_pidol
+            ]
+        real_desc_blob = " ".join(
+            str(it.get("description") or it.get("name") or "")
+            for it in dedup_items
+            if 0 < int(it.get("item_id") or 0) < 10000
+        )
+        cleaned_items: List[Dict[str, Any]] = []
+        for it in dedup_items:
+            iid = int(it.get("item_id") or 0)
+            if iid >= 10000:
+                nm_s = str(it.get("name") or "").strip()
+                if not nm_s or len(nm_s) <= 2 or nm_s[0] in ("~", "〜", "～", "十", "+", "＋", "・", "◆", "◇", "、", "。"):
+                    continue
+                if nm_s in real_desc_blob:
+                    continue
+            cleaned_items.append(it)
+        return cleaned_items
+
+    @staticmethod
     def _find_left_icon_spans(vp: np.ndarray, w: int) -> List[Tuple[int, int]]:
         """Segment card / P-item thumbnails along the left margin of a detail list viewport."""
         icon_band = vp[:, int(w * 0.068) : int(w * 0.245)]
@@ -1674,7 +1906,7 @@ class HifLoadoutScanner:
                 if r - s >= 35:
                     raw_spans.append((s, r))
             r += 1
-        max_icon_h = max(135, int(vp.shape[0] * 0.145))
+        max_icon_h = max(158, int(vp.shape[0] * 0.168))
         spans: List[Tuple[int, int]] = []
         stack = list(raw_spans)
         while stack:
@@ -1871,13 +2103,297 @@ class HifLoadoutScanner:
             "idol_stats": stats,
         }
 
+    def _parse_detail_frames_stitched(
+        self,
+        frames: Sequence[np.ndarray],
+        *,
+        meta: Dict[str, Any],
+        active_plan: str,
+    ) -> Optional[LoadoutScanResult]:
+        """Official primary scanner: stitch frames into one seamless long screenshot, segment every
+        rounded card/P-item box, and OCR each complete card once (eliminating cross-frame duplicates,
+        clipped edge fragments, and floating button ghosts).
+
+        Returns `None` to fall back to the per-frame parser if stitching fails or no standard
+        rounded card frames are detected (e.g. borderless synthetic unit-test frames).
+        """
+        stitched, h_vp, stitch_clean = self._stitch_detail_viewports(frames)
+        if not stitch_clean or stitched is None or h_vp <= 0:
+            return None
+
+        boxes = self._segment_stitched_card_boxes(stitched, h_vp)
+        if not boxes:
+            return None
+
+        W = stitched.shape[1]
+        min_gap_header = max(18, int(h_vp * 0.025))
+        icon_h_cap = max(120, int(h_vp * 0.174))
+
+        current_section = "p_item"
+        # Detect initial section header above Box 0 (handles lists starting directly at スキルカード)
+        top_gutter_end = boxes[0][0]
+        if top_gutter_end >= min_gap_header:
+            top_gutter = stitched[max(0, top_gutter_end - min(top_gutter_end, 110)) : top_gutter_end, 0 : int(W * 0.42)]
+            if top_gutter.size > 0:
+                tg_up = cv2.resize(top_gutter, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+                tg_txt = _clean_ocr_text(self.ocr.recognize_array(tg_up).get("text", ""))
+                if "スキルカード" in tg_txt and "Pアイテム" not in tg_txt:
+                    current_section = "card"
+
+        parsed_p_items: List[Dict[str, Any]] = []
+        seen_p_names: set[str] = set()
+        deck_card_ids: List[int] = []
+        card_names: List[str] = []
+        card_hooks: Dict[int, Dict[str, Any]] = {}
+        card_customizations: Dict[int, Dict[str, Any]] = {}
+        unique_base_to_idx: Dict[int, int] = {}
+
+        for b_idx, (y1, y2) in enumerate(boxes):
+            prev_end = boxes[b_idx - 1][1] if b_idx > 0 else 0
+            gap_h = y1 - prev_end
+            if b_idx > 0 and gap_h >= min_gap_header:
+                gutter = stitched[prev_end:y1, 0 : int(W * 0.42)]
+                if gutter.size > 0:
+                    g_up = cv2.resize(gutter, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+                    g_txt = _clean_ocr_text(self.ocr.recognize_array(g_up).get("text", ""))
+                    if "スキルカード" in g_txt:
+                        current_section = "card"
+                    elif "Pアイテム" in g_txt:
+                        # Discard any pre-header profile card accidentally caught above 'Pアイテム'
+                        parsed_p_items.clear()
+                        seen_p_names.clear()
+                        current_section = "p_item"
+
+            crop = stitched[y1:y2, :]
+            ch = crop.shape[0]
+            text_crop = crop[:, int(W * 0.265) : int(W * 0.94)]
+            if text_crop.size == 0:
+                continue
+            res = self.ocr.recognize_array(text_crop)
+            lines = sorted(res.get("lines", []), key=lambda ln: ln["bbox"][1])
+            raw_hdr_orig = _normalize_title_line(lines[0]["text"]) if lines else ""
+            body_txt = " | ".join(_clean_ocr_text(ln["text"]) for ln in lines)
+
+            if current_section == "p_item":
+                raw_hdr = raw_hdr_orig
+                if not raw_hdr:
+                    t_strip = text_crop[8 : min(ch, 66), :]
+                    if t_strip.size > 0:
+                        t_up = cv2.resize(t_strip, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+                        t_lns = sorted(self.ocr.recognize_array(t_up).get("lines", []), key=lambda ln: ln["bbox"][1])
+                        if t_lns:
+                            raw_hdr = _normalize_title_line(t_lns[0]["text"])
+                if not raw_hdr and not body_txt:
+                    continue
+                p_info = match_p_item_by_text(raw_hdr, body_txt, p_idol_id=meta.get("p_idol_id"))
+                pname_key = p_info["canonical_name"]
+                if pname_key not in seen_p_names:
+                    seen_p_names.add(pname_key)
+                    parsed_p_items.append(p_info)
+                continue
+
+            # Skill card box: full intact icon + isolated right-column text
+            icon_patch = crop[10 : min(ch - 6, icon_h_cap), int(W * 0.055) : int(W * 0.255)]
+            ih, iw = icon_patch.shape[:2] if icon_patch.size > 0 else (0, 0)
+            plus_patch = (
+                icon_patch[int(ih * 0.25) : int(ih * 0.65), int(iw * 0.72) : iw]
+                if ih >= 24 and iw >= 24
+                else np.empty((0, 0, 3), dtype=np.uint8)
+            )
+            has_red_plus = bool(
+                plus_patch.size > 0
+                and int(
+                    (
+                        (plus_patch[:, :, 0] > 215)
+                        & (plus_patch[:, :, 1] < 135)
+                        & (plus_patch[:, :, 2] < 85)
+                    ).sum()
+                )
+                >= 18
+            )
+
+            raw_hdr = raw_hdr_orig
+            tight_hdr = ""
+            need_tight = (not raw_hdr) or ("+" not in raw_hdr and "＋" not in raw_hdr and "十" not in raw_hdr[-2:])
+            if need_tight:
+                t_strip = text_crop[8 : min(ch, 66), :]
+                if t_strip.size > 0:
+                    t_up = cv2.resize(t_strip, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+                    t_lns = sorted(self.ocr.recognize_array(t_up).get("lines", []), key=lambda ln: ln["bbox"][1])
+                    if t_lns:
+                        cand_hdr = _normalize_title_line(t_lns[0]["text"])
+                        if cand_hdr:
+                            tight_hdr = cand_hdr
+                            if (not raw_hdr) or ("+" in cand_hdr) or ("＋" in cand_hdr):
+                                raw_hdr = cand_hdr
+
+            def _match_title(hdr_s: str) -> Optional[Dict[str, Any]]:
+                if not hdr_s:
+                    return None
+                up_flag = "+" in hdr_s or "＋" in hdr_s or "十" in hdr_s[-2:] or has_red_plus
+                return (
+                    self.reco.match_card_by_name(hdr_s, plan=active_plan, upgraded=up_flag)
+                    or self.reco.match_card_by_name(hdr_s, plan="sense", upgraded=up_flag)
+                    or self.reco.match_card_by_name(hdr_s, plan="logic", upgraded=up_flag)
+                )
+
+            matched_card = _match_title(raw_hdr)
+            alt_hdr = raw_hdr_orig if raw_hdr == tight_hdr else tight_hdr
+            if matched_card is None and alt_hdr and alt_hdr != raw_hdr:
+                matched_card = _match_title(alt_hdr)
+            if matched_card is None and not need_tight:
+                t_strip = text_crop[8 : min(ch, 66), :]
+                if t_strip.size > 0:
+                    t_up = cv2.resize(t_strip, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+                    t_lns = sorted(self.ocr.recognize_array(t_up).get("lines", []), key=lambda ln: ln["bbox"][1])
+                    if t_lns:
+                        matched_card = _match_title(_normalize_title_line(t_lns[0]["text"]))
+            if matched_card is None and body_txt:
+                if "ターン追加" in body_txt and ("好印象" in body_txt or "スキルカード使用数追加" in body_txt):
+                    is_up_body = has_red_plus or "+" in raw_hdr or "＋" in raw_hdr
+                    if "やる気" in body_txt and "好印象" not in body_txt:
+                        star_cid = 955 if (is_up_body or "スキルカードを引く" in body_txt) else 954
+                    else:
+                        star_cid = (
+                            171
+                            if (is_up_body or "スキルカードを引く" in body_txt or "好印象消費1" in body_txt)
+                            else 170
+                        )
+                    matched_card = self.db.get_card_by_id(star_cid)
+            if matched_card is None:
+                continue
+
+            cid = int(matched_card["id"])
+            card_row = matched_card
+            if (
+                card_row.get("is_unique_in_deck") is None
+                or card_row.get("is_unique") is None
+                or card_row.get("available_customization_ids_json") is None
+            ):
+                card_row = self.db.get_card_by_id(cid) or card_row
+            base_id = int(card_row.get("base_id") or cid)
+            is_upgraded = bool(card_row.get("upgraded"))
+            is_unique_scan = bool(
+                card_row.get("is_unique_in_deck")
+                or card_row.get("is_unique")
+                or ("重複不可" in str(card_row.get("description") or ""))
+            )
+
+            hooks: Dict[str, Any] = {}
+            dsl_a = str(card_row.get("dsl_actions") or "")
+            if "レッスン開始時手札に入る" in body_txt:
+                hooks["force_initial_hand"] = True
+            if (
+                "removeRandom[trouble" not in dsl_a
+                and (
+                    "トラブルカードを除外" in body_txt
+                    or "トラブルカード1枚を除外" in body_txt
+                    or "トラブルカードを1枚除外" in body_txt
+                    or "眠気を除外" in body_txt
+                    or (
+                        "トラブル" in body_txt
+                        and "除外" in body_txt
+                        and cid not in (426, 427)
+                        and "除外以外" not in body_txt
+                        and "除外にある" not in body_txt
+                    )
+                )
+            ):
+                hooks["exiles_trouble_on_play"] = True
+            if "スキルカード使用数追加" in body_txt or "使用数追加" in body_txt:
+                if "cardUsesRemaining+=" not in dsl_a:
+                    hooks["free_extra_use_first_play"] = True
+            if "カスタマイズ" in body_txt:
+                hooks["has_customization_marker"] = True
+
+            badge_detected, badge_count = self._detect_icon_customization_badge(icon_patch)
+            if badge_detected:
+                hooks["has_customization_marker"] = True
+            raw_avail_cust = card_row.get("available_customization_ids_json")
+            try:
+                avail_cust_ids = [int(x) for x in json.loads(raw_avail_cust or "[]") if int(x) > 0]
+            except Exception:
+                avail_cust_ids = []
+            obs_cost: Optional[int] = None
+            if 29 in avail_cust_ids and (badge_detected or hooks.get("has_customization_marker")):
+                obs_cost = self._ocr_icon_cost_badge(icon_patch)
+            inferred_cust = infer_card_customizations_from_scan(
+                self.db,
+                card_row,
+                body_txt,
+                badge_detected=badge_detected,
+                badge_count=badge_count,
+                observed_cost=obs_cost,
+                has_customization_marker=bool(hooks.get("has_customization_marker")),
+            )
+
+            # Final safety guardrail: 重複不可 cards are globally unique by base_id
+            target_cid = cid
+            if is_unique_scan and base_id in unique_base_to_idx:
+                dup_idx = unique_base_to_idx[base_id]
+                old_cid = deck_card_ids[dup_idx]
+                old_row = self.db.get_card_by_id(old_cid)
+                if is_upgraded and not bool((old_row or {}).get("upgraded")):
+                    deck_card_ids[dup_idx] = cid
+                    card_names[dup_idx] = str(card_row["name"])
+                    if old_cid in card_hooks:
+                        migrated_h = dict(card_hooks.pop(old_cid))
+                        migrated_h.update(card_hooks.get(cid, {}))
+                        card_hooks[cid] = migrated_h
+                    if old_cid in card_customizations and cid not in card_customizations:
+                        card_customizations[cid] = card_customizations.pop(old_cid)
+                    target_cid = cid
+                else:
+                    target_cid = old_cid
+            else:
+                new_idx = len(deck_card_ids)
+                deck_card_ids.append(cid)
+                card_names.append(str(card_row["name"]))
+                if is_unique_scan:
+                    unique_base_to_idx[base_id] = new_idx
+
+            if hooks:
+                merged_h = dict(card_hooks.get(target_cid, {}))
+                merged_h.update(hooks)
+                card_hooks[target_cid] = merged_h
+            if inferred_cust:
+                prev_cust = card_customizations.get(target_cid)
+                prev_sum = sum(int(v or 0) for v in ((prev_cust or {}).get("levels") or {}).values())
+                new_sum = sum(int(v or 0) for v in (inferred_cust.get("levels") or {}).values())
+                if prev_cust is None or new_sum >= prev_sum:
+                    card_customizations[target_cid] = inferred_cust
+
+        if not deck_card_ids and not parsed_p_items:
+            return None
+
+        parsed_p_items = self._postprocess_p_items(parsed_p_items, meta.get("p_idol_id"))
+        return LoadoutScanResult(
+            p_idol_id=meta["p_idol_id"],
+            idol_name=meta["idol_name"],
+            title=meta["title"],
+            plan=active_plan,
+            recommended_effect=meta["recommended_effect"],
+            idol_stats=meta["idol_stats"],
+            deck_card_ids=deck_card_ids,
+            card_names=card_names,
+            p_items=parsed_p_items,
+            card_memory_hooks=card_hooks,
+            card_customizations=card_customizations,
+            screenshots_scanned=len(frames),
+        )
+
     def parse_detail_frames(
         self,
         frames: Sequence[np.ndarray],
         *,
         plan: str = "logic",
     ) -> LoadoutScanResult:
-        """Parse captured list-view frames of the 基本情報 detail modal into LoadoutScanResult."""
+        """Parse captured list-view frames of the 基本情報 detail modal into LoadoutScanResult.
+
+        Primary official mode: stitches all scrolled viewports into a single ghost-free long screenshot,
+        segments every rounded card/P-item box, and OCRs each complete entry once. Automatically falls
+        back to per-frame overlap alignment when frames lack standard card borders or suffer un-overlapped drops.
+        """
         if not frames:
             return LoadoutScanResult(plan=plan.lower())
 
@@ -1887,6 +2403,14 @@ class HifLoadoutScanner:
         active_plan = meta["plan"]
         if meta.get("p_idol_id") is not None and hasattr(self.reco, "set_p_idol_id"):
             self.reco.set_p_idol_id(meta["p_idol_id"])
+
+        stitched_res = self._parse_detail_frames_stitched(
+            frames,
+            meta=meta,
+            active_plan=active_plan,
+        )
+        if stitched_res is not None:
+            return stitched_res
 
         cum_scroll = 0
         prev_vp: Optional[np.ndarray] = None
@@ -1898,23 +2422,60 @@ class HifLoadoutScanner:
         card_names: List[str] = []
         card_hooks: Dict[int, Dict[str, Any]] = {}
         card_customizations: Dict[int, Dict[str, Any]] = {}
+        # Card-level tracking for overlap alignment, base_id dedup, and same-frame consecutive duplicate gating
+        recorded_cards: List[Dict[str, Any]] = []
+        prev_frame_mapped: List[Tuple[int, int, int]] = []  # (deck_idx, base_id, sy1)
+
+        def _merge_card_meta_at(deck_idx: int, card_obs: Dict[str, Any]) -> None:
+            old_cid = deck_card_ids[deck_idx]
+            new_cid = int(card_obs["cid"])
+            old_row = self.db.get_card_by_id(old_cid)
+            old_up = bool((old_row or {}).get("upgraded"))
+            target_cid = old_cid
+            if card_obs["is_upgraded"] and not old_up:
+                deck_card_ids[deck_idx] = new_cid
+                card_names[deck_idx] = str(card_obs["name"])
+                recorded_cards[deck_idx]["cid"] = new_cid
+                if old_cid in card_hooks:
+                    migrated_h = dict(card_hooks.pop(old_cid))
+                    migrated_h.update(card_hooks.get(new_cid, {}))
+                    card_hooks[new_cid] = migrated_h
+                if old_cid in card_customizations and new_cid not in card_customizations:
+                    card_customizations[new_cid] = card_customizations.pop(old_cid)
+                target_cid = new_cid
+            if card_obs["hooks"]:
+                merged_h = dict(card_hooks.get(target_cid, {}))
+                merged_h.update(card_obs["hooks"])
+                card_hooks[target_cid] = merged_h
+            if card_obs["cust"]:
+                prev_cust = card_customizations.get(target_cid)
+                prev_sum = sum(int(v or 0) for v in ((prev_cust or {}).get("levels") or {}).values())
+                new_sum = sum(int(v or 0) for v in (card_obs["cust"].get("levels") or {}).values())
+                if prev_cust is None or new_sum >= prev_sum:
+                    card_customizations[target_cid] = card_obs["cust"]
 
         for f_idx, frame in enumerate(frames):
             h, w = frame.shape[:2]
             y_top, y_bot = int(h * 0.254), int(h * 0.858)
             vp = frame[y_top:y_bot, :]
+            frame_dy = 0
+            frame_corr = 0.0
+            scroll_added = 0
             if prev_vp is not None:
                 dy, corr = self._estimate_scroll_delta(prev_vp, vp)
+                frame_dy = int(dy)
+                frame_corr = float(corr)
                 if corr >= 0.72:
                     if dy > 0:
-                        cum_scroll += dy
+                        scroll_added = int(dy)
                 elif dy > 0 and corr >= 0.50:
-                    cum_scroll += dy
+                    scroll_added = int(dy)
                 else:
                     # Only fall back to +520 when viewport genuinely changed (never duplicate bottom-of-list bounce frames)
                     diff_vp = float(np.mean(np.abs(vp.astype(np.float32) - prev_vp.astype(np.float32))))
                     if diff_vp > 12.0:
-                        cum_scroll += 520
+                        scroll_added = 520
+                cum_scroll += scroll_added
             prev_vp = vp
 
             res = self.ocr.recognize_array(vp)
@@ -1933,16 +2494,16 @@ class HifLoadoutScanner:
 
             first_sec_y = sec_markers[0][0] if sec_markers else None
             spans = self._find_left_icon_spans(vp, w)
+            frame_cards: List[Dict[str, Any]] = []
             for sp_idx, (sy1, sy2) in enumerate(spans):
                 # On page 0, ignore avatar/star icons above the first 'Pアイテム' section header
                 if f_idx == 0 and first_sec_y is not None and sy1 < first_sec_y:
                     continue
-                # Skip top-clipped sliver icons whose header scrolled above viewport, and bottom slivers
-                if (f_idx > 0 and sy1 <= 6 and (sy2 - sy1) < 55) or sy1 < 0 or sy1 > vp.shape[0] - 32:
+                # Skip top-clipped icons whose title/top effects scrolled above viewport (already scanned on f_idx-1),
+                # and bottom slivers
+                if (f_idx > 0 and sy1 <= 6 and (sy2 - sy1) < 125) or sy1 < 0 or sy1 > vp.shape[0] - 32:
                     continue
                 doc_y = cum_scroll + sy1
-                if any(abs(doc_y - old_y) < 30 for old_y, _old_k in seen_entries):
-                    continue
 
                 if current_section == "p_item" and sy1 >= 45 and not any(m == "card" and my < sy1 for my, m in sec_markers):
                     hdr_strip = vp[max(0, sy1 - 90) : sy1, 0 : int(w * 0.26)]
@@ -1960,6 +2521,10 @@ class HifLoadoutScanner:
                     if my < sy1:
                         item_sec = m_sec
 
+                if item_sec == "p_item" and any(abs(doc_y - old_y) < 30 for old_y, _old_k in seen_entries):
+                    current_section = item_sec
+                    continue
+
                 hdr_lines = [
                     ln for ln in lines
                     if sy1 - 24 <= ln["bbox"][1] <= sy1 + 48 and ln["bbox"][0] >= int(w * 0.16)
@@ -1968,22 +2533,27 @@ class HifLoadoutScanner:
                     ln for ln in lines
                     if sy1 - 24 <= ln["bbox"][1] <= sy2 + 135 and ln["bbox"][0] >= int(w * 0.16)
                 ]
-                raw_hdr = _normalize_title_line(hdr_lines[0]["text"]) if hdr_lines else ""
+                raw_hdr_orig = _normalize_title_line(hdr_lines[0]["text"]) if hdr_lines else ""
+                raw_hdr = raw_hdr_orig
                 body_txt = " | ".join(_clean_ocr_text(ln["text"]) for ln in box_lines)
 
                 # Always run 2x upscaled tight title-band fallback when header is missing or lacks '+' on cards
+                # (keep raw_hdr_orig as fallback so noisy tight-crop text never clobbers a valid full-vp match!)
                 need_tight_title = (not raw_hdr) or (
                     item_sec != "p_item" and ("+" not in raw_hdr and "＋" not in raw_hdr and "十" not in raw_hdr[-2:])
                 )
+                tight_hdr = ""
                 if need_tight_title:
-                    t_crop = vp[max(0, sy1 - 12) : min(vp.shape[0], sy1 + 46), int(w * 0.24) : int(w * 0.90)]
+                    t_crop = vp[max(0, sy1 - 12) : min(vp.shape[0], sy1 + 46), int(w * 0.265) : int(w * 0.90)]
                     if t_crop.size > 0:
                         t_up = cv2.resize(t_crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
                         t_lines = sorted(self.ocr.recognize_array(t_up).get("lines", []), key=lambda ln: ln["bbox"][1])
                         if t_lines:
                             cand_hdr = _normalize_title_line(t_lines[0]["text"])
-                            if cand_hdr and (not raw_hdr or "+" in cand_hdr or "＋" in cand_hdr or len(cand_hdr) >= len(raw_hdr)):
-                                raw_hdr = cand_hdr
+                            if cand_hdr:
+                                tight_hdr = cand_hdr
+                                if (not raw_hdr) or ("+" in cand_hdr) or ("＋" in cand_hdr):
+                                    raw_hdr = cand_hdr
 
                 if not raw_hdr and not body_txt:
                     continue
@@ -2029,9 +2599,18 @@ class HifLoadoutScanner:
                         matched_card = self.reco.match_card_by_name(raw_hdr, plan="sense", upgraded=is_up)
                     if matched_card is None and raw_hdr:
                         matched_card = self.reco.match_card_by_name(raw_hdr, plan="logic", upgraded=is_up)
+                    # Try alternative header (tight_hdr or raw_hdr_orig) if primary failed to match
+                    alt_hdr = raw_hdr_orig if raw_hdr == tight_hdr else tight_hdr
+                    if matched_card is None and alt_hdr and alt_hdr != raw_hdr:
+                        alt_up = "+" in alt_hdr or "＋" in alt_hdr or "十" in alt_hdr[-2:] or has_red_plus
+                        matched_card = (
+                            self.reco.match_card_by_name(alt_hdr, plan=active_plan, upgraded=alt_up)
+                            or self.reco.match_card_by_name(alt_hdr, plan="sense", upgraded=alt_up)
+                            or self.reco.match_card_by_name(alt_hdr, plan="logic", upgraded=alt_up)
+                        )
                     # Retry tight-title crop if full-viewport OCR misread the card name completely
                     if matched_card is None and not need_tight_title:
-                        t_crop = vp[max(0, sy1 - 12) : min(vp.shape[0], sy1 + 46), int(w * 0.24) : int(w * 0.90)]
+                        t_crop = vp[max(0, sy1 - 12) : min(vp.shape[0], sy1 + 46), int(w * 0.265) : int(w * 0.90)]
                         if t_crop.size > 0:
                             t_up = cv2.resize(t_crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
                             t_lines = sorted(self.ocr.recognize_array(t_up).get("lines", []), key=lambda ln: ln["bbox"][1])
@@ -2044,7 +2623,7 @@ class HifLoadoutScanner:
                                         or self.reco.match_card_by_name(retry_hdr, plan="sense", upgraded=retry_up)
                                         or self.reco.match_card_by_name(retry_hdr, plan="logic", upgraded=retry_up)
                                     )
-                    if matched_card is None and body_txt:
+                    if matched_card is None and body_txt and (f_idx == 0 or sy1 > 10):
                         if "ターン追加" in body_txt and ("好印象" in body_txt or "スキルカード使用数追加" in body_txt):
                             if "やる気" in body_txt and "好印象" not in body_txt:
                                 star_cid = 955 if (is_up or "スキルカードを引く" in body_txt) else 954
@@ -2057,51 +2636,23 @@ class HifLoadoutScanner:
                             matched_card = self.db.get_card_by_id(star_cid)
                     if matched_card is not None:
                         cid = int(matched_card["id"])
-                        entry_key = f"c:{cid}"
-                        if any(
-                            (old_k == entry_key and abs(doc_y - old_y) < 115)
-                            or (old_k != entry_key and abs(doc_y - old_y) < 42)
-                            for old_y, old_k in seen_entries
+                        card_row = matched_card
+                        if (
+                            card_row.get("is_unique_in_deck") is None
+                            or card_row.get("is_unique") is None
+                            or card_row.get("available_customization_ids_json") is None
                         ):
-                            current_section = item_sec
-                            continue
-                        # Enforce 重複不可 (`is_unique_in_deck` / `is_unique`) uniqueness by base_id:
-                        # scroll overlap or fallback OCR must NEVER emit 2+ copies of a unique card
-                        # (e.g. #171 私がスター+, #955 伝われ～～～っ！+), which would inflate pending_extra_turns().
-                        mc_row_u = matched_card
-                        if mc_row_u.get("is_unique_in_deck") is None and mc_row_u.get("is_unique") is None:
-                            mc_row_u = self.db.get_card_by_id(cid) or mc_row_u
+                            card_row = self.db.get_card_by_id(cid) or card_row
+                        base_id = int(card_row.get("base_id") or cid)
+                        is_upgraded = bool(card_row.get("upgraded"))
                         is_unique_scan = bool(
-                            mc_row_u.get("is_unique_in_deck")
-                            or mc_row_u.get("is_unique")
-                            or ("重複不可" in str(mc_row_u.get("description") or ""))
+                            card_row.get("is_unique_in_deck")
+                            or card_row.get("is_unique")
+                            or ("重複不可" in str(card_row.get("description") or ""))
                         )
-                        if is_unique_scan:
-                            mc_base = int(mc_row_u.get("base_id") or cid)
-                            dup_idx: Optional[int] = None
-                            for prev_i, prev_cid in enumerate(deck_card_ids):
-                                prev_r = self.db.get_card_by_id(int(prev_cid))
-                                prev_base = int(prev_r.get("base_id") or prev_cid) if prev_r else int(prev_cid)
-                                if prev_base == mc_base:
-                                    dup_idx = prev_i
-                                    break
-                            if dup_idx is not None:
-                                prev_r = self.db.get_card_by_id(int(deck_card_ids[dup_idx]))
-                                if bool(mc_row_u.get("upgraded")) and not bool((prev_r or {}).get("upgraded")):
-                                    deck_card_ids[dup_idx] = cid
-                                    card_names[dup_idx] = str(matched_card["name"])
-                                seen_entries.append((doc_y, entry_key))
-                                current_section = item_sec
-                                continue
-                        seen_entries.append((doc_y, entry_key))
-                        deck_card_ids.append(cid)
-                        card_names.append(str(matched_card["name"]))
-                        hooks = dict(card_hooks.get(cid, {}))
-                        dsl_a = str(
-                            matched_card.get("dsl_actions")
-                            or ((self.db.get_card_by_id(cid) or {}).get("dsl_actions"))
-                            or ""
-                        )
+
+                        hooks: Dict[str, Any] = {}
+                        dsl_a = str(card_row.get("dsl_actions") or "")
                         if "レッスン開始時手札に入る" in body_txt:
                             hooks["force_initial_hand"] = True
                         if (
@@ -2127,9 +2678,6 @@ class HifLoadoutScanner:
                         if "カスタマイズ" in body_txt:
                             hooks["has_customization_marker"] = True
 
-                        card_row = matched_card
-                        if card_row.get("available_customization_ids_json") is None:
-                            card_row = self.db.get_card_by_id(cid) or card_row
                         icon_patch = vp[max(0, sy1 - 4) : min(vp.shape[0], sy2 + 4), int(w * 0.060) : int(w * 0.252)]
                         badge_detected, badge_count = self._detect_icon_customization_badge(icon_patch)
                         if badge_detected:
@@ -2159,66 +2707,225 @@ class HifLoadoutScanner:
                             observed_cost=obs_cost,
                             has_customization_marker=bool(hooks.get("has_customization_marker")),
                         )
-                        if inferred_cust:
-                            prev_cust = card_customizations.get(cid)
-                            prev_sum = sum(int(v or 0) for v in ((prev_cust or {}).get("levels") or {}).values())
-                            new_sum = sum(int(v or 0) for v in (inferred_cust.get("levels") or {}).values())
-                            if prev_cust is None or new_sum >= prev_sum:
-                                card_customizations[cid] = inferred_cust
-                        if hooks:
-                            card_hooks[cid] = hooks
+
+                        card_obs = {
+                            "sy1": int(sy1),
+                            "sy2": int(sy2),
+                            "doc_y": int(doc_y),
+                            "cid": cid,
+                            "base_id": base_id,
+                            "name": str(matched_card["name"]),
+                            "is_upgraded": is_upgraded,
+                            "is_unique": is_unique_scan,
+                            "hooks": hooks,
+                            "cust": inferred_cust,
+                        }
+                        # Within the same single frame, merge accidental split spans (<75px apart) of the same card
+                        if (
+                            frame_cards
+                            and frame_cards[-1]["base_id"] == base_id
+                            and (sy1 - frame_cards[-1]["sy1"]) < 75
+                        ):
+                            prev_fc = frame_cards[-1]
+                            if is_upgraded and not prev_fc["is_upgraded"]:
+                                prev_fc["cid"] = cid
+                                prev_fc["name"] = card_obs["name"]
+                                prev_fc["is_upgraded"] = True
+                            prev_fc["hooks"].update(hooks)
+                            if inferred_cust:
+                                prev_fc["cust"] = inferred_cust
+                        else:
+                            frame_cards.append(card_obs)
 
                 current_section = item_sec
+
+            # Reconcile this frame's cards against recorded_cards:
+            # 1) Suffix-prefix overlap alignment against prev_frame_mapped (resilient to scroll dy drift / +520 fallback)
+            # 2) Global base_id uniqueness for 重複不可 cards (max 1 copy, upgrading/merging metadata in place)
+            # 3) Unified base_id doc_y proximity deduplication (base & '+' share the 115px window)
+            # 4) Strict cross-frame consecutive duplicate guard: a non-unique card may only be appended
+            #    consecutively after the same base_id if THIS single frame captured >= (tail_run + 1) distinct copies!
+            cur_frame_mapped: List[Tuple[int, int, int]] = []
+            if frame_cards:
+                # Verify template-matched frame_dy against observed card identities:
+                # list rows share nearly identical white/gray card layouts, so cv2.matchTemplate
+                # can occasionally alias card i to card i+1 with high corr (>0.9) and wrong dy.
+                dy_trusted = bool(frame_corr >= 0.72 and frame_dy >= -8)
+                if dy_trusted and prev_frame_mapped:
+                    dy_agree = 0
+                    dy_conflict = 0
+                    for _p_didx, p_base, p_sy1 in prev_frame_mapped:
+                        for fc_chk in frame_cards:
+                            if abs((p_sy1 - fc_chk["sy1"]) - frame_dy) <= 55:
+                                if p_base == fc_chk["base_id"]:
+                                    dy_agree += 1
+                                else:
+                                    dy_conflict += 1
+                    if dy_conflict > 0 and dy_agree == 0:
+                        dy_trusted = False
+
+                overlap_k = 0
+                overlap_deltas: List[int] = []
+                if prev_frame_mapped:
+                    max_k = min(len(prev_frame_mapped), len(frame_cards))
+                    for k_cand in range(max_k, 0, -1):
+                        p_slice = prev_frame_mapped[-k_cand:]
+                        c_slice = frame_cards[:k_cand]
+                        if not all(p_slice[j][1] == c_slice[j]["base_id"] for j in range(k_cand)):
+                            continue
+                        deltas = [p_slice[j][2] - c_slice[j]["sy1"] for j in range(k_cand)]
+                        if any(d < -35 or d > 780 for d in deltas):
+                            continue
+                        if k_cand >= 2 and (max(deltas) - min(deltas)) > 85:
+                            continue
+                        if dy_trusted:
+                            if any(abs(d - frame_dy) > 95 for d in deltas):
+                                continue
+                        overlap_k = k_cand
+                        overlap_deltas = deltas
+                        break
+
+                # When template matching was noisy or row-aliased (not dy_trusted) and overlap_k matched real cards,
+                # correct cum_scroll so a bad dy / +520 fallback never drifts doc_y for the rest of the scan.
+                if overlap_k > 0 and (not dy_trusted) and overlap_deltas:
+                    sorted_d = sorted(overlap_deltas)
+                    est_dy = max(0, int(sorted_d[len(sorted_d) // 2]))
+                    if est_dy != scroll_added:
+                        delta_fix = est_dy - scroll_added
+                        cum_scroll += delta_fix
+                        for fc_fix in frame_cards:
+                            fc_fix["doc_y"] += delta_fix
+
+                if overlap_k > 0:
+                    for j in range(overlap_k):
+                        prev_didx = prev_frame_mapped[-overlap_k + j][0]
+                        fc = frame_cards[j]
+                        _merge_card_meta_at(prev_didx, fc)
+                        recorded_cards[prev_didx]["doc_y"] = fc["doc_y"]
+                        recorded_cards[prev_didx]["last_frame"] = f_idx
+                        recorded_cards[prev_didx]["last_sy1"] = fc["sy1"]
+                        cur_frame_mapped.append((prev_didx, fc["base_id"], fc["sy1"]))
+                elif (not dy_trusted) and prev_frame_mapped:
+                    # Fallback when template matching failed/aliased AND a clipped bottom card was dropped by OCR:
+                    # if frame_cards[0] matches one of the last 2 cards of prev_frame with a sane upward shift,
+                    # link it to that existing entry instead of duplicating it.
+                    fc0 = frame_cards[0]
+                    for p_didx, p_base, p_sy1 in reversed(prev_frame_mapped[-2:]):
+                        shift0 = p_sy1 - fc0["sy1"]
+                        if p_base == fc0["base_id"] and -35 <= shift0 <= 650:
+                            est_dy = max(0, int(shift0))
+                            if est_dy != scroll_added:
+                                delta_fix = est_dy - scroll_added
+                                cum_scroll += delta_fix
+                                for fc_fix in frame_cards:
+                                    fc_fix["doc_y"] += delta_fix
+                            _merge_card_meta_at(p_didx, fc0)
+                            recorded_cards[p_didx]["doc_y"] = fc0["doc_y"]
+                            recorded_cards[p_didx]["last_frame"] = f_idx
+                            recorded_cards[p_didx]["last_sy1"] = fc0["sy1"]
+                            cur_frame_mapped.append((p_didx, fc0["base_id"], fc0["sy1"]))
+                            overlap_k = 1
+                            break
+
+                for j in range(overlap_k, len(frame_cards)):
+                    fc = frame_cards[j]
+                    cid = fc["cid"]
+                    base_id = fc["base_id"]
+                    doc_y = fc["doc_y"]
+                    entry_key = f"cb:{base_id}"
+
+                    # Layer 1: 重複不可 (`is_unique`) cards are strictly unique globally by base_id
+                    if fc["is_unique"]:
+                        dup_idx = next(
+                            (rc["deck_idx"] for rc in recorded_cards if rc["base_id"] == base_id),
+                            None,
+                        )
+                        if dup_idx is not None:
+                            _merge_card_meta_at(dup_idx, fc)
+                            if abs(doc_y - recorded_cards[dup_idx]["doc_y"]) < 115:
+                                recorded_cards[dup_idx]["doc_y"] = doc_y
+                                recorded_cards[dup_idx]["last_frame"] = f_idx
+                                recorded_cards[dup_idx]["last_sy1"] = fc["sy1"]
+                            seen_entries.append((doc_y, entry_key))
+                            cur_frame_mapped.append((dup_idx, base_id, fc["sy1"]))
+                            continue
+
+                    # Layer 2: Unified base_id coordinate proximity check (covers base <-> '+' misreads)
+                    prox_idx: Optional[int] = None
+                    for rc in reversed(recorded_cards):
+                        dy_rec = abs(doc_y - rc["doc_y"])
+                        if rc["base_id"] == base_id and dy_rec < 115:
+                            # Do NOT collapse two genuinely distinct cards within the SAME single frame
+                            if rc["last_frame"] == f_idx and abs(fc["sy1"] - rc["last_sy1"]) >= 75:
+                                continue
+                            prox_idx = rc["deck_idx"]
+                            break
+                        if dy_trusted and rc["base_id"] != base_id and dy_rec < 42:
+                            if rc["last_frame"] == f_idx and abs(fc["sy1"] - rc["last_sy1"]) >= 75:
+                                continue
+                            prox_idx = rc["deck_idx"]
+                            break
+                    if prox_idx is not None:
+                        if recorded_cards[prox_idx]["base_id"] == base_id:
+                            _merge_card_meta_at(prox_idx, fc)
+                            recorded_cards[prox_idx]["doc_y"] = doc_y
+                            recorded_cards[prox_idx]["last_frame"] = f_idx
+                            recorded_cards[prox_idx]["last_sy1"] = fc["sy1"]
+                            cur_frame_mapped.append((prox_idx, base_id, fc["sy1"]))
+                        seen_entries.append((doc_y, entry_key))
+                        continue
+
+                    # Layer 3: Strict cross-frame consecutive duplicate guard for non-unique cards:
+                    # Only allow appending a consecutive copy of `base_id` if THIS single frame captured
+                    # at least (tail_run_len + 1) distinct consecutive copies of `base_id` in one screenshot!
+                    tail_run_len = 0
+                    for rc in reversed(recorded_cards):
+                        if rc["base_id"] == base_id:
+                            tail_run_len += 1
+                        else:
+                            break
+                    if tail_run_len > 0:
+                        in_frame_consec_run = 1
+                        k_back = j - 1
+                        while k_back >= 0 and frame_cards[k_back]["base_id"] == base_id:
+                            in_frame_consec_run += 1
+                            k_back -= 1
+                        if tail_run_len + 1 > in_frame_consec_run:
+                            last_idx = recorded_cards[-1]["deck_idx"]
+                            _merge_card_meta_at(last_idx, fc)
+                            recorded_cards[last_idx]["doc_y"] = doc_y
+                            recorded_cards[last_idx]["last_frame"] = f_idx
+                            recorded_cards[last_idx]["last_sy1"] = fc["sy1"]
+                            seen_entries.append((doc_y, entry_key))
+                            cur_frame_mapped.append((last_idx, base_id, fc["sy1"]))
+                            continue
+
+                    # Commit genuinely new card entry
+                    new_idx = len(deck_card_ids)
+                    deck_card_ids.append(cid)
+                    card_names.append(fc["name"])
+                    recorded_cards.append(
+                        {
+                            "deck_idx": new_idx,
+                            "cid": cid,
+                            "base_id": base_id,
+                            "doc_y": doc_y,
+                            "last_frame": f_idx,
+                            "last_sy1": fc["sy1"],
+                            "is_unique": fc["is_unique"],
+                        }
+                    )
+                    _merge_card_meta_at(new_idx, fc)
+                    seen_entries.append((doc_y, entry_key))
+                    cur_frame_mapped.append((new_idx, base_id, fc["sy1"]))
+
+            if cur_frame_mapped:
+                prev_frame_mapped = cur_frame_mapped
 
             if sec_markers:
                 current_section = sec_markers[-1][1]
 
-        # Deduplicate upgrade-paired P-items (e.g. #454 + #455 あこがれチャージャー(+)) keeping upgraded version,
-        # and ensure at most one pIdol stage item (preferring the one matching resolved p_idol_id and upgraded=True).
-        if parsed_p_items:
-            seen_ids = {int(it.get("item_id") or 0) for it in parsed_p_items if it.get("item_id")}
-            dedup_items: List[Dict[str, Any]] = []
-            for it in parsed_p_items:
-                iid = int(it.get("item_id") or 0)
-                pair_id = int(it.get("upgrade_pair_id") or 0)
-                if pair_id and pair_id in seen_ids and not bool(it.get("upgraded")):
-                    continue
-                if any(int(prev.get("item_id") or 0) == iid and iid > 0 for prev in dedup_items):
-                    continue
-                dedup_items.append(it)
-            pidol_items = [it for it in dedup_items if str(it.get("source_type") or "") == "pIdol"]
-            if len(pidol_items) > 1:
-                resolved_pid = meta.get("p_idol_id")
-                best_pidol = max(
-                    pidol_items,
-                    key=lambda x: (
-                        1 if (resolved_pid is not None and x.get("p_idol_id") == resolved_pid) else 0,
-                        1 if bool(x.get("upgraded")) else 0,
-                        int(x.get("item_id") or 0),
-                    ),
-                )
-                dedup_items = [
-                    it for it in dedup_items
-                    if str(it.get("source_type") or "") != "pIdol" or it is best_pidol
-                ]
-            # Filter synthetic OCR-fragment P-items (item_id >= 10000) whose name starts with fragment
-            # punctuation (`~`, `十`, `・`, `◆`) or whose name/body is already covered by a real DB P-item.
-            real_desc_blob = " ".join(
-                str(it.get("description") or it.get("name") or "")
-                for it in dedup_items
-                if 0 < int(it.get("item_id") or 0) < 10000
-            )
-            cleaned_items: List[Dict[str, Any]] = []
-            for it in dedup_items:
-                iid = int(it.get("item_id") or 0)
-                if iid >= 10000:
-                    nm_s = str(it.get("name") or "").strip()
-                    if not nm_s or len(nm_s) <= 2 or nm_s[0] in ("~", "〜", "～", "十", "+", "＋", "・", "◆", "◇", "、", "。"):
-                        continue
-                    if nm_s in real_desc_blob:
-                        continue
-                cleaned_items.append(it)
-            parsed_p_items = cleaned_items
+        parsed_p_items = self._postprocess_p_items(parsed_p_items, meta.get("p_idol_id"))
 
         return LoadoutScanResult(
             p_idol_id=meta["p_idol_id"],
@@ -2336,7 +3043,9 @@ class HifLoadoutScanner:
             y_top, y_bot = int(h * 0.254), int(h * 0.858)
             cur_vp = cur[y_top:y_bot, :]
             if prev_vp is not None:
-                dy, corr = self._estimate_scroll_delta(prev_vp, cur_vp)
+                dy, corr, mae = self._estimate_stitch_scroll_delta(prev_vp, cur_vp)
+                if mae >= 500.0:
+                    dy, corr = self._estimate_scroll_delta(prev_vp, cur_vp)
                 if corr >= 0.94 and abs(dy) <= 8:
                     stale_count += 1
                     if stale_count >= 3:

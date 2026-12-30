@@ -1769,6 +1769,12 @@ class WebSessionManager:
                     continue
                 seen_ids.add(cid)
                 item = dict(row)
+                item["base_id"] = int(row.get("base_id") or cid)
+                item["is_unique"] = bool(
+                    row.get("is_unique_in_deck")
+                    or row.get("is_unique")
+                    or ("重複不可" in str(desc))
+                )
                 raw_avail = row.get("available_customization_ids_json")
                 try:
                     item["available_customization_ids"] = [int(x) for x in json.loads(raw_avail or "[]")]
