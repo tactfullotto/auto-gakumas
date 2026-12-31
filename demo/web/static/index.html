@@ -36,6 +36,10 @@
     <div class="titlebar-status">
       <span id="header-mode-pill" class="status-chip">MOCK</span>
       <span id="header-engine-pill" class="status-chip status-chip--accent">本地引擎 · 启发式规则</span>
+      <button id="btn-open-update-dialog" type="button" class="icon-toggle-btn update-trigger-btn" title="通过 Cloudflare 加速源增量拉取新角色数据与逻辑更新">
+        <span id="update-avail-dot" class="update-dot" hidden aria-hidden="true"></span>
+        <span>检查更新</span>
+      </button>
       <button id="btn-theme-toggle" type="button" class="icon-toggle-btn" aria-label="切换浅色或深色主题">
         <span class="theme-icon-light" aria-hidden="true">☀ 浅色</span>
         <span class="theme-icon-dark" aria-hidden="true">☾ 深色</span>
@@ -1219,6 +1223,28 @@
           </section>
 
           <section class="glass-card settings-card">
+            <h2>在线增量热更新（Cloudflare Worker 加速）</h2>
+            <div id="settings-update-summary" class="about-text" role="status" aria-live="polite">正在读取本地数据包与逻辑版本信息…</div>
+            <div class="settings-grid">
+              <div class="form-row settings-row--full">
+                <label for="set-update-mirror">Cloudflare 更新源地址</label>
+                <input id="set-update-mirror" type="url" value="https://gakumas-update.wanggeji.xyz" placeholder="https://gakumas-update.wanggeji.xyz" autocomplete="off" spellcheck="false">
+              </div>
+              <div class="form-row settings-row--full">
+                <label class="checkbox-inline">
+                  <input id="set-update-github-fallback" type="checkbox" checked>
+                  <span>当镜像源不可达时自动回退至 GitHub Releases 直连</span>
+                </label>
+              </div>
+            </div>
+            <div class="settings-footer-row">
+              <button id="btn-save-update-config" type="button" class="btn-secondary">保存更新源</button>
+              <button id="btn-settings-open-update" type="button" class="btn-primary">检查并应用增量热更新</button>
+              <span id="settings-update-result" class="muted-note" role="status" aria-live="polite"></span>
+            </div>
+          </section>
+
+          <section class="glass-card settings-card">
             <h2>外观与主题偏好 (SukiUI Glass)</h2>
             <fieldset class="theme-fieldset">
               <legend>配色方案（支持浏览器与 OS 自动适配）</legend>
@@ -1334,6 +1360,112 @@
         <div class="hif-cust-footer">
           <button id="btn-hif-cust-clear" type="button" class="btn-secondary hif-btn-danger">清除该卡强化</button>
           <button id="btn-hif-cust-save" type="button" class="btn-primary">保存卡牌强化</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Native Modal Dialog 4: Layered Incremental Hot-Updater -->
+  <dialog id="hot-update-dialog" closedby="any" aria-labelledby="update-dialog-title">
+    <div class="dialog-shell update-dialog-shell">
+      <div class="dialog-header">
+        <h1 id="update-dialog-title" class="dialog-title">在线增量热更新（Plan B）</h1>
+        <form method="dialog">
+          <button type="submit" value="close" class="dialog-close-btn" aria-label="关闭更新弹窗">✕</button>
+        </form>
+      </div>
+      <div class="dialog-body update-dialog-body">
+        <div class="update-version-grid">
+          <div class="update-version-card">
+            <span class="update-version-k">当前本地版本</span>
+            <strong id="upd-local-ver" class="update-version-v">读取中…</strong>
+            <span id="upd-local-meta" class="muted-note"></span>
+          </div>
+          <div class="update-version-card">
+            <span class="update-version-k">远端最新版本</span>
+            <strong id="upd-remote-ver" class="update-version-v">尚未检查</strong>
+            <span id="upd-remote-meta" class="muted-note">点击「检查更新」比对 4 层增量差异</span>
+          </div>
+        </div>
+
+        <div id="upd-full-installer-banner" class="update-alert-box" hidden>
+          <strong>需要升级完整客户端安装包</strong>
+          <p id="upd-full-installer-text" class="muted-note"></p>
+          <div class="update-alert-links">
+            <a id="upd-installer-mirror-link" href="#" target="_blank" rel="noopener noreferrer" class="btn-primary">通过 Cloudflare 加速下载安装包</a>
+            <a id="upd-installer-github-link" href="#" target="_blank" rel="noopener noreferrer" class="btn-secondary">前往 GitHub Release</a>
+          </div>
+        </div>
+
+        <div class="update-layer-list" aria-label="分层增量更新选项">
+          <label class="update-layer-row">
+            <input id="upd-chk-db" type="checkbox" checked>
+            <div class="update-layer-main">
+              <strong>Layer 1 · 角色与卡牌数据库 (gakumas_library.db.gz)</strong>
+              <span id="upd-layer-db-meta" class="muted-note">等待检查…</span>
+            </div>
+            <span id="upd-layer-db-badge" class="badge-mini">待检查</span>
+          </label>
+          <label class="update-layer-row">
+            <input id="upd-chk-assets" type="checkbox" checked>
+            <div class="update-layer-main">
+              <strong>Layer 2 · 增量卡面与道具资源 (仅下载新增/变更文件)</strong>
+              <span id="upd-layer-assets-meta" class="muted-note">等待检查…</span>
+            </div>
+            <span id="upd-layer-assets-badge" class="badge-mini">待检查</span>
+          </label>
+          <label class="update-layer-row">
+            <input id="upd-chk-code" type="checkbox" checked>
+            <div class="update-layer-main">
+              <strong>Layer 3 · 核心攻略逻辑与 WebUI (demo_bundle.zip)</strong>
+              <span id="upd-layer-code-meta" class="muted-note">等待检查…</span>
+            </div>
+            <span id="upd-layer-code-badge" class="badge-mini">待检查</span>
+          </label>
+          <label class="update-layer-row">
+            <input id="upd-chk-wheel" type="checkbox" checked>
+            <div class="update-layer-main">
+              <strong>Layer 4 · Rust 原生加速模块 (gakumas_sim_rs.whl，可选)</strong>
+              <span id="upd-layer-wheel-meta" class="muted-note">等待检查…</span>
+            </div>
+            <span id="upd-layer-wheel-badge" class="badge-mini">待检查</span>
+          </label>
+        </div>
+
+        <div id="upd-changelog-wrap" class="update-changelog-wrap" hidden>
+          <h2 class="hif-cust-sec-title">更新说明</h2>
+          <ul id="upd-changelog-list" class="update-changelog-list"></ul>
+        </div>
+
+        <div class="update-progress-wrap">
+          <div class="update-progress-head">
+            <span id="update-progress-label" class="muted-note">更新进度</span>
+            <span id="update-progress-pct" class="muted-note">0%</span>
+          </div>
+          <progress id="update-progress-bar" class="update-progress" max="100" value="0" aria-labelledby="update-progress-label"></progress>
+          <p id="update-status-text" class="update-status-text" role="status" aria-live="polite">就绪 · 默认通过 Cloudflare Worker (gakumas-update.wanggeji.xyz) 拉取增量包，完整保留 configs/ 与 logs/</p>
+        </div>
+
+        <details class="update-advanced">
+          <summary>高级选项（更新源镜像 / 全量资源校验）</summary>
+          <div class="update-advanced-body">
+            <div class="form-row">
+              <label for="upd-mirror-input">Cloudflare 更新源 URL</label>
+              <input id="upd-mirror-input" type="url" value="https://gakumas-update.wanggeji.xyz" autocomplete="off" spellcheck="false">
+            </div>
+            <label class="checkbox-inline">
+              <input id="upd-chk-verify-all" type="checkbox">
+              <span>检查时对全部本地 PNG 执行 SHA-256 完整校验（稍慢，用于修复损坏图片）</span>
+            </label>
+          </div>
+        </details>
+
+        <div class="update-dialog-footer">
+          <button id="btn-update-rollback" type="button" class="btn-secondary" disabled>回滚上一版本</button>
+          <div class="update-dialog-footer-right">
+            <button id="btn-update-check" type="button" class="btn-secondary" autofocus>检查更新</button>
+            <button id="btn-update-apply" type="button" class="btn-primary" disabled>立即增量更新</button>
+          </div>
         </div>
       </div>
     </div>

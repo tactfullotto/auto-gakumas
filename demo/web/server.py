@@ -39,6 +39,11 @@ from demo.core.db import GakumasDB
 from demo.core.prompt import PromptBuilder
 from demo.core.scenarios import SCENARIO_REGISTRY, get_scenario_spec
 from demo.core.tracker import GameStateTracker
+from demo.core.updater import (
+    DEFAULT_DATA_TAG,
+    DEFAULT_MIRROR_URL,
+    HotUpdateManager,
+)
 from demo.env_bootstrap import (
     check_environment,
     ensure_environment,
@@ -850,14 +855,16 @@ class WebSessionManager:
         logs_dir: Optional[str | Path] = None,
         configs_dir: Optional[str | Path] = None,
         persist_runtime_settings: bool = False,
+        app_root: Optional[str | Path] = None,
     ):
-        self.db = GakumasDB(db_path=db_path or str(PROJECT_ROOT / "gakumas_library.db"))
+        self.app_root: Path = Path(app_root).resolve() if app_root else PROJECT_ROOT.resolve()
+        self.db = GakumasDB(db_path=db_path or str(self.app_root / "gakumas_library.db"))
         self.lock = threading.RLock()
         self._subscribers: List[queue.Queue] = []
         self.desktop_token: str = (desktop_token or "").strip()
         self.desktop_mode: bool = bool(desktop_mode)
-        self.logs_dir: Path = get_logs_dir(logs_dir, app_root=PROJECT_ROOT, create=False)
-        self.configs_dir: Path = get_configs_dir(configs_dir, app_root=PROJECT_ROOT, create=False)
+        self.logs_dir: Path = get_logs_dir(logs_dir, app_root=self.app_root, create=False)
+        self.configs_dir: Path = get_configs_dir(configs_dir, app_root=self.app_root, create=False)
         self.persist_runtime_settings: bool = bool(persist_runtime_settings)
         self._mumu_health_cache: Optional[Tuple[float, Dict[str, Any]]] = None
 
@@ -889,6 +896,15 @@ class WebSessionManager:
             logs_dir=self.logs_dir,
             configs_dir=self.configs_dir,
             persist_settings=self.persist_runtime_settings,
+        )
+        self.updater = HotUpdateManager(
+            app_root=self.app_root,
+            mirror_url=DEFAULT_MIRROR_URL,
+            data_tag=DEFAULT_DATA_TAG,
+            is_busy_fn=self.is_automation_running,
+            before_db_swap_fn=self._before_db_swap,
+            after_db_swap_fn=self._after_db_swap,
+            on_status_change=self._on_update_status_change,
         )
         if self.persist_runtime_settings:
             self._load_app_settings()
@@ -924,6 +940,9 @@ class WebSessionManager:
                     "ppo_backend": normalize_ppo_backend(cfg.ppo_backend),
                     "ismcts_backend": normalize_ismcts_backend(cfg.ismcts_backend),
                     "ismcts_sims": cfg.ismcts_sims,
+                    "update_mirror_url": self.updater.mirror_url,
+                    "update_data_tag": self.updater.data_tag,
+                    "update_github_fallback": self.updater.enable_github_fallback,
                 }
             target = self._app_settings_path()
             tmp = target.with_suffix(".json.tmp")
@@ -967,6 +986,15 @@ class WebSessionManager:
                         cfg.ismcts_backend = normalize_ismcts_backend(data["ismcts_backend"])
                     if data.get("ismcts_sims") is not None:
                         cfg.ismcts_sims = max(4, min(512, int(data["ismcts_sims"])))
+            if isinstance(data.get("update_mirror_url"), str) and data["update_mirror_url"].strip():
+                try:
+                    self.updater.configure(
+                        mirror_url=data["update_mirror_url"],
+                        data_tag=data.get("update_data_tag") if isinstance(data.get("update_data_tag"), str) else None,
+                        enable_github_fallback=data.get("update_github_fallback") if data.get("update_github_fallback") is not None else None,
+                    )
+                except Exception as exc:
+                    logger.warning("Ignoring invalid saved update_mirror_url: %s", exc)
         except Exception as exc:
             logger.warning("Failed to restore app_settings.json: %s", exc)
 
@@ -1427,11 +1455,91 @@ class WebSessionManager:
     def run_env_setup(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         _ = payload
         return ensure_environment(
-            PROJECT_ROOT,
+            self.app_root,
             log_dir=self.logs_dir,
             configs_dir=self.configs_dir,
             force_reinstall_wheel=False,
         )
+
+    def is_automation_running(self) -> bool:
+        with self.hif.lock:
+            if self.hif.running:
+                return True
+        with self.lock:
+            for inst in self.instances.values():
+                with inst.lock:
+                    if inst.running:
+                        return True
+        return False
+
+    def _before_db_swap(self) -> None:
+        with self.lock:
+            with self.hif.lock:
+                self.db.close()
+
+    def _after_db_swap(self) -> None:
+        with self.lock:
+            with self.hif.lock:
+                self.db.close()
+                _ = self.db.connection
+                self.hif._catalog_cache = None
+                if hasattr(self.hif, "_generated_token_base_ids_cache"):
+                    self.hif._generated_token_base_ids_cache = None
+            for inst in self.instances.values():
+                with inst.lock:
+                    if inst._agent is not None and hasattr(inst._agent, "close"):
+                        try:
+                            inst._agent.close()
+                        except Exception:
+                            pass
+                    inst._agent = None
+                    inst._agent_sig = None
+                    inst._runner = None
+        self.broadcast("catalog_updated", {"ts": time.time()})
+        self.broadcast("hif_state", {"ts": time.time()})
+        self.broadcast("state")
+
+    def _on_update_status_change(self, snapshot: Dict[str, Any]) -> None:
+        self.broadcast("update_status", snapshot)
+
+    def get_update_status(self) -> Dict[str, Any]:
+        return self.updater.get_status()
+
+    def update_updater_config(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        cfg = self.updater.configure(
+            mirror_url=payload.get("mirror_url") if "mirror_url" in payload else None,
+            data_tag=payload.get("data_tag") if "data_tag" in payload else None,
+            enable_github_fallback=(
+                bool(payload["enable_github_fallback"])
+                if "enable_github_fallback" in payload and payload["enable_github_fallback"] is not None
+                else None
+            ),
+        )
+        self._save_app_settings()
+        return {"ok": True, "config": cfg, "status": self.updater.get_status()}
+
+    def check_updates(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        body = payload or {}
+        if body.get("mirror_url"):
+            self.updater.configure(mirror_url=str(body["mirror_url"]))
+            self._save_app_settings()
+        return self.updater.check_for_updates(
+            verify_all_hashes=bool(body.get("verify_all_hashes", False)),
+            refresh=bool(body.get("refresh", True)),
+        )
+
+    def apply_updates(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        body = payload or {}
+        return self.updater.start_apply(
+            apply_db=bool(body.get("apply_db", True)),
+            apply_assets=bool(body.get("apply_assets", True)),
+            apply_code=bool(body.get("apply_code", True)),
+            apply_wheel=bool(body.get("apply_wheel", True)),
+            blocking=bool(body.get("blocking", False)),
+        )
+
+    def rollback_update(self) -> Dict[str, Any]:
+        return self.updater.rollback_last_update()
 
     def open_desktop_path(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         target = str(payload.get("target") or "").strip().lower()
@@ -2061,6 +2169,10 @@ class GakumasWebHandler(BaseHTTPRequestHandler):
             self._send_json(self.manager.get_env_status())
             return
 
+        if path == "/api/update/status":
+            self._send_json(self.manager.get_update_status())
+            return
+
         if path in ("/api/hif/mumu-instances", "/api/mumu-instances"):
             m_path = qs.get("mumu_path", [None])[0]
             self._send_json(self.manager.hif.discover_mumu(mumu_path=m_path))
@@ -2194,6 +2306,18 @@ class GakumasWebHandler(BaseHTTPRequestHandler):
             if path == "/api/env/setup":
                 self._send_json(self.manager.run_env_setup(body))
                 return
+            if path == "/api/update/config":
+                self._send_json(self.manager.update_updater_config(body))
+                return
+            if path == "/api/update/check":
+                self._send_json(self.manager.check_updates(body))
+                return
+            if path == "/api/update/apply":
+                self._send_json(self.manager.apply_updates(body))
+                return
+            if path == "/api/update/rollback":
+                self._send_json(self.manager.rollback_update())
+                return
             if path == "/api/hif/preview":
                 self._send_json(self.manager.hif.capture_preview())
                 return
@@ -2260,6 +2384,7 @@ def create_web_server(
     logs_dir: Optional[str | Path] = None,
     configs_dir: Optional[str | Path] = None,
     persist_runtime_settings: bool = False,
+    app_root: Optional[str | Path] = None,
 ) -> Tuple[ThreadingHTTPServer, WebSessionManager]:
     manager = WebSessionManager(
         db_path=db_path,
@@ -2269,6 +2394,7 @@ def create_web_server(
         logs_dir=logs_dir,
         configs_dir=configs_dir,
         persist_runtime_settings=persist_runtime_settings,
+        app_root=app_root,
     )
     handler_cls = partial(GakumasWebHandler, session_manager=manager)
     httpd = ThreadingHTTPServer((host, port), handler_cls)

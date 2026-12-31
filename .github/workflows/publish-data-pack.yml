@@ -1,0 +1,190 @@
+name: Publish Hot-Update Data Pack
+
+on:
+  push:
+    tags:
+      - 'data-*'
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      data_tag:
+        description: 'Target rolling GitHub Release tag (default: data-latest)'
+        required: false
+        default: 'data-latest'
+      app_min_version:
+        description: 'Minimum compatible AutoGakumas.exe version (leave empty to keep 0.2.3)'
+        required: false
+        default: '0.2.3'
+      rebuild_wheel:
+        description: 'Rebuild gakumas_sim_rs cp312 wheel via maturin before publishing'
+        required: false
+        type: boolean
+        default: false
+      prerelease:
+        description: 'Mark the data-latest release as Pre-release (Preview)'
+        required: false
+        type: boolean
+        default: true
+      changelog:
+        description: 'Optional release notes lines (separated by ;)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  publish-data-pack:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 10
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Decide whether to build Rust wheel
+        id: plan
+        shell: pwsh
+        run: |
+          $isReleaseTag = ("${{ github.event_name }}" -eq "push") -and ("${{ github.ref_name }}" -like "v*")
+          $explicitWheel = "${{ inputs.rebuild_wheel }}" -eq "true"
+          $needWheel = ($isReleaseTag -or $explicitWheel)
+          if ($needWheel) {
+            "build_wheel=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            "build_wheel=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
+      - name: Build gakumas_sim_rs wheel (when requested or on v* tag)
+        if: steps.plan.outputs.build_wheel == 'true'
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          python -m pip install --upgrade pip maturin
+          Push-Location rust_sim
+          try {
+            python -m maturin build --release -i (Get-Command python).Source
+            if ($LASTEXITCODE -ne 0) {
+              throw "maturin build failed with exit code $LASTEXITCODE"
+            }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Build layered hot-update pack
+        id: pack
+        shell: pwsh
+        run: |
+          $dataTag = if ("${{ github.event_name }}" -eq "workflow_dispatch" -and -not [string]::IsNullOrWhiteSpace("${{ inputs.data_tag }}")) {
+            "${{ inputs.data_tag }}"
+          } else {
+            "data-latest"
+          }
+          $minVer = if ("${{ github.event_name }}" -eq "workflow_dispatch" -and -not [string]::IsNullOrWhiteSpace("${{ inputs.app_min_version }}")) {
+            "${{ inputs.app_min_version }}"
+          } else {
+            "0.2.3"
+          }
+          $outDir = Join-Path (Resolve-Path ".").Path "dist\update_pack"
+          $pyArgs = @(
+            "scripts\build_update_pack.py",
+            "--out-dir", $outDir,
+            "--data-tag", $dataTag,
+            "--app-min-version", $minVer,
+            "--git-sha", "${{ github.sha }}"
+          )
+          $customLog = "${{ inputs.changelog }}"
+          if (-not [string]::IsNullOrWhiteSpace($customLog)) {
+            $pyArgs += @("--changelog", $customLog)
+          }
+
+          $env:PYTHONUTF8 = "1"
+          python @pyArgs
+          if ($LASTEXITCODE -ne 0) {
+            throw "build_update_pack.py failed with exit code $LASTEXITCODE"
+          }
+
+          $manifestPath = Join-Path $outDir "update_manifest.json"
+          if (-not (Test-Path $manifestPath)) {
+            throw "update_manifest.json not generated"
+          }
+          $manifest = Get-Content -Path $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+
+          "data_tag=$dataTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "out_dir=$outDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "data_version=$($manifest.data_version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "code_version=$($manifest.code_version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Upload hot-update artifacts to rolling GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.pack.outputs.data_tag }}"
+          $outDir = "${{ steps.pack.outputs.out_dir }}"
+          $dataVer = "${{ steps.pack.outputs.data_version }}"
+          $codeVer = "${{ steps.pack.outputs.code_version }}"
+
+          $files = Get-ChildItem -Path $outDir -File | ForEach-Object { $_.FullName }
+          if (-not $files -or $files.Count -eq 0) {
+            throw "No artifacts found in $outDir"
+          }
+
+          $notesPath = Join-Path $env:RUNNER_TEMP "data_pack_notes.md"
+          $notes = @(
+            "## AutoGakumas 增量热更新数据包 ($tag)",
+            "",
+            "- **数据版本 (data_version)**: $dataVer",
+            "- **逻辑版本 (code_version)**: $codeVer",
+            "- **Cloudflare 加速源**: https://gakumas-update.wanggeji.xyz/v1/manifest.json",
+            "- **说明**: 此 Release 专供 AutoGakumas 客户端「一键增量热更新」拉取数据库、增量卡面图片与 Python 逻辑热修包，无需重新下载完整安装包。"
+          ) -join "`n"
+          Set-Content -Path $notesPath -Value $notes -Encoding UTF8
+
+          $isPrerelease = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.prerelease }}" -eq "true"
+          } else {
+            "${{ github.ref_name }}" -match '-(preview|alpha|beta|rc)'
+          }
+          $titleSuffix = if ($isPrerelease) { " [Preview]" } else { "" }
+          $relTitle = "AutoGakumas Hot-Update Pack ($dataVer)$titleSuffix"
+
+          $exists = $false
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            $exists = $true
+          }
+
+          if ($exists) {
+            gh release upload $tag @files --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
+            if ($isPrerelease) {
+              gh release edit $tag --title $relTitle --notes-file $notesPath --prerelease
+            } else {
+              gh release edit $tag --title $relTitle --notes-file $notesPath --prerelease=false --latest=false
+            }
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed with exit code $LASTEXITCODE" }
+          } else {
+            if ($isPrerelease) {
+              gh release create $tag @files --title $relTitle --notes-file $notesPath --prerelease
+            } else {
+              gh release create $tag @files --title $relTitle --notes-file $notesPath --prerelease=false --latest=false
+            }
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
+          }
+
+      - name: Warm Cloudflare Worker manifest cache
+        shell: pwsh
+        run: |
+          try {
+            $resp = Invoke-WebRequest -Uri "https://gakumas-update.wanggeji.xyz/v1/manifest.json?refresh=1" -UseBasicParsing -TimeoutSec 20
+            Write-Host "Warmed Cloudflare manifest cache: HTTP $($resp.StatusCode)"
+          } catch {
+            Write-Warning "Cloudflare cache warm-up skipped: $($_.Exception.Message)"
+          }

@@ -4,6 +4,9 @@
 /wheels/
 /.venv/
 /runtime/
+/.update_tmp/
+/.update_backup/
+/update_state.json
 *.log
 *.csv
 debug_frames*/

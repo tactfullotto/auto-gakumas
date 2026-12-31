@@ -2677,6 +2677,8 @@ function bindHifEvents() {
 export async function refreshHifCatalog() {
   if (!hifState.ctx) return;
   try {
+    hifState.planCardsCache.clear();
+    hifState.planDrinksCache.clear();
     hifState.catalog = await hifState.ctx.apiGet("/api/hif/catalog");
     renderRosterStage();
   } catch (_) {

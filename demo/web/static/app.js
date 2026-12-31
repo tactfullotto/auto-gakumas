@@ -168,6 +168,45 @@ const els = {
   btnRefreshEnv: document.getElementById("btn-refresh-env"),
   btnRepairEnv: document.getElementById("btn-repair-env"),
   envRepairResult: document.getElementById("env-repair-result"),
+  btnOpenUpdateDialog: document.getElementById("btn-open-update-dialog"),
+  updateAvailDot: document.getElementById("update-avail-dot"),
+  settingsUpdateSummary: document.getElementById("settings-update-summary"),
+  setUpdateMirror: document.getElementById("set-update-mirror"),
+  setUpdateGithubFallback: document.getElementById("set-update-github-fallback"),
+  btnSaveUpdateConfig: document.getElementById("btn-save-update-config"),
+  btnSettingsOpenUpdate: document.getElementById("btn-settings-open-update"),
+  settingsUpdateResult: document.getElementById("settings-update-result"),
+  hotUpdateDialog: document.getElementById("hot-update-dialog"),
+  updLocalVer: document.getElementById("upd-local-ver"),
+  updLocalMeta: document.getElementById("upd-local-meta"),
+  updRemoteVer: document.getElementById("upd-remote-ver"),
+  updRemoteMeta: document.getElementById("upd-remote-meta"),
+  updFullInstallerBanner: document.getElementById("upd-full-installer-banner"),
+  updFullInstallerText: document.getElementById("upd-full-installer-text"),
+  updInstallerMirrorLink: document.getElementById("upd-installer-mirror-link"),
+  updInstallerGithubLink: document.getElementById("upd-installer-github-link"),
+  updChkDb: document.getElementById("upd-chk-db"),
+  updLayerDbMeta: document.getElementById("upd-layer-db-meta"),
+  updLayerDbBadge: document.getElementById("upd-layer-db-badge"),
+  updChkAssets: document.getElementById("upd-chk-assets"),
+  updLayerAssetsMeta: document.getElementById("upd-layer-assets-meta"),
+  updLayerAssetsBadge: document.getElementById("upd-layer-assets-badge"),
+  updChkCode: document.getElementById("upd-chk-code"),
+  updLayerCodeMeta: document.getElementById("upd-layer-code-meta"),
+  updLayerCodeBadge: document.getElementById("upd-layer-code-badge"),
+  updChkWheel: document.getElementById("upd-chk-wheel"),
+  updLayerWheelMeta: document.getElementById("upd-layer-wheel-meta"),
+  updLayerWheelBadge: document.getElementById("upd-layer-wheel-badge"),
+  updChangelogWrap: document.getElementById("upd-changelog-wrap"),
+  updChangelogList: document.getElementById("upd-changelog-list"),
+  updateProgressBar: document.getElementById("update-progress-bar"),
+  updateProgressPct: document.getElementById("update-progress-pct"),
+  updateStatusText: document.getElementById("update-status-text"),
+  updMirrorInput: document.getElementById("upd-mirror-input"),
+  updChkVerifyAll: document.getElementById("upd-chk-verify-all"),
+  btnUpdateRollback: document.getElementById("btn-update-rollback"),
+  btnUpdateCheck: document.getElementById("btn-update-check"),
+  btnUpdateApply: document.getElementById("btn-update-apply"),
 };
 
 function showToast(msg) {
@@ -297,7 +336,7 @@ window.addEventListener("storage", (e) => {
 /* ==================== Native Dialog Helpers ==================== */
 function setupDialogs() {
   const custDialog = document.getElementById("hif-card-cust-dialog");
-  for (const dialog of [els.cardDetailDialog, els.frameZoomDialog, custDialog].filter(Boolean)) {
+  for (const dialog of [els.cardDetailDialog, els.frameZoomDialog, custDialog, els.hotUpdateDialog].filter(Boolean)) {
     dialog.addEventListener("close", () => {
       dialog.returnValue = "";
     });
@@ -382,6 +421,7 @@ function switchView(viewName) {
   if (viewName === "settings") {
     refreshEngineConfig();
     refreshEnvStatus();
+    refreshUpdateStatus();
   }
 }
 
@@ -1546,6 +1586,333 @@ function bindEvents() {
       }
     });
   }
+
+  /* ==================== Layered Hot-Updater Controls ==================== */
+  const openHotUpdateModal = async (autoCheck = true) => {
+    if (!els.hotUpdateDialog) return;
+    if (!els.hotUpdateDialog.open) {
+      els.hotUpdateDialog.showModal();
+    }
+    await refreshUpdateStatus();
+    if (autoCheck) {
+      await runHotUpdateCheck();
+    }
+  };
+
+  els.btnOpenUpdateDialog?.addEventListener("click", () => {
+    openHotUpdateModal(true);
+  });
+
+  els.btnSettingsOpenUpdate?.addEventListener("click", () => {
+    openHotUpdateModal(true);
+  });
+
+  els.btnSaveUpdateConfig?.addEventListener("click", async () => {
+    try {
+      const mirror = (els.setUpdateMirror?.value || "").trim();
+      const fb = Boolean(els.setUpdateGithubFallback?.checked);
+      const res = await apiPost("/api/update/config", {
+        mirror_url: mirror,
+        enable_github_fallback: fb,
+      });
+      if (els.settingsUpdateResult) {
+        els.settingsUpdateResult.textContent = `已保存更新源: ${res.config?.mirror_url || mirror}`;
+      }
+      renderUpdateSnapshot(res.status);
+      showToast("热更新源配置已保存");
+    } catch (err) {
+      if (els.settingsUpdateResult) {
+        els.settingsUpdateResult.textContent = `保存失败: ${err.message}`;
+      }
+      showToast(`更新源保存失败: ${err.message}`);
+    }
+  });
+
+  els.btnUpdateCheck?.addEventListener("click", () => {
+    runHotUpdateCheck();
+  });
+
+  els.btnUpdateApply?.addEventListener("click", () => {
+    runHotUpdateApply();
+  });
+
+  els.btnUpdateRollback?.addEventListener("click", () => {
+    runHotUpdateRollback();
+  });
+}
+
+let updatePollTimer = null;
+let lastRenderedCheckTs = "";
+
+function formatBytesHuman(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return "0 B";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function setUpdateProgressUi(stateName, pct, message) {
+  if (els.updateProgressBar) {
+    if (stateName === "checking") {
+      els.updateProgressBar.removeAttribute("value");
+    } else {
+      const clamped = Math.max(0, Math.min(100, Math.round(Number(pct || 0))));
+      els.updateProgressBar.value = clamped;
+    }
+  }
+  if (els.updateProgressPct) {
+    els.updateProgressPct.textContent =
+      stateName === "checking" ? "检测中…" : `${Math.max(0, Math.min(100, Math.round(Number(pct || 0))))}%`;
+  }
+  if (els.updateStatusText) {
+    els.updateStatusText.textContent = message || "";
+    els.updateStatusText.classList.toggle("is-ok", stateName === "completed");
+    els.updateStatusText.classList.toggle("is-error", stateName === "error");
+  }
+}
+
+function renderUpdateSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== "object") return;
+  const cfg = snapshot.config || {};
+  const local = snapshot.local || {};
+  const job = snapshot.job || {};
+  const chk = snapshot.last_check || null;
+
+  if (els.setUpdateMirror && document.activeElement !== els.setUpdateMirror && cfg.mirror_url) {
+    els.setUpdateMirror.value = cfg.mirror_url;
+  }
+  if (els.updMirrorInput && document.activeElement !== els.updMirrorInput && cfg.mirror_url) {
+    els.updMirrorInput.value = cfg.mirror_url;
+  }
+  if (els.setUpdateGithubFallback && cfg.enable_github_fallback != null) {
+    els.setUpdateGithubFallback.checked = Boolean(cfg.enable_github_fallback);
+  }
+  if (els.settingsUpdateSummary) {
+    els.settingsUpdateSummary.textContent =
+      `客户端 v${local.app_version || "0.2.3"} ｜ 数据版本: ${local.data_version || "本地内置"} ｜ ` +
+      `逻辑版本: ${local.code_version || local.app_version || "?"} ｜ Rust 加速: ${local.rust_wheel_version || "未安装"}` +
+      (local.last_updated_at ? `\n最近热更新: ${local.last_updated_at}` : "");
+  }
+
+  if (els.updLocalVer) {
+    els.updLocalVer.textContent = `v${local.app_version || "0.2.3"} · ${local.data_version || "本地内置"}`;
+  }
+  if (els.updLocalMeta) {
+    els.updLocalMeta.textContent = `逻辑 ${local.code_version || local.app_version || "?"} · Rust ${local.rust_wheel_version || "无"}`;
+  }
+
+  const busy = ["checking", "downloading", "verifying", "applying"].includes(job.state);
+  setUpdateProgressUi(job.state || "idle", job.percent || 0, job.message || "就绪");
+
+  if (els.btnUpdateRollback) {
+    els.btnUpdateRollback.disabled = busy || !local.backup_available;
+    els.btnUpdateRollback.title = local.backup_available
+      ? `回滚至 ${local.backup_created_at || "上次更新前"} 备份`
+      : "尚未产生热更新备份";
+  }
+  if (els.btnUpdateCheck) {
+    els.btnUpdateCheck.disabled = busy;
+  }
+
+  if (chk && chk.ok) {
+    const remote = chk.remote || {};
+    const layers = chk.layers || {};
+    const counts = remote.db_counts || {};
+    const hasUpdates = Boolean(chk.has_updates);
+    const reqFull = Boolean(chk.requires_full_installer);
+
+    if (els.updateAvailDot) {
+      els.updateAvailDot.hidden = !hasUpdates && !reqFull;
+    }
+    if (els.updRemoteVer) {
+      els.updRemoteVer.textContent = `${remote.data_version || "?"} (逻辑 ${remote.code_version || "?"})`;
+    }
+    if (els.updRemoteMeta) {
+      const countTxt = counts.p_idols
+        ? `${counts.p_idols} P偶像 · ${counts.cards || 0} 卡牌 · 预计下载 ${formatBytesHuman(chk.total_download_bytes)}`
+        : `预计下载 ${formatBytesHuman(chk.total_download_bytes)}`;
+      els.updRemoteMeta.textContent = hasUpdates ? countTxt : "全部 4 层均已与远端同步";
+    }
+
+    if (els.updFullInstallerBanner) {
+      els.updFullInstallerBanner.hidden = !reqFull;
+      if (reqFull) {
+        const fi = remote.full_installer || {};
+        if (els.updFullInstallerText) {
+          els.updFullInstallerText.textContent =
+            `当前客户端为 v${local.app_version || "?"}，本次更新要求基础程序 >= v${remote.app_min_version || "?"}，请先下载安装 ${fi.filename || "最新安装包"}（安装会自动保留 configs/ 与 logs/）。`;
+        }
+        if (els.updInstallerMirrorLink && fi.mirror_url) {
+          els.updInstallerMirrorLink.href = fi.mirror_url;
+        }
+        if (els.updInstallerGithubLink && fi.release_url) {
+          els.updInstallerGithubLink.href = fi.release_url;
+        }
+      }
+    }
+
+    const isNewCheck = Boolean(chk.checked_at && chk.checked_at !== lastRenderedCheckTs);
+    if (isNewCheck) {
+      lastRenderedCheckTs = chk.checked_at;
+    }
+
+    const dbL = layers.db || {};
+    if (els.updChkDb) {
+      if (isNewCheck) els.updChkDb.checked = Boolean(dbL.needed);
+      els.updChkDb.disabled = busy || !dbL.needed;
+    }
+    if (els.updLayerDbMeta) {
+      els.updLayerDbMeta.textContent = dbL.needed
+        ? `需要更新 · 压缩包 ${formatBytesHuman(dbL.download_bytes)}（解压后校验 SQLite 完整性）`
+        : "已是最新数据库，无需下载";
+    }
+    if (els.updLayerDbBadge) {
+      els.updLayerDbBadge.textContent = dbL.needed ? formatBytesHuman(dbL.download_bytes) : "最新";
+    }
+
+    const asL = layers.assets || {};
+    if (els.updChkAssets) {
+      if (isNewCheck) els.updChkAssets.checked = Boolean(asL.needed);
+      els.updChkAssets.disabled = busy || !asL.needed;
+    }
+    if (els.updLayerAssetsMeta) {
+      els.updLayerAssetsMeta.textContent = asL.needed
+        ? `缺失/变更 ${asL.missing_count} 个文件（共索引 ${asL.total_indexed} 项），仅下载增量部分`
+        : `本地 ${asL.total_indexed || 0} 项卡面与道具资源均已完整`;
+    }
+    if (els.updLayerAssetsBadge) {
+      els.updLayerAssetsBadge.textContent = asL.needed
+        ? `${asL.missing_count} 文件 · ${formatBytesHuman(asL.download_bytes)}`
+        : "最新";
+    }
+
+    const coL = layers.code || {};
+    if (els.updChkCode) {
+      if (isNewCheck) els.updChkCode.checked = Boolean(coL.needed);
+      els.updChkCode.disabled = busy || !coL.needed;
+    }
+    if (els.updLayerCodeMeta) {
+      els.updLayerCodeMeta.textContent = coL.needed
+        ? `包含 ${coL.file_count || 0} 个运行文件（更新后需重启应用生效）`
+        : "核心 Python 策略与前端界面已是最新";
+    }
+    if (els.updLayerCodeBadge) {
+      els.updLayerCodeBadge.textContent = coL.needed ? formatBytesHuman(coL.download_bytes) : "最新";
+    }
+
+    const whL = layers.rust_wheel || {};
+    if (els.updChkWheel) {
+      if (isNewCheck) els.updChkWheel.checked = Boolean(whL.needed);
+      els.updChkWheel.disabled = busy || !whL.needed;
+    }
+    if (els.updLayerWheelMeta) {
+      els.updLayerWheelMeta.textContent = whL.needed
+        ? `发现新版加速轮子 ${whL.filename} (v${whL.version})，下次启动自动安装`
+        : "Rust 加速模块无需更新";
+    }
+    if (els.updLayerWheelBadge) {
+      els.updLayerWheelBadge.textContent = whL.needed ? formatBytesHuman(whL.download_bytes) : "最新";
+    }
+
+    const notes = Array.isArray(remote.changelog) ? remote.changelog.filter(Boolean) : [];
+    if (els.updChangelogWrap && els.updChangelogList) {
+      els.updChangelogWrap.hidden = notes.length === 0;
+      els.updChangelogList.replaceChildren();
+      for (const line of notes) {
+        const li = document.createElement("li");
+        li.textContent = String(line);
+        els.updChangelogList.appendChild(li);
+      }
+    }
+
+    if (els.btnUpdateApply) {
+      els.btnUpdateApply.disabled = busy || !hasUpdates || reqFull;
+    }
+  } else if (els.btnUpdateApply) {
+    els.btnUpdateApply.disabled = true;
+  }
+
+  if (busy) {
+    if (!updatePollTimer) {
+      updatePollTimer = window.setInterval(refreshUpdateStatus, 500);
+    }
+  } else if (updatePollTimer) {
+    window.clearInterval(updatePollTimer);
+    updatePollTimer = null;
+  }
+}
+
+async function refreshUpdateStatus() {
+  try {
+    const snap = await apiGet("/api/update/status");
+    renderUpdateSnapshot(snap);
+    return snap;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function runHotUpdateCheck() {
+  const mirror = (els.updMirrorInput?.value || els.setUpdateMirror?.value || "").trim();
+  const verifyAll = Boolean(els.updChkVerifyAll?.checked);
+  setUpdateProgressUi("checking", 0, "正在通过 Cloudflare 更新源比对数据库、资源与逻辑版本…");
+  if (els.btnUpdateCheck) els.btnUpdateCheck.disabled = true;
+  if (els.btnUpdateApply) els.btnUpdateApply.disabled = true;
+  try {
+    await apiPost("/api/update/check", {
+      mirror_url: mirror || undefined,
+      verify_all_hashes: verifyAll,
+      refresh: true,
+    });
+    const snap = await refreshUpdateStatus();
+    if (snap?.last_check?.has_updates) {
+      showToast(`发现增量更新（预计 ${formatBytesHuman(snap.last_check.total_download_bytes)}）`);
+    } else {
+      showToast("当前数据与代码已是最新版本");
+    }
+  } catch (err) {
+    setUpdateProgressUi("error", 0, `检查更新失败: ${err.message}`);
+    showToast(`检查更新失败: ${err.message}`);
+  } finally {
+    await refreshUpdateStatus();
+  }
+}
+
+async function runHotUpdateApply() {
+  if (els.btnUpdateApply) els.btnUpdateApply.disabled = true;
+  if (els.btnUpdateCheck) els.btnUpdateCheck.disabled = true;
+  try {
+    const res = await apiPost("/api/update/apply", {
+      apply_db: Boolean(els.updChkDb?.checked),
+      apply_assets: Boolean(els.updChkAssets?.checked),
+      apply_code: Boolean(els.updChkCode?.checked),
+      apply_wheel: Boolean(els.updChkWheel?.checked),
+      blocking: false,
+    });
+    if (res.status) renderUpdateSnapshot(res.status);
+    showToast("已开始后台增量热更新…");
+  } catch (err) {
+    setUpdateProgressUi("error", 0, `无法启动热更新: ${err.message}`);
+    showToast(`热更新启动失败: ${err.message}`);
+    await refreshUpdateStatus();
+  }
+}
+
+async function runHotUpdateRollback() {
+  if (els.btnUpdateRollback) els.btnUpdateRollback.disabled = true;
+  try {
+    const res = await apiPost("/api/update/rollback", {});
+    if (res.status) renderUpdateSnapshot(res.status);
+    showToast(res.message || "已回滚至上次更新前版本");
+    await refreshHifCatalog();
+    await refreshHifState();
+    state.libraryCache.clear();
+  } catch (err) {
+    setUpdateProgressUi("error", 0, `回滚失败: ${err.message}`);
+    showToast(`回滚失败: ${err.message}`);
+    await refreshUpdateStatus();
+  }
 }
 
 async function refreshEnvStatus() {
@@ -1581,6 +1948,23 @@ function startSse() {
   es.addEventListener("state", scheduleRefresh);
   es.addEventListener("hif_state", scheduleHifRefresh);
   es.addEventListener("connected", scheduleRefresh);
+  es.addEventListener("update_status", (ev) => {
+    try {
+      const snap = JSON.parse(ev.data);
+      renderUpdateSnapshot(snap);
+      if (snap?.job?.state === "completed" && snap?.job?.phase === "done") {
+        showToast(snap.job.message || "增量热更新已完成");
+      }
+    } catch (_) {}
+  });
+  es.addEventListener("catalog_updated", async () => {
+    state.libraryCache.clear();
+    await refreshHifCatalog();
+    await refreshHifState();
+    if (state.activeView === "library") {
+      await loadLibrary();
+    }
+  });
 }
 
 function setDesktopPill(el, text, variant, title) {
@@ -1726,3 +2110,4 @@ initHifWorkbench({
 });
 initDesktopToolbar();
 startSse();
+refreshUpdateStatus();
